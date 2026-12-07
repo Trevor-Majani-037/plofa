@@ -1894,10 +1894,15 @@ class AvailabilityChecker:
     and determines each player's availability for the NEXT match.
 
     Checks:
-        1. Red card ban (1 match suspension)
-        2. 5 yellow cards in last 6 PLOFA league games (1 match suspension)
+        1. Red card ban (the one match immediately after the card)
+        2. 5 yellow cards in last 6 PLOFA league games (the one match
+           immediately after the 5th)
         3. Injury from last match (matches_out > 0)
         4. Stamina drain from last match (affects starting stamina)
+
+    Cards are deliberately read as "served by the next match only" — see
+    `_assess_player`, which explains why "newest row has a card" must not be
+    treated as "suspended now".
 
     Usage:
         checker = AvailabilityChecker("outputs/")
@@ -1979,11 +1984,35 @@ class AvailabilityChecker:
                     return df[n]
             return pd.Series([default] * len(df))
 
-        # ── RED CARD BAN ──────────────────────────────────────
+        # ── IS A CARD BAN DUE? ────────────────────────────────
+        # `rows` is this player's match history, newest first, gathered over a
+        # LOOKBACK WINDOW of previous matchdays. A card ban is served by the
+        # very next match: the player then misses that match, so he never adds
+        # a newer row and his newest row keeps reporting the card for the
+        # whole window. Reading "newest row has a card" as "suspended now"
+        # therefore re-bans him every matchday until the carded row finally
+        # ages out — a 1-match ban becomes a 6-match (lookback) ban. Measured
+        # 2026-11-30: Hillary Monzade, red at MD6, still excluded at MD12
+        # while SeasonState correctly reported red_card_ban=0.
+        # So a card-derived ban only applies when the carded match is the
+        # IMMEDIATELY previous matchday. `SeasonState` remains the authority
+        # for a ban carried across a missed fixture (injury, postponement).
         last_match = rows.iloc[0] if len(rows) > 0 else None
+        last_md = None
+        if last_match is not None and "_matchday" in rows.columns:
+            try:
+                last_md = int(rows["_matchday"].iloc[0])
+            except (TypeError, ValueError):
+                last_md = None
+        # No matchday stamps at all (a caller passing raw rows): fall back to
+        # the old "trust the newest row" behaviour rather than silently
+        # un-banning every carded player.
+        ban_is_due = last_md is None or last_md == current_md - 1
+
+        # ── RED CARD BAN ──────────────────────────────────────
         if last_match is not None:
             red_cards = get_col(rows.head(1), "red_cards", "Red Cards").sum()
-            if red_cards >= 1:
+            if red_cards >= 1 and ban_is_due:
                 return PlayerAvailability(
                     name=name,
                     status=AvailabilityStatus.SUSPENDED_RED,
@@ -2006,9 +2035,13 @@ class AvailabilityChecker:
                 )
 
         # ── 5 YELLOWS IN 6 GAMES ─────────────────────────────
+        # Same once-only rule as the red card above: the ban is served by the
+        # next match, so it is only due when the 5th yellow came in the
+        # immediately previous matchday. Without the gate the frozen row set
+        # re-triggers it for the whole lookback window.
         last_6 = rows.head(6)
         yellow_total = get_col(last_6, "yellow_cards", "Yellow Cards").sum()
-        if yellow_total >= 5:
+        if yellow_total >= 5 and ban_is_due:
             return PlayerAvailability(
                 name=name,
                 status=AvailabilityStatus.SUSPENDED_YEL,

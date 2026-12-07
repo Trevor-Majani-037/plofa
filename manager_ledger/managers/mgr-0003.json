@@ -1,0 +1,36 @@
+{
+ "schema_version": 1,
+ "manager_id": "mgr-0003",
+ "name": "Chilan Strain",
+ "nationality": "Danish",
+ "tactical_philosophy": "Counter",
+ "philosophy_digest": "f4018045cfb458b2734d2b09cf762c2567878c41",
+ "traits": {
+  "risk_tolerance": 0.58,
+  "substitution_patience": 0.511,
+  "style_bias": 0.641,
+  "rotation_tendency": 0.48,
+  "man_management": 0.52,
+  "prefer_possession": 0.32,
+  "face_pressure": 0.61
+ },
+ "mind": {
+  "pedagogy": 0.5,
+  "eq": 0.5,
+  "empathy": 0.5,
+  "dogma": 0.5,
+  "youth_trust": 0.5,
+  "rotation_discipline": 0.5,
+  "pressure_baseline": 0.5
+ },
+ "reputation": 50.0,
+ "honours": [],
+ "spells": [
+  "spl-0003"
+ ],
+ "created": {
+  "season": "26/27",
+  "matchday": 13,
+  "source": "seeded"
+ }
+}

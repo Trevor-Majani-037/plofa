@@ -393,6 +393,70 @@ def aim_shot_flight(
     return flight
 
 
+def aim_penalty_placement(shooter_dna, attacks_right: bool,
+                          rng: Optional[random.Random] = None) -> Vec3:
+    """Choose the goal-plane point (x, y, z) where a spot kick is aimed.
+
+    The set-piece chains build no flight: a penalty rolls goal vs miss and
+    emits no endpoint. Before this helper the exporter had to reconstruct one
+    from the FIXED penalty-spot origin (94, 34) / (11, 34), so every penalty
+    from a given half landed on exactly the same point — the middle of the
+    goal mouth — with no z at all. That is the "all penalties kicked at the
+    centre" defect.
+
+    This returns a genuine, varied aim point on the goal plane. It is
+    PLACEMENT ONLY: it does not decide the outcome (``_penalty_chain``'s
+    existing ``pen_prob`` roll still owns goal vs miss), so it cannot change
+    match results. Skilled takers pick corners and hug the post; ordinary
+    takers stay closer to the middle and scatter more. Preferred foot gives a
+    side bias (a preference, not a gate), and a rare chip goes high. The point
+    stays inside the frame so a converted penalty is physically coherent.
+    """
+    _rng = rng or random
+    goal_x_plane = 105.0 if attacks_right else 0.0
+    half_width = (GOAL_RIGHT - GOAL_CENTER)  # 3.66 m, post at ±half_width
+
+    skill = float(getattr(getattr(shooter_dna, "technical", None),
+                          "penalty_taking", 60.0)) / 100.0
+    skill = max(0.0, min(1.0, skill))
+
+    # Preferred foot biases the corner but never forbids the other one.
+    foot = str(getattr(shooter_dna, "preferred_foot", "right") or "right").lower()
+    if foot == "right":
+        side = -1.0 if _rng.random() < 0.62 else 1.0
+    elif foot == "left":
+        side = 1.0 if _rng.random() < 0.62 else -1.0
+    else:  # both-footed
+        side = -1.0 if _rng.random() < 0.5 else 1.0
+
+    # Elite takers pick a corner most of the time and place close to the post;
+    # weaker takers stay nearer the middle. A small (skill-dependent) fraction
+    # still go straight down the middle.
+    if _rng.random() < 0.10 - 0.07 * skill:
+        aim_y = GOAL_CENTER + _rng.gauss(0.0, 0.45)
+    else:
+        margin = 0.30 + (1.0 - skill) * 0.55 + abs(_rng.gauss(0.0, 0.18))
+        aim_y = GOAL_CENTER + side * max(0.15, half_width - margin)
+
+    aim_y += _rng.gauss(0.0, 0.75 - 0.35 * skill)
+    # A converted penalty must be physically inside the frame.
+    aim_y = max(GOAL_LEFT + 0.12, min(GOAL_RIGHT - 0.12, aim_y))
+
+    # Height: mostly low, sometimes half-height, rarely a chip. Stay under the
+    # crossbar so a scored kick stays coherent with the 2.44 m goal height.
+    roll = _rng.random()
+    if roll < 0.06:
+        base_z = 1.85 + _rng.random() * 0.35          # chip / Panenka
+    elif roll < 0.72:
+        base_z = 0.22 + _rng.random() * 0.65          # low
+    else:
+        base_z = 0.95 + _rng.random() * 0.70          # half height
+    aim_z = base_z + _rng.gauss(0.0, 0.10 + 0.10 * (1.0 - skill))
+    aim_z = max(0.08, min(GOAL_HEIGHT - 0.08, aim_z))
+
+    return Vec3(goal_x_plane, round(aim_y, 2), round(aim_z, 2))
+
+
 def build_ground_flight(
     start: Vec2, target: Vec2, speed: float, apex_ratio: float = 0.0
 ) -> BallFlight:

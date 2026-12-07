@@ -444,16 +444,25 @@ class StatAccumulator:
         # for a block, wide of or over the frame for a miss). That value is used
         # verbatim and marked `physics`.
         #
-        # THE SET-PIECE CHAIMS BUILD NO FLIGHT. Corners, direct free kicks and
-        # penalties decide their outcome from a probability roll and emit no
-        # endpoint, so for those there is nothing true to draw and
-        # `_shot_trajectory` reconstructs one. Those rows are marked
-        # `reconstructed` rather than being passed off as simulated.
+        # MOST SET PIECES BUILD NO FLIGHT. Corners and direct free kicks decide
+        # their outcome from a probability roll and emit no endpoint, so for
+        # those there is nothing true to draw and `_shot_trajectory`
+        # reconstructs one. Those rows are marked `reconstructed` rather than
+        # being passed off as simulated.
+        #
+        # PENALTIES ARE THE EXCEPTION. `_penalty_chain` now records a real
+        # goal-plane aim point per kick in `physics.target_x/y/z`, so those
+        # rows carry `end_x`/`end_y`/`end_z` and a `penalty_placement` label
+        # and skip the reconstruction fallback below. Every penalty used to
+        # land on the same central point because the only input was the fixed
+        # spot origin — that was the "all penalties kicked at the centre" bug.
         for name, s in self.stats.items():
             team = s.get("team", "")
             for sh in s.get("shot_map", []):
                 if sh.get("end_x") is not None and sh.get("end_y") is not None:
-                    sh["trajectory"] = "physics"
+                    # Penalty placement carries its own label; don't relabel
+                    # it as a resolved physics flight.
+                    sh.setdefault("trajectory", "physics")
                     continue
                 sh["end_x"], sh["end_y"] = self._shot_trajectory(
                     sh["x"], sh["y"], sh.get("outcome", "miss"), team
@@ -505,10 +514,11 @@ class StatAccumulator:
 
         This is a FALLBACK, not the normal path. Open-play shots are resolved by
         a real ballistic flight and carry their own endpoint on the event, which
-        the caller uses verbatim (`trajectory="physics"`). Only the set-piece
-        chains — corners, direct free kicks, penalties — build no flight and
-        emit no endpoint; those rows are marked `reconstructed` and come from
-        here, so this function must never be mistaken for simulation.
+        the caller uses verbatim (`trajectory="physics"`). Penalties now carry a
+        per-kick goal-plane aim point from `_penalty_chain` instead. Only the
+        remaining set-piece chains — corners and direct free kicks — build no
+        flight and emit no endpoint; those rows are marked `reconstructed` and
+        come from here, so this function must never be mistaken for simulation.
 
         The mapping is deterministic in origin + outcome, so every such shot has
         a stable, plausible trajectory:
@@ -1026,28 +1036,35 @@ class StatAccumulator:
                     else:
                         assistant["open_play_assists"] += 1
 
-        elif e.event_type == EventType.PENALTY_SCORED:
-            actor["goals"] += 1
-            actor["pen_goals"] += 1
+        elif e.event_type in (EventType.PENALTY_SCORED, EventType.PENALTY_MISSED):
+            scored = e.event_type == EventType.PENALTY_SCORED
+            if scored:
+                actor["goals"] += 1
+                actor["pen_goals"] += 1
+            else:
+                actor["pen_missed"] += 1
             self._add_xg(actor, 0.79, SituationType.PENALTY)
             actor["shots_on_target"] += 1
-            actor["shot_map"].append({
+            # The chain now records a real goal-plane entry point for every
+            # spot kick (physics.target_x/y/z). Use it verbatim instead of
+            # letting `_shot_trajectory` invent the SAME central point for
+            # every penalty from this side.
+            aim = (e.metadata or {}).get("physics") or {}
+            shot = {
                 "x": e.location_x or 94, "y": e.location_y or 34,
-                "outcome": "goal", "xg": 0.79,
+                "outcome": "goal" if scored else "saved", "xg": 0.79,
                 "minute": e.minute,
-                "body_part": e.body_part or "foot", "situation": "penalty"
-            })
-
-        elif e.event_type == EventType.PENALTY_MISSED:
-            actor["pen_missed"] += 1
-            actor["shots_on_target"] += 1
-            self._add_xg(actor, 0.79, SituationType.PENALTY)
-            actor["shot_map"].append({
-                "x": e.location_x or 94, "y": e.location_y or 34,
-                "outcome": "saved", "xg": 0.79,
-                "minute": e.minute,
-                "body_part": e.body_part or "foot", "situation": "penalty"
-            })
+                "body_part": e.body_part or "foot", "situation": "penalty",
+            }
+            if aim.get("target_x") is not None and aim.get("target_y") is not None:
+                shot.update({
+                    "end_x": round(float(aim["target_x"]), 2),
+                    "end_y": round(float(aim["target_y"]), 2),
+                    "end_z": (None if aim.get("target_z") is None
+                              else round(float(aim["target_z"]), 2)),
+                    "trajectory": "penalty_placement",
+                })
+            actor["shot_map"].append(shot)
 
         # ── SHOTS ────────────────────────────────────────────
         elif e.event_type == EventType.SHOT_ON_TARGET:
@@ -3705,6 +3722,29 @@ class PLOFAExporter:
             # sitting on a minute boundary cannot be reported as 59.999 s
             # of one minute and 0.0 s of the next by two different rules.
             true_second = round(min(float(clock_s) % 60.0, 59.9), 1)
+            # Real goal-plane entry point. event_chain stores it in the shot
+            # metadata as physics.target_x/y/z. Open-play shots also carry
+            # end_x/end_y directly; penalties have no flight, so their
+            # goal-plane point comes from the placement metadata instead of
+            # being reconstructed from the fixed spot origin.
+            physics = (e.metadata or {}).get("physics") or {}
+            shot_like = e.event_type in (
+                EventType.GOAL, EventType.SHOT_ON_TARGET,
+                EventType.SHOT_OFF_TARGET, EventType.SHOT_BLOCKED,
+                EventType.HIT_WOODWORK, EventType.PENALTY_SCORED,
+                EventType.PENALTY_MISSED,
+            )
+            end_x = e.end_x
+            end_y = e.end_y
+            end_z = None
+            if shot_like:
+                if end_x is None and physics.get("target_x") is not None:
+                    end_x = physics["target_x"]
+                if end_y is None and physics.get("target_y") is not None:
+                    end_y = physics["target_y"]
+                value = physics.get("target_z")
+                if value is not None:
+                    end_z = round(float(value), 2)
             rows.append({
                 "minute": e.minute,
                 "second": true_second,
@@ -3718,8 +3758,9 @@ class PLOFAExporter:
                 "secondary_player": e.secondary_player or "",
                 "x": None if e.location_x is None else round(e.location_x, 2),
                 "y": None if e.location_y is None else round(e.location_y, 2),
-                "end_x": None if e.end_x is None else round(e.end_x, 2),
-                "end_y": None if e.end_y is None else round(e.end_y, 2),
+                "end_x": None if end_x is None else round(float(end_x), 2),
+                "end_y": None if end_y is None else round(float(end_y), 2),
+                "end_z": end_z,
                 "outcome": bool(e.outcome),
                 "xg": round(e.xg, 3) if e.xg else 0,
                 "xa": round(e.xa, 3) if e.xa else 0,

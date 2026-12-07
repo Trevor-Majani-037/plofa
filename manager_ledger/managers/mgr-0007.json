@@ -1,0 +1,36 @@
+{
+ "schema_version": 1,
+ "manager_id": "mgr-0007",
+ "name": "Don Goyle",
+ "nationality": "Italian",
+ "tactical_philosophy": "Possession",
+ "philosophy_digest": "f6abff347a497b302b1326db308a827f5256c8f4",
+ "traits": {
+  "risk_tolerance": 0.45,
+  "substitution_patience": 0.461,
+  "style_bias": 0.736,
+  "rotation_tendency": 0.45,
+  "man_management": 0.55,
+  "prefer_possession": 0.8,
+  "face_pressure": 0.54
+ },
+ "mind": {
+  "pedagogy": 0.5,
+  "eq": 0.5,
+  "empathy": 0.5,
+  "dogma": 0.5,
+  "youth_trust": 0.5,
+  "rotation_discipline": 0.5,
+  "pressure_baseline": 0.5
+ },
+ "reputation": 50.0,
+ "honours": [],
+ "spells": [
+  "spl-0007"
+ ],
+ "created": {
+  "season": "26/27",
+  "matchday": 13,
+  "source": "seeded"
+ }
+}

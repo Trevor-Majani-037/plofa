@@ -1,0 +1,36 @@
+{
+ "schema_version": 1,
+ "manager_id": "mgr-0006",
+ "name": "Patrick Quintin",
+ "nationality": "Danish",
+ "tactical_philosophy": "Defensive",
+ "philosophy_digest": "1c59d3d634d7c1fc59947d34dda9ed08eec6b684",
+ "traits": {
+  "risk_tolerance": 0.3,
+  "substitution_patience": 0.582,
+  "style_bias": 0.616,
+  "rotation_tendency": 0.25,
+  "man_management": 0.6,
+  "prefer_possession": 0.4,
+  "face_pressure": 0.675
+ },
+ "mind": {
+  "pedagogy": 0.5,
+  "eq": 0.5,
+  "empathy": 0.5,
+  "dogma": 0.5,
+  "youth_trust": 0.5,
+  "rotation_discipline": 0.5,
+  "pressure_baseline": 0.5
+ },
+ "reputation": 50.0,
+ "honours": [],
+ "spells": [
+  "spl-0006"
+ ],
+ "created": {
+  "season": "26/27",
+  "matchday": 13,
+  "source": "seeded"
+ }
+}

@@ -1,0 +1,36 @@
+{
+ "schema_version": 1,
+ "manager_id": "mgr-0005",
+ "name": "Petr Novak",
+ "nationality": "Italian",
+ "tactical_philosophy": "Counter",
+ "philosophy_digest": "f4018045cfb458b2734d2b09cf762c2567878c41",
+ "traits": {
+  "risk_tolerance": 0.661,
+  "substitution_patience": 0.324,
+  "style_bias": 0.532,
+  "rotation_tendency": 0.444,
+  "man_management": 0.579,
+  "prefer_possession": 0.32,
+  "face_pressure": 0.61
+ },
+ "mind": {
+  "pedagogy": null,
+  "eq": null,
+  "empathy": null,
+  "dogma": null,
+  "youth_trust": null,
+  "rotation_discipline": null,
+  "pressure_baseline": null
+ },
+ "reputation": 50.0,
+ "honours": [],
+ "spells": [
+  "spl-0005"
+ ],
+ "created": {
+  "season": "26/27",
+  "matchday": 2,
+  "source": "seeded"
+ }
+}

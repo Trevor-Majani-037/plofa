@@ -1,0 +1,36 @@
+{
+ "schema_version": 1,
+ "manager_id": "mgr-0008",
+ "name": "Alrvo Nuese",
+ "nationality": "Spanish",
+ "tactical_philosophy": "Direct",
+ "philosophy_digest": "bc81524a554d8a0ff1c122ddd69f8eeebdf76f02",
+ "traits": {
+  "risk_tolerance": 0.55,
+  "substitution_patience": 0.303,
+  "style_bias": 0.668,
+  "rotation_tendency": 0.4,
+  "man_management": 0.45,
+  "prefer_possession": 0.28,
+  "face_pressure": 0.625
+ },
+ "mind": {
+  "pedagogy": 0.5,
+  "eq": 0.5,
+  "empathy": 0.5,
+  "dogma": 0.5,
+  "youth_trust": 0.5,
+  "rotation_discipline": 0.5,
+  "pressure_baseline": 0.5
+ },
+ "reputation": 50.0,
+ "honours": [],
+ "spells": [
+  "spl-0008"
+ ],
+ "created": {
+  "season": "26/27",
+  "matchday": 13,
+  "source": "seeded"
+ }
+}

@@ -1,0 +1,48 @@
+{
+ "schema_version": 1,
+ "spell_id": "spl-0005",
+ "manager_id": "mgr-0005",
+ "manager_name": "Petr Novak",
+ "club": "Iron FC",
+ "season_from": "26/27",
+ "matchday_from": 1,
+ "season_to": null,
+ "matchday_to": null,
+ "origin": "seeded",
+ "contract": {
+  "start": null,
+  "end": null,
+  "weekly_wage": null
+ },
+ "matches": [
+  {
+   "season": "26/27",
+   "md": 1,
+   "opp": null,
+   "venue": null,
+   "gf": null,
+   "ga": null,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 0.16000000000000003,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 2,
+   "opp": null,
+   "venue": null,
+   "gf": null,
+   "ga": null,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 1.228,
+   "posture": null,
+   "source": "seeded"
+  }
+ ],
+ "end": null
+}

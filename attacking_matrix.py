@@ -31,6 +31,7 @@ Consumption rules
 """
 
 import math
+import os
 from dataclasses import dataclass, field
 from typing import List, Optional, Any
 
@@ -84,7 +85,97 @@ MATRIX_WEIGHTS: Dict[str, float] = {
     "w_mid_ahead": 0.04,       # midfielder between ball and goal
     "w_mid_width": 0.04,       # midfielder's distance from the centre line
     "w_false_nine": 0.12,      # deep striker pulling a midfielder forward
+    # EXPERIMENT (2026-11-26), OFF by default. A receiver-side hub term: it
+    # lets the team route the final ball through its best creator instead of
+    # handing it to whoever is most open. Set PLOFA_CREATOR_BIAS=0.10..0.25
+    # to run the A/B gate. NOT a permanent belief: the player's scalar is
+    # intentionally stored on the player (`_creator_form`) so a future
+    # training/teammate-learning loop can own this number instead of a table.
+    "w_creator": float(os.environ.get("PLOFA_CREATOR_BIAS", "0.0") or 0.0),
+    # Checkpoint 24 (2026-10-xx) suppresses a FLANK carrier aiming INTO the
+    # box so the generic pass path stops stamping every wide disposal as a
+    # cross. It was tuned to fix cross double-counting, but it is also the
+    # only gate in front of open-play crossing: with no dedicated cross
+    # option, the shipped 0.12 is the cross volume. Env-gated so the
+    # clearance/cross A/B can measure it without editing code:
+    #   PLOFA_FLANK_BOX_SUPPRESS=1.0  restores the pre-Checkpoint-24 aim.
+    "w_flank_box_suppress": float(
+        os.environ.get("PLOFA_FLANK_BOX_SUPPRESS", "0.12") or 0.12),
+    # ── THE CROSS OPTION (2026-12-04) ────────────────────────────────
+    # A delivery into the box from the wide attacking third is a CROSS: it is
+    # lofted OVER the corridor, so the ground `lane` gate (zero as soon as any
+    # defender is within 1.2 m of the carrier->target segment) is the wrong
+    # test for it. Measured on Oxton-Natrican: 0 of 103 wide-final-third
+    # decisions offered a box target at all, and every box target that WAS
+    # offered carried lane 0.0, so it could never be chosen. This weight is
+    # the value of a genuine cross option; the suppression above still applies
+    # to every NON-cross box pass from a wide carrier (Checkpoint 24's
+    # anti-double-count rule is unchanged).
+    #   PLOFA_CROSS_OPTION=0  switches the cross option off for A/B work.
+    "w_cross_option": float(os.environ.get("PLOFA_CROSS_OPTION", "1.0") or 0.0),
+    # ── WIDE PENETRATION (2026-12-07, OFF by default) ────────────────
+    # Measured: the attack gives a wide player only ~15 final-third touches
+    # per team-match, so even a saturated cross rate yields ~7 crosses/team
+    # (real: 15-20). The ball circulates in midfield because the matrix values
+    # targets near the ball. This term rewards a receiver who is BOTH wide
+    # (|y-34| > 10) and high (attack-frame x > 52.5) and ahead of the carrier,
+    # scaling with how deep the target already is. It exists to be measured,
+    # not believed: default 0.0 is byte-identical to the shipped behaviour.
+    #   PLOFA_WIDE_PUSH=0.15..0.50  run the A/B gate.
+    "w_wide_push": float(os.environ.get("PLOFA_WIDE_PUSH", "0.0") or 0.0),
 }
+
+# Positional FACTOR, not a permanent role truth — it only decides how much of
+# a player's own vision counts while the hub behaviour is being measured.
+_CREATOR_ROLE_FACTOR = {
+    "CAM": 1.00, "AM": 1.00,
+    "LW": 0.85, "RW": 0.85,
+    "CM": 0.65, "CDM": 0.55,
+    "LB": 0.55, "RB": 0.55,
+    "ST": 0.45, "CF": 0.45,
+    "CB": 0.15, "GK": 0.00,
+}
+
+# Read-only instrumentation for the creator-bias gate. reset_creator_probe()
+# before a match, creator_probe() afterwards. Zero cost when the bias is off
+# beyond the counter increments, and no engine state is mutated.
+_CREATOR_PROBE = {
+    "options": 0,
+    "biased_options": 0,
+    "weight_sum": 0.0,
+    "weight_max": 0.0,
+}
+
+
+def reset_creator_probe() -> None:
+    _CREATOR_PROBE.update(options=0, biased_options=0, weight_sum=0.0, weight_max=0.0)
+
+
+def creator_probe() -> Dict[str, float]:
+    snap = dict(_CREATOR_PROBE)
+    snap["weight_mean"] = (snap["weight_sum"] / snap["options"]) if snap["options"] else 0.0
+    return snap
+
+
+def _creator_weight(tm: Any) -> float:
+    """The player's own share of the team's chance-creation duty (0..1).
+
+    Today this is derived from his VISION and his position. That is a
+    scaffold, not the final design: the user's intent is that a player
+    learns how good he is at creating by playing and training with his
+    teammates. The hook for that learner is `_creator_form` — if anything
+    ever writes that attribute on the player, it wins outright and this
+    function becomes a fallback for unlearned players only.
+    """
+    learned = getattr(tm, "_creator_form", None)
+    if learned is not None:
+        return max(0.0, min(1.0, float(learned)))
+    dna = getattr(tm, "dna", None)
+    mental = getattr(dna, "mental", None)
+    vision = float(getattr(mental, "vision", 60.0) or 60.0)
+    base = max(0.0, min(1.0, (vision - 45.0) / 50.0))
+    pos = (getattr(tm, "position", "") or "").strip().rstrip("0123456789").upper()
+    return base * _CREATOR_ROLE_FACTOR.get(pos, 0.30)
 
 
 def matrix_weights() -> Dict[str, float]:
@@ -289,6 +380,49 @@ def lane_clearance(
     if best >= clear_dist:
         return 1.0
     return (best - block_dist) / (clear_dist - block_dist)
+
+
+def _cross_delivery(x: float, y: float, tx: float, ty: float,
+                    attacks_right: bool) -> bool:
+    """Is this pass a DELIVERY from the wide attacking third into the box?
+
+    Exactly the geometry the cross detector stamps (`origin_is_wide` +
+    `point_in_box`), read here so the matrix can value a cross as a cross
+    instead of valuing it as a blocked ground pass.
+    """
+    from cross_detector import origin_is_wide, point_in_box
+    return (origin_is_wide(x, y, attacks_right)
+            and point_in_box(tx, ty, attacks_right))
+
+
+#: A defender this close to the carrier can charge the delivery down. Beyond
+#: it he is in the flight path, not in the kick.
+DELIVERY_BLOCK_DIST: float = 5.0
+
+
+def _delivery_lane(x: float, y: float, defenders: Optional[List[Any]],
+                   position_engine) -> float:
+    """How clean is the DELIVERY (as opposed to the ground corridor)?
+
+    `lane_clearance` returns 0 when any defender is within 1.2 m of the
+    carrier->target segment, which is right for a ground pass and wrong for a
+    cross: the corridor into the box always runs past defenders, and the ball
+    is going over them. What actually blocks a cross is a man close enough to
+    the CARRIER to close the kick down.
+    """
+    if position_engine is None or not defenders:
+        return 1.0
+    best = None
+    for d in defenders:
+        if getattr(d, "position", None) == "GK":
+            continue
+        dx, dy = position_engine.get_position(d.name)
+        dist = math.hypot(dx - x, dy - y)
+        if best is None or dist < best:
+            best = dist
+    if best is None or best >= DELIVERY_BLOCK_DIST:
+        return 1.0
+    return max(0.15, best / DELIVERY_BLOCK_DIST)
 
 
 def network_zone(dist: float) -> str:
@@ -556,6 +690,16 @@ class AttackingMatrix:
             progress = _clamp01(0.5 + (d_ag - d_tg) / 30.0)
             depth = _clamp01((tx - 35.0) / 70.0) if attacks_right else _clamp01((35.0 - tx) / 70.0)
 
+            # ── WIDE PENETRATION (OFF by default) ────────────────────────
+            # Reward a receiver who is BOTH wide and high and ahead of the
+            # carrier, scaling with depth. See `w_wide_push` above.
+            wide_push_bonus = 0.0
+            if W["w_wide_push"] > 0.0:
+                tx_att = tx if attacks_right else (105.0 - tx)
+                if (ty < 24.0 or ty > 44.0) and tx_att > 52.5 and progress > 0.5:
+                    wide_push_bonus = W["w_wide_push"] * _clamp01(
+                        (tx_att - 52.5) / 40.0)
+
             # Encourage wide fullback-to-wing combinations when the fullback
             # is genuinely on the flank. This keeps build-up flow on the same
             # side instead of overly centralising a safe/fullback recycle.
@@ -646,7 +790,47 @@ class AttackingMatrix:
             # support term (freedom) raised to 0.45 so the ball circulates
             # more before trying the killer ball — still progressive, just
             # not direct-on-touch.
-            value = lane * (W["w_progress"] * progress + W["w_freedom"] * freedom + W["w_depth"] * depth + same_flank_bonus + winger_flank_bonus + midfield_coverage_bonus + false_nine_bonus)
+            value = lane * (W["w_progress"] * progress + W["w_freedom"] * freedom + W["w_depth"] * depth + same_flank_bonus + winger_flank_bonus + midfield_coverage_bonus + false_nine_bonus + wide_push_bonus)
+            # ── THE CROSS OPTION (2026-12-04) ────────────────────────
+            # A wide carrier in the attacking half aiming INTO the box is
+            # delivering a cross, and a cross is lofted: the ground `lane`
+            # (0 as soon as any defender is within 1.2 m of the segment)
+            # cannot judge it. Measured: 0 of 103 wide-final-third decisions
+            # offered a box target, and every one that was offered carried
+            # lane 0.0 -- so the option was valued at zero before the
+            # Checkpoint-24 suppression even applied. Value it on the
+            # DELIVERY lane instead, and skip the suppression that exists to
+            # stop a NON-cross box pass being stamped as a cross.
+            cross_opt = (
+                W["w_cross_option"] > 0.0
+                and _cross_delivery(x, y, tx, ty, attacks_right)
+            )
+            if cross_opt:
+                _lane_used = _delivery_lane(x, y, defenders, position_engine)
+                value = _lane_used * (
+                    W["w_progress"] * progress
+                    + W["w_freedom"] * freedom
+                    + W["w_depth"] * depth
+                    + same_flank_bonus + winger_flank_bonus
+                    + midfield_coverage_bonus + false_nine_bonus
+                    + wide_push_bonus
+                    + W["w_cross_option"])
+            else:
+                _lane_used = lane
+            # ── CREATOR-HUB EXPERIMENT (env-gated, OFF by default) ──
+            # Applied only to a receiver already in the ATTACKING THIRD, so
+            # build-up circulation and recycling stay byte-identical when the
+            # flag is off. This is the matrix's job (it owns the noun: who
+            # receives), not the brain's — the brain still owns the verb.
+            _CREATOR_PROBE["options"] += 1
+            creator_bonus = 0.0
+            if W["w_creator"] > 0.0 and _attacking_third(tx, attacks_right):
+                _cw = _creator_weight(tm)
+                creator_bonus = W["w_creator"] * _cw
+                _CREATOR_PROBE["biased_options"] += 1
+                _CREATOR_PROBE["weight_sum"] += _cw
+                _CREATOR_PROBE["weight_max"] = max(_CREATOR_PROBE["weight_max"], _cw)
+            value += _lane_used * creator_bonus
             # Checkpoint 24 — a WIDE carrier playing INTO the box is the
             # cross mechanism's job; the generic pass path must stop aiming
             # there or every disposal gets stamped (and counted) as a cross.
@@ -654,11 +838,11 @@ class AttackingMatrix:
                 (carrier.position in ("LW", "LB") and y < 24)
                 or (carrier.position in ("RW", "RB") and y > 44)
             )
-            if flank_carrier:
+            if flank_carrier and not cross_opt:
                 box_line = 88.0 if attacks_right else 17.0
                 in_box = (tx > box_line) if attacks_right else (tx < box_line)
                 if in_box:
-                    value *= 0.12
+                    value *= W["w_flank_box_suppress"]
             value *= (ELLIPSE_COMPOSE_FLOOR + (1.0 - ELLIPSE_COMPOSE_FLOOR) * ellipse)
 
             opts.append(_Option(

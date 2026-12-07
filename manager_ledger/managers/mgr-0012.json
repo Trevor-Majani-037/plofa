@@ -1,0 +1,36 @@
+{
+ "schema_version": 1,
+ "manager_id": "mgr-0012",
+ "name": "Zack Loriente",
+ "nationality": "French",
+ "tactical_philosophy": "Attacking",
+ "philosophy_digest": "8f37dbce4f04c2ac8374f54acb4d7ff8db3b8d10",
+ "traits": {
+  "risk_tolerance": 0.85,
+  "substitution_patience": 0.571,
+  "style_bias": 0.683,
+  "rotation_tendency": 0.52,
+  "man_management": 0.48,
+  "prefer_possession": 0.55,
+  "face_pressure": 0.51
+ },
+ "mind": {
+  "pedagogy": 0.5,
+  "eq": 0.5,
+  "empathy": 0.5,
+  "dogma": 0.5,
+  "youth_trust": 0.5,
+  "rotation_discipline": 0.5,
+  "pressure_baseline": 0.5
+ },
+ "reputation": 50.0,
+ "honours": [],
+ "spells": [
+  "spl-0013"
+ ],
+ "created": {
+  "season": "26/27",
+  "matchday": 13,
+  "source": "seeded"
+ }
+}

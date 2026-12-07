@@ -37,6 +37,7 @@ Philosophy:
 from __future__ import annotations
 import random
 import math
+import os
 import zlib
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple, TYPE_CHECKING
@@ -5282,6 +5283,88 @@ class PositionEngine:
     # to the back post — the classic two-post cross-attack pattern.
 
     CRASH_POSITIONS = {"ST", "CF", "LW", "RW", "CAM", "CM"}
+
+    #: Roles that must occupy the penalty area while a teammate carries the
+    #: ball in the wide final third. Measured on the siege fixture
+    #: (Oxton-Natrican, seed 123): 40 touches in the wide final third and
+    #: ZERO of them had a teammate inside the true box, so the receiver
+    #: matrix could not offer a box target at all and the cross detector had
+    #: nothing to detect. `attacking_crash` already encoded the geometry but
+    #: was never called by the engine and keys off `cross_active` — i.e. it
+    #: only fires AFTER a cross has already happened.
+    BOX_OCCUPATION_ROLES = ("ST", "CF", "LW", "RW")
+
+    def box_occupation(
+        self, team_name: str, ball_x: float, ball_y: float,
+        has_ball: bool = True, attacks_right: bool = True,
+        carrier_name: Optional[str] = None,
+    ) -> Dict[str, Tuple[float, float, float]]:
+        """Pre-cross box occupation: ``{name: (alpha, tx, ty)}``.
+
+        The cross is only possible if somebody is standing where the ball is
+        going. This returns the TARGET steer (same contract as
+        `midfielder_triangle_support`) that puts the striker on the penalty
+        spot and the wingers on the posts whenever the ball is wide in the
+        attacking third — i.e. BEFORE the delivery, not after it.
+
+        Geometry (attacking right; mirrored for a left-attacking side):
+
+        * ST / CF  -> the six-yard centre / penalty spot, y = 34
+        * near-side winger -> the NEAR post, on his own flank
+        * far-side winger  -> the BACK post, opposite the ball
+
+        Only a target steer: the 10 Hz jog integrator still pace-caps the
+        travel, so nobody teleports into the box. Returns ``{}`` out of
+        possession, outside the wide final third, or when the ball is not
+        actually being carried by this team.
+        """
+        if not has_ball or ball_x is None or ball_y is None:
+            return {}
+        if os.environ.get("PLOFA_BOX_OCCUPY", "1") == "0":
+            return {}
+        # TRIGGER: the wide channel of the ATTACKING HALF, not just the final
+        # third. Measured (Oxton-Natrican, seed 123): the ball reaches the
+        # wide final third with the whole forward line still 40 m behind it
+        # (striker carrying at x=71.7, teammates at x=34-36), so occupancy at
+        # the moment of the pass decision was 0/50. A pass covers 40 m in
+        # ~2 s; a runner needs 7-8 s. Triggering only in the final third
+        # therefore guarantees an empty box. Real teams start the box run
+        # while the winger is still carrying up the line, so the trigger
+        # starts there too.
+        in_attacking_half = ball_x > 52.5 if attacks_right else ball_x < 52.5
+        wide = (ball_y < WIDE_CHANNEL_WIDTH
+                or ball_y > PITCH_Y - WIDE_CHANNEL_WIDTH)
+        if not (in_attacking_half and wide):
+            return {}
+        roster = self.team_rosters.get(team_name, []) or []
+        if not roster:
+            return {}
+
+        goal_x = PITCH_X if attacks_right else 0.0
+        into = -1.0 if attacks_right else 1.0        # from the goal line back
+        ball_low = ball_y < CENTER_Y
+        near_post_y = 28.5 if ball_low else 39.5
+        back_post_y = 39.5 if ball_low else 28.5
+
+        out: Dict[str, Tuple[float, float, float]] = {}
+        for name in roster:
+            if name == carrier_name:
+                continue
+            st = self.states.get(name)
+            if st is None or st.position not in self.BOX_OCCUPATION_ROLES:
+                continue
+            if st.position in ("ST", "CF"):
+                out[name] = (0.90, goal_x + into * 9.0, CENTER_Y)
+            else:                                   # LW / RW
+                # The FLANK is his home y, not where he happens to be standing:
+                # a winger who has drifted inside is still the near winger.
+                flank_y = getattr(st, "home_y", st.current_y)
+                same_side = (flank_y < CENTER_Y) == ball_low
+                if same_side:
+                    out[name] = (0.85, goal_x + into * 5.0, near_post_y)
+                else:
+                    out[name] = (0.85, goal_x + into * 7.0, back_post_y)
+        return out
 
     def attacking_crash(
         self,

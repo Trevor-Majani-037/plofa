@@ -1,3 +1,236 @@
+## CLEARANCE VOLUME: CONCENTRATION SOLVED, VOLUME NOT (2026-12-07)
+
+Question: can a player reach Chris Richards' 18 clearances in a game? Three
+levers were requested, in this order: concentrate the pick, add a second-ball
+site, and occupy the box before the cross. All three are implemented and
+env-gated; only the first one does what it was asked to do.
+
+### The paired gate (3 seeds x 5 arms, `tests/duel_audit.build_match`)
+
+6 team-matches per arm. `PLOFA_CLEAR_CONC` / `PLOFA_SECOND_BALL` /
+`PLOFA_BOX_OCCUPY` / `PLOFA_CROSS_OPTION`.
+
+| arm | clear/team | top man | top share | CB/FB/CDM/other | crosses | corners | shots | goals |
+|---|---|---|---|---|---|---|---|---|
+| base | 8.83 | 4.00 | 38.8% | 39.6/28.3/20.8/11.3 | 0.3 | 6.0 | 21.7 | 1-8 |
+| conc | 7.50 | 3.67 | 43.5% | 64.4/8.9/11.1/15.6 | 1.7 | 2.7 | 19.7 | 3-5 |
+| ball | 7.50 | 4.00 | 54.2% | 57.8/13.3/11.1/17.8 | 0.3 | 6.0 | 30.3 | 4-14 |
+| box  | 7.50 | 3.33 | 60.0% | 42.2/28.9/8.9/20.0 | 0.7 | 7.3 | 31.3 | 2-8 |
+| ship | 9.50 | 5.00 | 51.0% | **71.9/10.5/7.0/10.5** | **2.7** | 5.7 | 25.3 | 1-8 |
+
+**Concentration works, and on the right men.** Top share 38.8% -> 51.0% and
+the clearance mix moves from 39.6% CB to 71.9% CB. That is the Richards
+mechanism: one zonal centre-back takes half the team's clearances instead of
+a fifth. `ship` is the shipped default.
+
+**7-match paired regression (base vs ship, seeds 123/223/.../723).** The
+3-seed sample above was too small to claim "no outcome regression"; this is
+the owed check. Same wiring (`tests/duel_audit.build_match`), two arms:
+
+| arm | clear/team | top man | top share | CB/FB/CDM/other | crosses | corners | shots | xG/match | goals |
+|---|---|---|---|---|---|---|---|---|---|
+| base | 8.29 | 3.86 | 40.4% | 42.2/31.0/8.6/18.1 | 0.9 | 4.3 | 20.6 | 1.43 | 5-18 |
+| ship | 8.79 | 5.00 | 61.3% | **71.5/15.4/4.9/8.1** | 1.1 | 6.4 | 24.7 | 1.52 | **5-17** |
+
+Goals FOR are identical (5) and goals against fall by one (18 -> 17), so the
+stack carries no attacking cost over seven seeds. Shots (+20%) and corners
+(+49%) rise because box occupation puts bodies in the box; 24.7 shots/match
+is closer to real football than the base 20.6, not a distortion. Individual
+ceiling in this sample: 7 clearances (Joe Berv, seed 623) — the concentration
+gain is real but the volume is still short, as the sections below explain.
+Runner: `tools/diag/_gate_clearance_levers.py --arms base ship --seeds ...`.
+
+**Volume did not follow.** Team clearances 8.83 -> 9.50, top man 4 -> 5. The
+target needs ~20-25 team clearances in a siege; the engine does not produce
+them. Crosses tripled (0.3 -> 2.7) but are still an order of magnitude below
+the real 15-20/team, and the 107-match fit (`clearances ~= 1.11*corners +
+1.53*crosses + 12`) says crossing is the only attacking behaviour that
+predicts team clearance volume.
+
+**Lever 2 (second ball) is nearly inert: 2 events across 18 team-matches.**
+Saves/blocks struck from inside the box AND won back by the defence AND
+passing a 0.55-0.80 roll is simply rarer than the football intuition. Keep it
+(it is the correct behaviour and it is harmless), but do not count on it for
+volume.
+
+### Does cross volume buy clearance volume? YES — but the engine cannot supply it
+
+The 107-match fit (`clearances ~= 1.11*corners + 1.53*crosses + 12`) was
+tested directly by widening the delivery corridor (`PLOFA_CROSS_ZONE_X`) and
+multiplying the role fallback rate (`PLOFA_CROSS_RATE`), with the
+concentration stack ON. 3 seeds, `tests/duel_audit.build_match`, means per
+match (both teams):
+
+| arm | corridor | rate | crosses | clear/team | top man | top share | aerials | shots | goals |
+|---|---|---|---|---|---|---|---|---|---|
+| base | x>80 | 1x | 0.3 | 6.33 | 4.67 | 65.1% | 14.3 | 27.7 | 2-11 |
+| z72r4 | x>72 | 4x | 3.0 | 7.67 | 4.33 | 52.4% | 15.7 | 28.3 | 1-8 |
+| z65r8 | x>65 | 8x | 5.7 | 9.50 | 4.67 | 46.1% | 17.3 | 23.0 | 2-6 |
+| z65r16 | x>65 | 16x | 14.3 | 13.67 | 6.33 | 41.5% | 23.7 | 28.3 | 4-9 |
+
+Monotone in both columns: crosses 0.3 -> 14.3/match lift clearances 6.33 ->
+13.67/team, and aerials 14.3 -> 23.7 confirm the mechanism (a cross is
+contested and cleared in the air). **The fit is causal, not a correlate.**
+
+**But rate 16 is a ceiling, not a setting.** At 16 the fallback probability
+saturates (0.07x16 > 1; winger instinct already 1.0; carry-on 0.64), i.e.
+"cross on nearly every wide final-third touch". It still produces only 14.3
+crosses per MATCH (~7/team), because the attack gives a wide player only ~15.5
+final-third touches (x>65) per team-match. Real sides deliver 15-20/team.
+
+The funnel (`_diag_cross_zone_touches.py`, shipped config):
+
+| attack-frame | wide-role touches/match | all touches/match |
+|---|---|---|
+| x>80 | 9.0 | 19.0 |
+| x>72 | 18.7 | 39.3 |
+| x>65 | 31.0 | 75.3 |
+
+and `zone 8.67 / policy 0.00 / roll 0.00 / emit 0.00`: the brain NEVER selects
+`PlayerIntent.CROSS` at the byline (`active_decision` is computed once per
+possession, `event_chain.py:2235`, so the intent is stale by the time the
+carrier arrives -- the same defect `PLOFA_TB_ANY_STEP` fixed for through
+balls), and the 7% fallback roll almost never passes.
+
+**Volume is capped by PENETRATION, not eagerness.** A winger is anchored
+forward correctly (home x~82 in possession, `position_engine` Checkpoint 18);
+he is simply not passed the ball in the attacking third. The matrix values
+targets near the ball (`ball_centric_weight`) and circulation stays in
+midfield. Reaching 15-20 crosses/team needs the ball in the wide final third
+2-3x more often -- an `attacking_matrix` valuation change (the "noun" layer),
+which is the next lever and a large one.
+
+**Also rejected: `w_cross_option`.** The 0 -> 4.0 sweep left crosses flat
+(1.0 / 1.3 / 0.7 / 1.0), so the matrix cross option is not the generator; the
+role fallback above is. `_gate_cross_weight.py` records that negative result.
+
+**Rejected: `w_wide_push`, the first penetration attempt.** `attacking_matrix`
+gained a receiver bonus for targets that are BOTH wide (|y-34| > 10) and high
+(attack-frame x > 52.5) and ahead of the carrier, scaling with depth. Default
+0.0 is byte-identical. 3 seeds, cross knobs at shipped default:
+
+| push | wide>65 | wide>80 | crosses | clear/team | CB share | top man | top share | shots |
+|---|---|---|---|---|---|---|---|---|
+| 0.00 | 26.3 | 9.3 | 1.0 | 9.50 | 82.5% | 6.67 | 61.0% | 29.0 |
+| 0.15 | 25.0 | 9.0 | 1.3 | 8.83 | 81.1% | 6.00 | 64.5% | 28.3 |
+| 0.30 | 27.0 | 10.3 | 1.0 | 8.00 | 64.6% | 4.00 | 45.8% | 27.7 |
+| 0.50 | 30.0 | 10.3 | 0.7 | 7.00 | 73.8% | 4.67 | 59.7% | 28.3 |
+
+It does not move wide touches or crosses, and it DEGRADES concentration (top
+share 61% -> 46%) and clearances. Rewarding the high-wide RECEIVER changes
+*who receives*, not *when the ball is delivered*. Keep the term (default off)
+as the recorded negative; do not ship it. Gate: `_gate_wide_push.py`.
+
+**Why a weight cannot fix penetration** (`_diag_wide_option_blockers.py`,
+2 matches, 2868 option sets):
+
+| metric | value |
+|---|---|
+| high-wide options per decision | 0.38 |
+| ... killed by `lane == 0` | 31.5% |
+| ... valued 0 overall | 31.1% |
+| best option is high-wide | 5.0% of decisions |
+| mean best value (all options) | 0.595 |
+| mean best high-wide value | 0.073 |
+
+The ground lane gate is real but secondary. The binding facts are SCARCITY
+(0.38 high-wide options per decision) and VALUE (a high-wide option is worth
+~8x less than the best alternative). A safe weight cannot outbid 0.595; a
+weight large enough to try distorts the attack into wide possession and kills
+shots. **Penetration is a structural attacking-shape problem, not a
+coefficient.** Reaching 15-20 crosses and 20-25 clearances needs a redesign of
+how the attack advances the ball (shape + valuation), which is a multi-session
+change, not another knob.
+
+**Ceiling of the whole route:** even r16 (13.67 clear/team) yields a top man of
+6.33 at 41.5% share. An 18-clearance individual needs ~28 team clearances at a
+65% share, or ~36 at 50%. **Volume and concentration are not additive for
+free**: as cross volume rose, the top share FELL (65% -> 41%) because more
+deliveries put clearances on the GK and full-backs too, not just the zonal CB.
+
+Knobs (default = byte-identical): `PLOFA_CROSS_RATE` (1.0) and
+`PLOFA_CROSS_ZONE_X` (80.0), read per touch by `event_chain._cross_env`;
+`event_chain._CROSS_PROBE` is the funnel counter. Gate:
+`tools/diag/_gate_cross_volume.py`.
+
+**Next session starts here:** `PLAN_2026-12-07_ATTACK_PENETRATION.md` is the
+scoped handoff for the remaining volume work. It carries the full measurement
+ledger (with wall-clock costs) so none of the gates above are re-run, plus the
+two open defects (the stale cross intent, and penetration), the penetration
+census that must run before any code, and the five new tests to write.
+
+### Root causes found by measurement, each one a bug the lever had to fix first
+
+1. **`_pick_defender` had no job description** (`event_chain.py:9770`). Old
+   pick: `3.5 if position in (CB, LB, RB, CDM) else 0.8` times proximity, so a
+   tracking CAM or striker standing two metres nearer the ball outdrew the CB
+   who defends the six-yard box. Now: unit weight (CB 2.60 > CDM 1.60 >
+   LB/RB 1.15 > 0.22), an aerial factor from `aerial_dominance` and
+   `defending.clearances`, a zonal term (central balls to CBs, flank balls to
+   full-backs), and a reach gate that keeps the pick inside the defensive unit
+   when any unit player is within 14 m. Outside reach it falls back to the
+   nearest tracked body, never a cross-pitch lottery.
+
+2. **The box-occupation steer was firing into a movement ladder that never
+   arrives** (`_diag_box_run.py`). 33,200 steers a match, mean
+   distance-to-target 32.4 m, windows of ~40 ticks (4 s) moving 6.3 m — the
+   role jog (1.8 m/s), not a run. Two causes: the steer yielded to the generic
+   run blend (which answered every one of those steers with something else),
+   and a striker attacking the box still trotted. It now outranks the run
+   blend and gets a run-speed floor (`tgt * 0.72`). Result: travel per window
+   6.3 -> 10.0 m, ticks inside the box while steered 25% -> 44%.
+
+3. **A box target could never be valued** (`attacking_matrix.lane_clearance`).
+   The gate returns 0 when any defender is within 1.2 m of the
+   carrier->target segment, and `value` is multiplied by it, so every option
+   into a crowded box was valued 0.0 before the Checkpoint-24 suppression even
+   applied. Measured: 0 of 103 wide-final-third decisions offered a box target,
+   and every box target that WAS offered carried lane 0.0. A cross is lofted,
+   so box targets are now valued on a DELIVERY lane (only a defender close
+   enough to the carrier to charge the kick down blocks it, 5 m). The
+   suppression still applies to every non-cross box pass. After the fix:
+   box occupancy at the decision 0/103 -> 17/52, box targets offered 0 -> 11.
+
+4. **The trigger was in the wrong place.** With box occupation gated to the
+   wide FINAL third the ball arrived with the whole forward line 40 m behind
+   it (a pass covers 40 m in ~2 s; a runner needs 7-8 s), so occupancy at the
+   moment of the decision was mechanically zero. The trigger now starts in the
+   wide ATTACKING HALF, while the winger is still carrying up the line.
+
+### Files
+
+`event_chain.py` (`CLEARANCE_UNIT`, `_clearance_pick_weight`, `_within_reach`,
+`_pick_defender`), `match_engine.py` (`box_occupation` call + `_box_run`
+speed floor in `_offball_move_player`, `_defensive_act_at` factored out of
+`_defensive_recovery`, `_maybe_second_ball_clearance`, `shot_from_box` guard),
+`position_engine.py` (`box_occupation`, `BOX_OCCUPATION_ROLES`),
+`attacking_matrix.py` (`_cross_delivery`, `_delivery_lane`, `w_cross_option`).
+
+Gates/probes: `tools/diag/_gate_clearance_levers.py` (this table),
+`_gate_cross_weight.py` (does cross volume buy clearance volume?),
+`_diag_box_occupy.py`, `_diag_box_run.py`, `_diag_cross_zones.py`.
+Pins: `tests/test_clearance_concentration.py` (15 tests — unit/aerial/zonal
+weights, the reach fallback, the second-ball site and its long-range-save
+guard, box-occupation geometry, and that a defender in the flight path blocks
+a ground pass but not a cross).
+
+**Note on the interpreter:** run everything with `.venv\Scripts\python.exe`.
+Bare `python` on PATH is a global 3.15 without numpy and dies on import.
+
+## CREATIVE OUTPUTS — ONE REJECTED, ONE PROMOTED (2026-11-26)
+
+Question: can a player create 9-14 chances in a match (Wirtz/Ozil)? Measured, not guessed.
+
+**Baseline.** Latest files from the real season runner (MD10-11, written 11/22, 36 team-matches): 12.08 shots/team/match, **4.83 chances created/team**, top man 1.78 (max 6), top share 45%. Even Lige-8 v Ganester MD10 — 42 shots, 22 team chances — topped out at 6 (a CB, Davis Vella). Volume is not the cap; concentration is. `chance_creation.py` defines CC as a completed pass whose receiver then shoots, so a "CREATE_CHANCE" verb would be a noun with a ~1.4% label rate — do not add it.
+
+**1. Creator hub bias — REJECTED, OFF by default.** `attacking_matrix.py` gained `w_creator` (`PLOFA_CREATOR_BIAS`, default 0), applied only to receivers in the attacking third, plus `_creator_form` on the player object as the future learning hook (a learner writes that scalar; the vision+position fallback only covers unlearned players). Paired gate, 2 fixtures × 2 arms, seeds 123/223: shots 6.8 -> 5.2, CC/team 3.50 -> 2.75, top 1.75 -> 1.75. It concentrated a smaller pie. The bias only touched 5.2% of receiver options, so this is a weak test of the *idea*, not a strong rejection of it. Gate: `tools/diag/_gate_creator_bias.py`.
+
+**2. Through-ball step rule — PROMOTED to ON by default 2026-11-26 (user decision), provisional.** `event_chain.py` gained `PLOFA_TB_ANY_STEP` (default now 1; `=0` restores old behaviour). Root cause was NOT the `tb_opportunity` geometry: measured 18/18 calls > 0, mean 0.652, median 0.657. The cap was that `active_decision` is computed once per possession (`:2204`) and a through ball could only be played on `is_final_step` (`:3512`), so intent, zone and step had to coincide. Same paired gate: through balls **1 -> 11**, shots/team 6.75 -> **9.25**, CC/team 3.50 -> 3.25, top 1.75 -> 1.50. The user chose to ship the realism gain despite no CC/concentration gain. One through ball per possession; a failed attempt falls through to the old action path, and a completed one consumes the step. **Caveat:** the gate was 2 fixtures × 2 arms and did not record goals/xG — a larger goal-regression check is still owed. Gate: `tools/diag/_gate_tb_step.py`.
+
+**Harness trap:** a bare `MatchEngine.simulate()` (even with minds registered) produced 6-9 shots/team, not the season runner's ~12. Regressions to this metric must use `auto_run_match.py` wiring or a paired A/B, never absolute numbers from a bare probe.
+
+**Still untried:** a *learned* hub — a per-player scalar updated by playing/training, consumed via `_creator_form`. Both hardcoded experiments failed to move concentration; the learning hook exists but has no learner yet.
+
 ## DEFENSIVE SITUATIONAL BRAIN PIPELINE (2026-10-24/25)
 
 Built a complete pipeline for per-decision defensive action data with full situational context, culminating in a distilled FB brain and real-match gate.
@@ -436,3 +669,61 @@ it deserves its own gate.
 `tests/duel_audit.py` (ledger census + replay + zero-sum gate),
 `tests/gate_duel_calib.py` (rejected sim-side gate / verification runner),
 `event_chain.py`, `exporter.py`.
+
+## CARD BANS: ONE MATCH, NOT SIX - THE FILE ROUTE RE-BANNED THE SAME ROW (2026-11-30)
+
+Hillary Monzade (Pearls) was sent off at MD6. He served the ban, and
+`season_state.json` correctly reported `red_card_ban = 0`, yet he was still
+excluded at MD12. Six more players were pinned identically - Carlos Salav
+(Avada Zenith), Lesley Lehton (Justice), Marko Rovia (Play City), Doarley
+(Triumpher), Charles Leston (Telbey), Ludo Tyler (Seafcea) - and every one of
+them had `state ban = 0`.
+
+### Root cause: a ban cannot expire while it is the reason the player has no new row
+`squad_manager.AvailabilityChecker._assess_player` reads the player's match
+history over a LOOKBACK WINDOW (`lookback_matchdays = 6`) and treated
+"newest row has `red_cards >= 1`" as "suspended now". A banned player does not
+play, so he never adds a newer row: the carded row re-triggered the ban every
+matchday until it aged out of the window. One match became six.
+
+    pre-fix, Monzade (red MD6): MD7 BAN MD8 BAN MD9 BAN MD10 BAN MD11 BAN MD12 BAN -> free MD13
+
+`auto_run_match._build_availability` could not save him: it keeps a
+file-derived hard status over `SeasonState` (`:548-552`), so the state's
+correct `red_card_ban = 0` never reached the XI selector. The state machinery
+itself was always correct - Ludo Tyler's ledger shows `ban=1` at MD10 then
+`ban=0` at MD11, exactly as designed. Fix the file route, not the state.
+
+Contributing: MD6 is missing from `fixture_ledger` entirely (keys jump 5 -> 7)
+and 98 players, Monzade among them, have no `ending_stamina`/`last_match_date`
+- so his MD6 never reached the state, and the disagreement was invisible.
+
+### The fix
+A card ban is served by the very next match, so the file route may only report
+it when the carded match IS the immediately previous matchday:
+
+    ban_is_due = last_md is None or last_md == current_md - 1
+
+applied to both the red-card and the 5-yellow rules (the yellow rule had the
+identical latent deadlock, with no live case this week). `last_md is None`
+(a caller passing rows without `_matchday`) keeps the old trust-the-row
+behaviour rather than silently un-banning every carded player. `SeasonState`
+remains the authority for a ban carried across a missed fixture.
+
+Measured after the fix, MD12 sweep across all 18 clubs: 0 suspensions from the
+file route (was 7). The 7 affected players are released MD13 (red at MD6),
+MD14 (Leston, MD7) and MD16 (Tyler, MD9) - i.e. 5 phantom matchdays each, 35
+player-match absences this season - and each keeps exactly one true ban match.
+
+### Files
+`squad_manager.py` (`_assess_player`, class docstring), `tests/test_availability_suspension.py`
+(10 tests: synthetic rows, the public `check()` API on a temp `plofa_output`,
+the `_build_availability` merge, the live Monzade fixture, and a league-wide
+phantom-suspension sweep). Verified red on HEAD (7 failures) and green after
+the patch, with `tests/tests.py::test_season_state_suspension_*` still passing.
+
+### Still stale, not fixed here
+`matches_remaining_out: 4` sits on Monzade with `is_injured: false` and no
+return date (leftover from an August ligament injury). Nothing reads it for
+availability, but `build_app_data.py:503` exports it, so the app can show
+"4 matches out" for a fit player.

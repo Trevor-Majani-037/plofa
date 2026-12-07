@@ -47,9 +47,11 @@ from __future__ import annotations
 
 import math
 import os
+import weakref
 import zlib
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from types import SimpleNamespace
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 
@@ -270,10 +272,11 @@ class _PerceivedEngine:
     distances/counts/openness are computed — feature-for-feature."""
 
     def __init__(self, engine: Any, offsets: dict[str, float],
-                 seed: int):
+                 seed: int, overrides: Optional[Dict[str, tuple]] = None):
         self._engine = engine
         self._offsets = offsets
         self._seed = seed
+        self._overrides = overrides or {}
 
     @property
     def neural_states(self):
@@ -302,12 +305,121 @@ class _PerceivedEngine:
         return self._engine.neural_states
 
     def get_position(self, name: str):
+        if name in self._overrides:
+            return self._overrides[name]
         px, py = self._engine.get_position(name)
         off = self._offsets.get(name)
         if off is not None:
             px += off[0]
             py += off[1]
         return px, py
+
+
+# ─────────────────────────────────────────────────────────────
+# ACTOR MEMORY (step 2, OFF by default)
+# ─────────────────────────────────────────────────────────────
+# Ball vision remembers the ball; actors used to leave no trace at all —
+# every value was derived from the CURRENT frame, so a runner seen two
+# seconds ago was indistinguishable from one who had never existed.  This
+# store keeps each player's last sighting of each other player and lets a
+# recently-seen man survive briefly in the scene (with a growing position
+# error) after he leaves the cone.
+
+@dataclass
+class _ActorRecall:
+    x: float
+    y: float
+    t: float        # match SECOND of the sighting (match_clock_s)
+    sigma: float    # sighting noise (m)
+
+
+# position_engine -> {observer name -> {target name -> recall}}
+_ACTOR_MEM: Any = weakref.WeakKeyDictionary()
+# The decision layer receives only an INTEGER match minute (GameState is an
+# Enum, not a clock), so sub-minute ages are unresolvable.  One minute step
+# plus a small margin is the finest honest window available: a recalled man
+# is "seen in the previous minute", not "two seconds ago".  This limitation
+# is exactly what the gate is measuring.
+_ACTOR_MEMORY_WINDOW_S = 65.0
+
+
+def actor_memory_armed() -> bool:
+    """``PLOFA_ACTOR_MEMORY=1``.  OFF by default, like the facing seam."""
+    return os.environ.get("PLOFA_ACTOR_MEMORY", "") == "1"
+
+
+def clear_actor_memory() -> None:
+    _ACTOR_MEM.clear()
+
+
+def _recall_for(pe: Any, observer: str) -> Dict[str, _ActorRecall]:
+    try:
+        return _ACTOR_MEM.setdefault(pe, {}).setdefault(observer, {})
+    except (TypeError, AttributeError):
+        return {}
+
+
+def _actor_memory_update_and_inject(
+    pe: Any, observer: str, now_s: float,
+    input_lists: tuple, seen_lists: tuple, engine: Any,
+    seed: int, sigma: float,
+):
+    """Record what was seen; briefly restore what was seen moments ago.
+
+    Returns ``(teammates, defenders, overrides)`` — the scene lists with
+    any still-fresh recalls added, and the remembered positions for the
+    perceived engine to serve.
+    """
+    mates_in, defs_in = input_lists
+    mates_seen, defs_seen = seen_lists
+    seen_names = {getattr(a, "name", "") for a in mates_seen + defs_seen}
+    mem = _recall_for(pe, observer)
+
+    # Record fresh sightings at their PERCEIVED (noisy) positions.
+    for actor in mates_seen + defs_seen:
+        name = getattr(actor, "name", "")
+        try:
+            px, py = engine.get_position(name)
+        except Exception:
+            continue
+        mem[name] = _ActorRecall(float(px), float(py), float(now_s), float(sigma))
+
+    # Restore actors that just left the cone.
+    overrides: Dict[str, tuple] = {}
+    tms, defs = list(mates_seen), list(defs_seen)
+    for source, target in ((mates_in, tms), (defs_in, defs)):
+        for actor in source or []:
+            name = getattr(actor, "name", "")
+            if not name or name in seen_names or name == observer:
+                continue
+            rec = mem.get(name)
+            if rec is None:
+                continue
+            age_s = float(now_s) - rec.t
+            if age_s <= 0.0 or age_s > _ACTOR_MEMORY_WINDOW_S:
+                continue
+            # Memory degrades with time and with how noisy the sighting was.
+            grow = rec.sigma + 0.75 * age_s
+            ident = f"{observer}:{name}:recall:{now_s:.2f}:{int(cfg_seed(seed))}"
+            rng = np.random.default_rng(
+                zlib.crc32(ident.encode("utf-8")) & 0xFFFFFFFF)
+            mx = rec.x + float(rng.normal(0.0, grow))
+            my = rec.y + float(rng.normal(0.0, grow))
+            overrides[name] = (mx, my)
+            # Restore the ORIGINAL actor, never a proxy: scene lists flow
+            # downstream into _build_decision and the engine's movement code,
+            # which read player.dna.  A SimpleNamespace proxy crashes a match.
+            target.append(actor)
+            seen_names.add(name)
+    return tms, defs, overrides
+
+
+def cfg_seed(seed: int) -> int:
+    """Stable int seed for the recall draw (crc32, never hash())."""
+    try:
+        return int(seed)
+    except (TypeError, ValueError):
+        return 0
 
 
 # ─────────────────────────────────────────────────────────────
@@ -409,15 +521,28 @@ def _bearing_diff(from_x: float, from_y: float, to_x: float, to_y: float,
     return float(diff)
 
 
-def _is_visible(from_x: float, from_y: float, to_x: float, to_y: float,
-                attacks_right: bool, radius: float, fov_rad: float) -> bool:
+def _is_visible_bearing(from_x: float, from_y: float,
+                        to_x: float, to_y: float,
+                        facing: float, radius: float, fov_rad: float) -> bool:
+    """The single cone test.  ``facing`` is an ABSOLUTE world bearing.
+
+    Every visibility caller now goes through this one function, so the
+    carrier's held heading and the legacy constant forward are tested by
+    exactly the same geometry — no second cone, no second rule.
+    """
     dist = np.hypot(to_x - from_x, to_y - from_y)
     if dist > radius:
         return False
-    if abs(_bearing_diff(from_x, from_y, to_x, to_y,
-                         _forward_angle(attacks_right))) > fov_rad / 2.0:
+    if abs(_bearing_diff(from_x, from_y, to_x, to_y, facing)) > fov_rad / 2.0:
         return False
     return True
+
+
+def _is_visible(from_x: float, from_y: float, to_x: float, to_y: float,
+                attacks_right: bool, radius: float, fov_rad: float) -> bool:
+    return _is_visible_bearing(
+        from_x, from_y, to_x, to_y,
+        _forward_angle(attacks_right), radius, fov_rad)
 
 
 def _is_visible_facing(player: Any, from_x: float, from_y: float,
@@ -429,14 +554,10 @@ def _is_visible_facing(player: Any, from_x: float, from_y: float,
     angle (head-turn toward the ball) instead of the constant forward.
     This is the variant used by ball-vision, where a defender checking his
     shoulder genuinely sees the ball come back into view."""
-    dist = np.hypot(to_x - from_x, to_y - from_y)
-    if dist > radius:
-        return False
-    facing = _facing_angle(player, from_x, from_y, ball_x, ball_y,
-                           attacks_right)
-    if abs(_bearing_diff(from_x, from_y, to_x, to_y, facing)) > fov_rad / 2.0:
-        return False
-    return True
+    return _is_visible_bearing(
+        from_x, from_y, to_x, to_y,
+        _facing_angle(player, from_x, from_y, ball_x, ball_y, attacks_right),
+        radius, fov_rad)
 
 
 def _mental_scale(player: Any, fatigue: float = 0.0) -> tuple[float, float]:
@@ -542,6 +663,8 @@ def perceive(
     score_diff: int = 0,
     config: Optional[PerceptionConfig] = None,
     return_scene: bool = False,
+    facing: Optional[float] = None,
+    clamp_facing: bool = False,
 ):
     """24-d PERCEIVED sensor vector.  Disabled -> exact v1 identity.
 
@@ -554,6 +677,17 @@ def perceive(
     block (role_features.role_block) is then derived from that identical
     perceived world, so a v2 brain's shared 24-d and its role tail always
     agree about what the player can actually see.
+
+    ``facing`` (optional, absolute world bearing) is the player's HELD head
+    heading from his last scan.  When supplied it replaces the constant
+    attacking-direction cone for actor visibility — this is how the on-ball
+    carrier inherits the check he made before the ball arrived.  ``None``
+    keeps the legacy forward cone, byte-identical to every existing caller.
+
+    ``clamp_facing`` limits a supplied heading to the role's forward cone
+    (minus a 10 deg margin), so the check survives but the carrier cannot
+    turn his back on the pitch.  The raw head bearing is still available to
+    the failed A/B arm by leaving this False.
     """
     cfg = config if config is not None else _DEFAULT_CONFIG
     if (not cfg.enabled) or position_engine is None:
@@ -582,6 +716,18 @@ def perceive(
     fov_rad = np.deg2rad(prof["fov_deg"])
     sigma = cfg.noise_base * (1.0 - acc) * prof["noise_scale"]
 
+    # Clamp the inherited check to the FORWARD cone.  The failed raw arm
+    # (2026-12-01) gave the carrier a backward-looking cone whenever the
+    # ball arrived from behind, which erased his forward receivers and cut
+    # xG/chances by ~40 %.  A check is allowed to survive; a 180° turn at
+    # reception is not.  The 10 deg margin keeps dead ahead comfortably
+    # inside the cone for every role (ST 130° -> +/-55°, GK 200° -> +/-90°).
+    if facing is not None and clamp_facing:
+        _forward = _forward_angle(attacks_right)
+        _half = max(0.0, fov_rad / 2.0 - np.deg2rad(10.0))
+        _diff = (float(facing) - _forward + np.pi) % (2.0 * np.pi) - np.pi
+        facing = _forward + float(np.clip(_diff, -_half, _half))
+
     def _truth(name):
         if position_engine is None:
             return None
@@ -594,6 +740,9 @@ def perceive(
         pos = _truth(a.name)
         if pos is None:
             return True  # no geometry available -> optimistically seen
+        if facing is not None:
+            return _is_visible_bearing(x, y, pos[0], pos[1],
+                                       float(facing), radius, fov_rad)
         return _is_visible(x, y, pos[0], pos[1], attacks_right, radius, fov_rad)
 
     # Keep only actors the player can actually see right now.
@@ -636,6 +785,28 @@ def perceive(
         else:
             offsets[a.name] = (0.0, 0.0)
     noisy_engine = _PerceivedEngine(position_engine, offsets, cfg.seed)
+
+    # STEP 2 (OFF by default): a man seen a moment ago survives briefly in
+    # the scene with a position error that grows with staleness.  With the
+    # switch off this function is not called and the scene is unchanged.
+    if actor_memory_armed():
+        # Match MINUTE is quantised, so age derived from it is either 0 s or
+        # >= 6 s — a 4 s recall window would never fire.  The engine's clock
+        # in SECONDS is the honest time base; minute is the fallback for
+        # callers without one (tests, offline corpus).
+        try:
+            now_s = float(getattr(game_state, "match_clock_s", 0.0))
+        except (TypeError, ValueError):
+            now_s = 0.0
+        if now_s <= 0.0:
+            now_s = float(minute) * 60.0
+        seen_tms, seen_defs, overrides = _actor_memory_update_and_inject(
+            position_engine, getattr(player, "name", ""), now_s,
+            (teammates, defenders), (seen_tms, seen_defs), noisy_engine,
+            cfg.seed, sigma)
+        if overrides:
+            noisy_engine = _PerceivedEngine(
+                position_engine, offsets, cfg.seed, overrides=overrides)
 
     vec = extract_sensors(
         player, x, y, seen_tms, seen_defs, noisy_engine,

@@ -1,0 +1,329 @@
+{
+ "schema_version": 1,
+ "generated": "2026-12-07T09:17:33+00:00",
+ "managers": {
+  "mgr-0001": {
+   "name": "Aldous Mbeki",
+   "tactical_philosophy": "Attacking",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0001"
+   ]
+  },
+  "mgr-0002": {
+   "name": "Roger Cyzzo",
+   "tactical_philosophy": "Gegenpress",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0002"
+   ]
+  },
+  "mgr-0003": {
+   "name": "Chilan Strain",
+   "tactical_philosophy": "Counter",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0003"
+   ]
+  },
+  "mgr-0004": {
+   "name": "Yanis Ferhat",
+   "tactical_philosophy": "Direct",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0004"
+   ]
+  },
+  "mgr-0005": {
+   "name": "Petr Novak",
+   "tactical_philosophy": "Counter",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0005"
+   ]
+  },
+  "mgr-0006": {
+   "name": "Patrick Quintin",
+   "tactical_philosophy": "Defensive",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0006"
+   ]
+  },
+  "mgr-0007": {
+   "name": "Don Goyle",
+   "tactical_philosophy": "Possession",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0007"
+   ]
+  },
+  "mgr-0008": {
+   "name": "Alrvo Nuese",
+   "tactical_philosophy": "Direct",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0008"
+   ]
+  },
+  "mgr-0009": {
+   "name": "Jack Patro",
+   "tactical_philosophy": "Patient",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0009"
+   ]
+  },
+  "mgr-0010": {
+   "name": "Nurem Sopan",
+   "tactical_philosophy": "Attacking",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0010"
+   ]
+  },
+  "mgr-0011": {
+   "name": "Respi Tepiro",
+   "tactical_philosophy": "Possession",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0012"
+   ]
+  },
+  "mgr-0012": {
+   "name": "Zack Loriente",
+   "tactical_philosophy": "Attacking",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0013"
+   ]
+  },
+  "mgr-0013": {
+   "name": "Tomas Okafor",
+   "tactical_philosophy": "Attacking",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0014"
+   ]
+  },
+  "mgr-0014": {
+   "name": "Kasper Lind",
+   "tactical_philosophy": "Gegenpress",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0015"
+   ]
+  },
+  "mgr-0015": {
+   "name": "Picaster Levi",
+   "tactical_philosophy": "Balanced",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0016"
+   ]
+  },
+  "mgr-0016": {
+   "name": "Meso Jones",
+   "tactical_philosophy": "Defensive",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0017"
+   ]
+  },
+  "mgr-0017": {
+   "name": "Lucas Roe",
+   "tactical_philosophy": "Direct",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0018"
+   ]
+  },
+  "mgr-0018": {
+   "name": "Garley Smiddos",
+   "tactical_philosophy": "Attacking",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0019"
+   ]
+  },
+  "mgr-0019": {
+   "name": "Wehl McKinn",
+   "tactical_philosophy": "Counter",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0020"
+   ]
+  },
+  "mgr-0020": {
+   "name": "Jovey Leinard",
+   "tactical_philosophy": "Possession",
+   "reputation": 50.0,
+   "spells": [
+    "spl-0021"
+   ]
+  }
+ },
+ "clubs": {
+  "Avada Zenith": {
+   "current_manager_id": "mgr-0001",
+   "current_manager_name": "Aldous Mbeki",
+   "current_spell_id": "spl-0001",
+   "history": [
+    "spl-0001"
+   ]
+  },
+  "Claw": {
+   "current_manager_id": "mgr-0002",
+   "current_manager_name": "Roger Cyzzo",
+   "current_spell_id": "spl-0002",
+   "history": [
+    "spl-0002"
+   ]
+  },
+  "Club Chovers": {
+   "current_manager_id": "mgr-0003",
+   "current_manager_name": "Chilan Strain",
+   "current_spell_id": "spl-0003",
+   "history": [
+    "spl-0003"
+   ]
+  },
+  "Ganester": {
+   "current_manager_id": "mgr-0004",
+   "current_manager_name": "Yanis Ferhat",
+   "current_spell_id": "spl-0004",
+   "history": [
+    "spl-0004"
+   ]
+  },
+  "Iron FC": {
+   "current_manager_id": "mgr-0005",
+   "current_manager_name": "Petr Novak",
+   "current_spell_id": "spl-0005",
+   "history": [
+    "spl-0005"
+   ]
+  },
+  "Justice": {
+   "current_manager_id": "mgr-0006",
+   "current_manager_name": "Patrick Quintin",
+   "current_spell_id": "spl-0006",
+   "history": [
+    "spl-0006"
+   ]
+  },
+  "Lige-8": {
+   "current_manager_id": "mgr-0007",
+   "current_manager_name": "Don Goyle",
+   "current_spell_id": "spl-0007",
+   "history": [
+    "spl-0007"
+   ]
+  },
+  "Natrican": {
+   "current_manager_id": "mgr-0008",
+   "current_manager_name": "Alrvo Nuese",
+   "current_spell_id": "spl-0008",
+   "history": [
+    "spl-0008"
+   ]
+  },
+  "Oxton": {
+   "current_manager_id": "mgr-0009",
+   "current_manager_name": "Jack Patro",
+   "current_spell_id": "spl-0009",
+   "history": [
+    "spl-0009"
+   ]
+  },
+  "Pearls": {
+   "current_manager_id": "mgr-0010",
+   "current_manager_name": "Nurem Sopan",
+   "current_spell_id": "spl-0010",
+   "history": [
+    "spl-0010"
+   ]
+  },
+  "Play City": {
+   "current_manager_id": "mgr-0011",
+   "current_manager_name": "Respi Tepiro",
+   "current_spell_id": "spl-0012",
+   "history": [
+    "spl-0011",
+    "spl-0012"
+   ]
+  },
+  "Red Wolves": {
+   "current_manager_id": "mgr-0012",
+   "current_manager_name": "Zack Loriente",
+   "current_spell_id": "spl-0013",
+   "history": [
+    "spl-0013"
+   ]
+  },
+  "Rock FC": {
+   "current_manager_id": "mgr-0013",
+   "current_manager_name": "Tomas Okafor",
+   "current_spell_id": "spl-0014",
+   "history": [
+    "spl-0014"
+   ]
+  },
+  "Rodice": {
+   "current_manager_id": "mgr-0014",
+   "current_manager_name": "Kasper Lind",
+   "current_spell_id": "spl-0015",
+   "history": [
+    "spl-0015"
+   ]
+  },
+  "Seafcea": {
+   "current_manager_id": "mgr-0015",
+   "current_manager_name": "Picaster Levi",
+   "current_spell_id": "spl-0016",
+   "history": [
+    "spl-0016"
+   ]
+  },
+  "Telbey": {
+   "current_manager_id": "mgr-0016",
+   "current_manager_name": "Meso Jones",
+   "current_spell_id": "spl-0017",
+   "history": [
+    "spl-0017"
+   ]
+  },
+  "Trendboys": {
+   "current_manager_id": "mgr-0017",
+   "current_manager_name": "Lucas Roe",
+   "current_spell_id": "spl-0018",
+   "history": [
+    "spl-0018"
+   ]
+  },
+  "Triumpher": {
+   "current_manager_id": "mgr-0018",
+   "current_manager_name": "Garley Smiddos",
+   "current_spell_id": "spl-0019",
+   "history": [
+    "spl-0019"
+   ]
+  },
+  "Tryox City": {
+   "current_manager_id": "mgr-0019",
+   "current_manager_name": "Wehl McKinn",
+   "current_spell_id": "spl-0020",
+   "history": [
+    "spl-0020"
+   ]
+  },
+  "Uditon": {
+   "current_manager_id": "mgr-0020",
+   "current_manager_name": "Jovey Leinard",
+   "current_spell_id": "spl-0021",
+   "history": [
+    "spl-0021"
+   ]
+  }
+ }
+}

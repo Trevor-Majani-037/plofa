@@ -18,6 +18,7 @@ Architecture:
 from __future__ import annotations
 # squad_manager imported lazily inside methods to avoid circular imports
 import math
+import os
 import random
 import sys
 import numpy as np
@@ -3415,6 +3416,39 @@ class MatchEngine:
             pname, ball_y)
         if stretch_w > 0.0:
             ty += (getattr(st, "home_y", ty) - ty) * stretch_w
+        # ── BOX OCCUPATION (pre-cross, 2026-12-04) ──────────────────────
+        # A cross needs a body where the ball is going. `attacking_crash`
+        # encoded that geometry but was never called by the engine, and it
+        # keys off `cross_active` — i.e. it fires only AFTER a delivery has
+        # already been detected. Measured on Oxton-Natrican: 40 wide-final-
+        # third touches, zero with a teammate in the true box, so the
+        # receiver matrix had no box target to offer and the cross detector
+        # never fired. This steer runs while the ball is wide in the final
+        # third, BEFORE the next pass is chosen. Target steer only: the jog
+        # integrator below still pace-caps the travel.
+        #
+        # Yields to a pending touch target (the reception/duel IS his
+        # assignment) and to the man fetching a dead ball. It does NOT yield
+        # to the generic run blend above: when the ball is on the wing in the
+        # attacking half, the run the front three are asked for IS the box
+        # run. Measured with the run-yield in place: 33,200 steers, mean
+        # distance-to-target 32.4 m, median standing distance-from-goal 28-41 m
+        # -- the run layer was answering every one of them with something
+        # else, and occupancy at the moment of a wide-final-third pass
+        # decision was 0 of 103.
+        _box_run = False
+        if (has_ball and not _pending_active
+                and pname != getattr(self, "_dead_ball_owner", None)):
+            _bo = self.position_engine.box_occupation(
+                team, ball_x, ball_y, has_ball,
+                self.position_engine.team_attacks_right.get(team, True),
+            )
+            _bo_t = _bo.get(pname)
+            if _bo_t is not None:
+                _box_run = True
+                _p_bo, _box_x, _box_y = _bo_t
+                tx += (_box_x - tx) * _p_bo
+                ty += (_box_y - ty) * _p_bo
         # Checkpoint 36 -- TRIANGLE SUPPORT RULE: while the team holds the ball,
         # midfielders steer their shape target into a passing-triangle socket --
         # a half-space support off the wide cluster on flank play (near-side CM
@@ -3588,6 +3622,15 @@ class MatchEngine:
         involved = abs(bx - self._minute_start_snapshot.get(pname, (cx, cy))[0]) < 30.0
         if not involved:
             jog = jog * 0.30
+        if _box_run:
+            # A box run is a RUN. The generic ladder trots at the role jog
+            # speed (~1.8 m/s) and the far-side involvement gate cuts that to
+            # 0.54 m/s, so a striker 40 m behind the ball never arrived:
+            # measured 33,200 steers with a mean distance-to-target of 32.4 m
+            # and a median standing x of 53.8 while the ball was wide in the
+            # attacking half. Attacking the penalty area is the one off-ball
+            # action that is a sprint, so it gets a run-speed floor.
+            jog = max(jog, tgt * 0.72)
         chasing = (not has_ball) and ball_dist < self._CHASE_TRIGGER
         cst = self._chase_state.setdefault(pname, {"p": 0.0, "t": 0.0, "allow": 0.0})
         if chasing:
@@ -4323,11 +4366,14 @@ class MatchEngine:
     def _maybe_loose_ball(
         self, minute, shot_result, attacking_team, defending_team,
         att_players, def_players, attacks_right,
-    ) -> None:
+    ) -> bool:
         """#4 -- after a saved/blocked shot the ball is a LIVE loose entity that
         nearby players race for on the continuous clock (resolve_loose_ball).
         We resolve who wins it and fold the scramble onto the global timeline
         + possession clock, so second balls are no longer teleported away.
+
+        Returns True when the match ended (an own goal off the second-ball
+        clearance) so the caller can stop the minute.
         """
         from possession_physics import PossessionEpisode
         from event_chain import ChainDispatcher, BaseChain, EventType as ET
@@ -4337,14 +4383,22 @@ class MatchEngine:
             for e in shot_result.events
         )
         if not saved or self.position_engine is None:
-            return
+            return False
         sx = sy = None
+        ox = None
         for e in shot_result.events:
             if getattr(e.event_type, "name", "") in ("SHOT_SAVED", "SHOT_BLOCKED"):
                 sx = e.end_x if e.end_x is not None else e.location_x
                 sy = e.end_y if e.end_y is not None else e.location_y
+                ox = e.location_x if ox is None else ox
         if sx is None:
             sx, sy = self.state.last_ball_x, self.state.last_ball_y
+        # A SAVE's end point is the goal mouth, so "in the box" is true for a
+        # 30-metre daisy-cutter too. A second-ball clearance only exists when
+        # the shot itself was struck from inside the box -- that is the
+        # scramble. A long-range save is the keeper's ball.
+        shot_from_box = ox is not None and (
+            (ox >= 83.0) if attacks_right else (ox <= 22.0))
         att_m = [BaseChain._moving_player(p, self.position_engine)
                  for p in att_players if getattr(p, "position", "") != "GK"]
         defe_m = [BaseChain._moving_player(p, self.position_engine)
@@ -4375,6 +4429,67 @@ class MatchEngine:
                 location_x=sx, location_y=sy,
                 phase=self.state.phase, game_state=self.state.game_state,
             ))
+        return self._maybe_second_ball_clearance(
+            minute, sx, sy, team, attacking_team, defending_team,
+            att_players, def_players, attacks_right,
+            shot_from_box=shot_from_box,
+        )
+
+    def _maybe_second_ball_clearance(self, minute, sx, sy, winning_team,
+                                     attacking_team, defending_team,
+                                     att_players, def_players,
+                                     attacks_right, shot_from_box=True) -> bool:
+        """THE SECOND-BALL CLEARANCE SITE (lever 2, 2026-12-04).
+
+        A save or a block in the box rarely ends the danger: the ball spills
+        to a loose man and the first defender to it hammers it away. The
+        engine had no such site — ``CLEARANCE`` was only emitted from a WON
+        aerial on a cross/corner/long throw — so a defender standing in his
+        own six-yard box with a loose second ball logged a PASS or a TACKLE,
+        never a clearance. Measured over 108 stored matches: 2,725 clearance
+        events, of which 37% were in the box and none came from a rebound.
+
+        Gated on the DEFENCE winning the loose ball INSIDE its own box (the
+        attacking team winning it is a shooting chance, not a clearance).
+        The act is the same danger-scaled choice ``_defensive_recovery``
+        gives deep turnovers — the brain owns the verb.
+
+        ``PLOFA_SECOND_BALL=0`` switches the site off for A/B work.
+        Returns True when the match ended.
+        """
+        if os.environ.get("PLOFA_SECOND_BALL", "1") == "0":
+            return False
+        if winning_team != defending_team:
+            return False
+        if not shot_from_box:
+            return False
+        # The defending team's own box sits at the goal it defends, which is
+        # the box the ATTACKING team attacks toward.
+        in_own_box = (sx >= 83.0) if attacks_right else (sx <= 22.0)
+        if not in_own_box:
+            return False
+        # A SAVE's end point is the GOAL MOUTH, not where the ball spilled.
+        # Clamp the clearance origin into the six-yard box so the hoof starts
+        # where a defender can actually play it.
+        sx = min(sx, 99.5) if attacks_right else max(sx, 5.5)
+        danger = self.threat.danger_at(defending_team)
+        danger, perception_mult = self._modulate_danger_perception(
+            danger, defending_team, sx, sy)
+        # A box rebound is a scramble, not a rare event: most spills are
+        # hacked clear. Danger raises it further (six-yard scramble).
+        prob = 0.55 + min(0.25, danger / 400.0)
+        if random.random() >= prob:
+            return False
+        return self._defensive_act_at(
+            minute, attacking_team, defending_team,
+            att_players, def_players, attacks_right,
+            sx, sy,
+            ball_aerial=False,          # a rebound is at ground level
+            ball_z=None,
+            danger=danger, perception_mult=perception_mult,
+            def_avg_stamina=None,
+            fallback="clearance", site="second_ball",
+        )
 
     def _run_minute(self, minute: int):
         """Kept for API symmetry; the real driver is the closure in simulate()."""
@@ -6198,10 +6313,11 @@ class MatchEngine:
                 )
                 self._maybe_var_overturn(att_result, poss_result, minute, attacking_team)
                 if self._absorb_chain(att_result, minute): break
-                self._maybe_loose_ball(
+                if self._maybe_loose_ball(
                     minute, att_result, attacking_team, defending_team,
                     att_players, def_players, attacks_right,
-                )
+                ):
+                    break
                 continue
 
             # ── DEFENSIVE CONTEST (Checkpoint 6 + Checkpoint 9) ─────────
@@ -6679,32 +6795,56 @@ class MatchEngine:
         recovery_prob = 0.22 + min(0.20, danger / 250.0)
         if random.random() >= recovery_prob:
             return False
-        # Same learned action controller as the open-play contest: the deep
-        # recovery is a genuine "get it away" moment, but the act (clearance
-        # vs block vs winning it with a tackle/interception) is the brain's
-        # call -- not a hardcoded clearance-heavy table.
+        return self._defensive_act_at(
+            minute, attacking_team, defending_team,
+            att_players, def_players, attacks_right,
+            ctx_x, ctx_y,
+            ball_aerial=self._infer_aerial_ball(poss_result.events, last_evt),
+            ball_z=self._infer_ball_height(poss_result.events, last_evt),
+            danger=danger, perception_mult=perception_mult,
+            def_avg_stamina=def_avg_stamina,
+            fallback="clearance", site="recovery",
+        )
+
+    def _defensive_act_at(self, minute, attacking_team, defending_team,
+                          att_players, def_players, attacks_right,
+                          ctx_x, ctx_y, ball_aerial, ball_z,
+                          danger, perception_mult, def_avg_stamina,
+                          fallback="clearance", site="contest") -> bool:
+        """Resolve ONE defensive act at ``(ctx_x, ctx_y)`` through the same
+        brain/chain pipeline, and absorb it onto the timeline.
+
+        This is the shared body of every "the defence reacts to a loose or
+        deep ball" site: the Checkpoint-29 deep recovery AND the new
+        second-ball site after a save/block in the box. The act itself
+        (clearance vs block vs tackle vs interception) is the brain's call
+        (``_def_action_choice``), with ``fallback`` applied when no brain is
+        loaded and ``site`` recorded only for collector probes.
+        """
+        opponent_distance = self._contest_distance(
+            defending_team, attacking_team, ctx_x, ctx_y)
         action_type = _def_action_choice(
             self, defending_team, attacking_team,
             danger, ctx_x, ctx_y,
-            self._infer_aerial_ball(poss_result.events, last_evt),
-            self._contest_distance(defending_team, attacking_team,
-                                   ctx_x, ctx_y),
+            ball_aerial,
+            opponent_distance,
             attacks_right,
             self.state.last_ball_x, self.state.last_ball_y,
             press_occurred=False,
-            fallback="clearance",
-            site="recovery",
+            fallback=fallback,
+            site=site,
         )
         # The turnover already happened: the ball is loose or defensive. A
         # "tackle"/"interception" here is a phantom contest against a man who
         # no longer has the ball (duel_audit: a second duel loss for one
         # steal). The recovery is a get-it-away act, as its docstring says.
-        import os
         if (os.environ.get("PLOFA_DUEL_CALIB", "0") == "1"
                 and action_type in ("tackle", "interception")):
             action_type = "clearance"
         own_goal_x = 105.0 if attacks_right else 0.0
         from event_chain import ChainDispatcher
+        facing_x, facing_y = self._defender_facing_at(
+            defending_team, ctx_x, ctx_y, own_goal_x)
         def_result = ChainDispatcher.defensive_action(
             minute, defending_team, attacking_team,
             def_players, att_players, self.state, action_type,
@@ -6712,19 +6852,23 @@ class MatchEngine:
             attacks_right=attacks_right,
             danger_level=danger,
             perception_mult=perception_mult,
-            ball_aerial=self._infer_aerial_ball(poss_result.events, last_evt),
+            ball_aerial=ball_aerial,
             own_goal_x=own_goal_x,
             position_engine=self.position_engine,
-            ball_z=self._infer_ball_height(poss_result.events, last_evt),
-            defender_facing_x=self._defender_facing_at(
-                defending_team, ctx_x, ctx_y, own_goal_x)[0],
-            defender_facing_y=self._defender_facing_at(
-                defending_team, ctx_x, ctx_y, own_goal_x)[1],
-            opponent_distance=self._contest_distance(
-                defending_team, attacking_team, ctx_x, ctx_y),
+            ball_z=ball_z,
+            defender_facing_x=facing_x,
+            defender_facing_y=facing_y,
+            opponent_distance=opponent_distance,
             stamina=def_avg_stamina,
             referee_strictness=self.config.referee_strictness,
         )
+        # Tag the act with its call site so a census can tell a deep
+        # recovery from a box second ball. Engine-internal metadata only.
+        for _e in def_result.events:
+            if _e.event_type in (EventType.CLEARANCE, EventType.BLOCK):
+                _md = _e.metadata
+                if isinstance(_md, dict):
+                    _md.setdefault("site", site)
         return self._absorb_chain(def_result, minute)
 
     # ── PERCEPTION-GATED DANGER (2026-10-27) ───────────────────────

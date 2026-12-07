@@ -269,3 +269,55 @@ def test_matrix_build_options_penalise_lateral_receiver():
     assert central.freedom == lateral.freedom == 1.0
     assert central.value > lateral.value
     assert lateral.value > 0.0  # floor keeps the wide option positive
+
+
+# ── P11: WIDE-PENETRATION TERM (PLOFA_WIDE_PUSH, default OFF) ─────
+
+def _options_with_push(push: float, placements, carrier_pos="CDM"):
+    """Build options at a fixed geometry with `w_wide_push` forced to `push`."""
+    from attacking_matrix import MATRIX_WEIGHTS
+    att = _make_squad("Att FC")
+    deff = _make_squad("Def FC")
+    pe, _ = _make_engine(att, deff)
+    carrier = _player(att, carrier_pos)
+    _place(pe, att, {carrier.name: (50, 34), **placements})
+    teammates = [p for p in att
+                 if p.position != "GK" and p.name != carrier.name]
+    saved = MATRIX_WEIGHTS["w_wide_push"]
+    MATRIX_WEIGHTS["w_wide_push"] = push
+    try:
+        opts = AttackingMatrix._build_options(
+            carrier, teammates, [], 50, 34, pe, True, team_profile=None,
+        )
+    finally:
+        MATRIX_WEIGHTS["w_wide_push"] = saved
+    return {o.target.name: o for o in opts}
+
+
+def test_wide_push_defaults_off():
+    from attacking_matrix import MATRIX_WEIGHTS
+    # The shipped default must be byte-identical: no bonus unless opted in.
+    assert MATRIX_WEIGHTS["w_wide_push"] == 0.0
+
+
+def test_wide_push_raises_a_high_wide_receiver():
+    att = _make_squad("Att FC")
+    lw = _player(att, "LW")
+    cm = _player(att, "CM")
+    # LW high and wide (x=85, y=6); CM high and central (x=85, y=34).
+    place = {lw.name: (85, 6), cm.name: (85, 34)}
+    off = _options_with_push(0.0, place)
+    on = _options_with_push(0.40, place)
+    # The wide target gains; the central target does not.
+    assert on[lw.name].value > off[lw.name].value + 1e-9
+    assert on[cm.name].value == pytest.approx(off[cm.name].value, abs=1e-12)
+
+
+def test_wide_push_ignores_a_wide_receiver_in_our_own_half():
+    att = _make_squad("Att FC")
+    lb = _player(att, "LB")
+    # Wide but deep (x=30): not a penetration target.
+    place = {lb.name: (30, 6)}
+    off = _options_with_push(0.0, place)
+    on = _options_with_push(0.40, place)
+    assert on[lb.name].value == pytest.approx(off[lb.name].value, abs=1e-12)

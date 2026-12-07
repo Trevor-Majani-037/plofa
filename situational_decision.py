@@ -86,6 +86,33 @@ def _token_source() -> str:
     return "legacy" if value == "legacy" else "scene"
 
 
+def _carrier_facing_mode() -> str:
+    """``off`` / ``clamp`` / ``raw`` — the A/B arms of the carrier-facing seam.
+
+    OFF BY DEFAULT.  The ball-carrier is the only player whose cone was
+    pinned to the attacking direction: `_facing_angle` returns the forward
+    constant whenever the ball is at his feet, so the one player making the
+    decision could not inherit the check he made two seconds earlier.
+
+    ``raw`` is the first candidate: inherit the held head bearing exactly.
+    Its gate FAILED (xG 1.38 -> 0.83, chances 3.25 -> 2.00) because a ball
+    arriving from behind left the carrier facing backward with no forward
+    receivers.  ``clamp`` is the repair: the check survives, but the cone
+    still contains the attacking direction.
+    """
+    value = os.environ.get("PLOFA_CARRIER_FACING", "").strip().lower()
+    if value == "raw":
+        return "raw"
+    if value in ("1", "clamp"):
+        return "clamp"
+    return "off"
+
+
+def _carrier_facing_armed() -> bool:
+    """True for either live arm; False keeps the legacy forward cone."""
+    return _carrier_facing_mode() != "off"
+
+
 def _temper_armed() -> bool:
     """Armed only by an explicit environment variable, like the shot read-out.
 
@@ -279,11 +306,32 @@ class SituationalDecisionBrain:
         # identity in this engine, so an away carrier reads his OWN goal
         # difference instead of the scoreboard's.
         score_diff = _player_score_diff(game_state, attacks_right)
+
+        # ── CARRIER FACING (step 1, OFF by default) ──────────────────
+        # The carrier's cone used to be pinned forward by `_facing_angle`'s
+        # "ball at his feet: no look target" guard.  Every other player's
+        # head follows the ball and the scans; the man deciding was the one
+        # man who could not look around.  Ball vision now records the last
+        # held heading; here the carrier inherits it, so his view at the
+        # moment of receiving is the check he made two seconds earlier.
+        # No held heading (never scanned, GK, fresh sub) -> None -> the old
+        # cone, byte-identical.  `legacy` keeps the old feed untouched.
+        carrier_facing = None
+        carrier_mode = _carrier_facing_mode()
+        if (not legacy) and carrier_mode != "off":
+            from ball_vision import facing_for
+            try:
+                carrier_facing = facing_for(
+                    position_engine, getattr(player, "name", ""))
+            except Exception:
+                carrier_facing = None
+
         base_vec, scene = perceive(
             player, x, y, vis_teammates, vis_defenders, position_engine,
             under_pressure, attacks_right, game_state, minute,
             team_possession=True, score_diff=score_diff,
-            return_scene=True,
+            return_scene=True, facing=carrier_facing,
+            clamp_facing=(carrier_mode == "clamp"),
         )
         seen_teammates = scene.get("teammates", vis_teammates)
         seen_defenders = scene.get("defenders", vis_defenders)

@@ -1,0 +1,36 @@
+{
+ "schema_version": 1,
+ "manager_id": "mgr-0009",
+ "name": "Jack Patro",
+ "nationality": "Portuguese",
+ "tactical_philosophy": "Patient",
+ "philosophy_digest": "de5c57ff725757b013abaab6f5f91498c1649dae",
+ "traits": {
+  "risk_tolerance": 0.42,
+  "substitution_patience": 0.436,
+  "style_bias": 0.762,
+  "rotation_tendency": 0.35,
+  "man_management": 0.62,
+  "prefer_possession": 0.72,
+  "face_pressure": 0.61
+ },
+ "mind": {
+  "pedagogy": 0.5,
+  "eq": 0.5,
+  "empathy": 0.5,
+  "dogma": 0.5,
+  "youth_trust": 0.5,
+  "rotation_discipline": 0.5,
+  "pressure_baseline": 0.5
+ },
+ "reputation": 50.0,
+ "honours": [],
+ "spells": [
+  "spl-0009"
+ ],
+ "created": {
+  "season": "26/27",
+  "matchday": 13,
+  "source": "seeded"
+ }
+}

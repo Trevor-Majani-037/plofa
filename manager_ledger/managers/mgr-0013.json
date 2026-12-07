@@ -1,0 +1,36 @@
+{
+ "schema_version": 1,
+ "manager_id": "mgr-0013",
+ "name": "Tomas Okafor",
+ "nationality": "Dutch",
+ "tactical_philosophy": "Attacking",
+ "philosophy_digest": "8f37dbce4f04c2ac8374f54acb4d7ff8db3b8d10",
+ "traits": {
+  "risk_tolerance": 0.769,
+  "substitution_patience": 0.131,
+  "style_bias": 0.867,
+  "rotation_tendency": 0.464,
+  "man_management": 0.742,
+  "prefer_possession": 0.55,
+  "face_pressure": 0.51
+ },
+ "mind": {
+  "pedagogy": null,
+  "eq": null,
+  "empathy": null,
+  "dogma": null,
+  "youth_trust": null,
+  "rotation_discipline": null,
+  "pressure_baseline": null
+ },
+ "reputation": 50.0,
+ "honours": [],
+ "spells": [
+  "spl-0014"
+ ],
+ "created": {
+  "season": "26/27",
+  "matchday": 2,
+  "source": "seeded"
+ }
+}

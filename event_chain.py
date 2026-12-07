@@ -51,8 +51,8 @@ from set_piece_routines import (
     SetPieceRoutine, corner_delivery, receiver_weight,
 )
 from possession_physics import (
-    PossessionEpisode, aim_shot_flight, ground_pass_speed, shot_speed,
-    header_shot_speed,
+    PossessionEpisode, aim_shot_flight, aim_penalty_placement,
+    ground_pass_speed, shot_speed, header_shot_speed,
     sprint_speed, acceleration, reaction_time, control_radius, tackle_radius,
     jump_height, standing_reach, dive_extension, dive_speed, aerial_delivery_speed,
     delivery_spin, rolling_decel_for,
@@ -85,6 +85,17 @@ from attack_patterns import (
 )
 from cross_detector import detect_cross
 from long_pass_detector import detect_long_pass
+
+# ── THROUGH-BALL STEP RULE — ON by default since 2026-11-26 ──────────
+# A through ball used to be playable only on the LAST step of a possession,
+# so the brain's THROUGH_BALL intent had to coincide with that step and with
+# the through zone. Measured: the lane opportunity was high (>0 on 18/18
+# calls, mean 0.65) -- the gate was the step rule, not the geometry. With
+# this on, a sampled THROUGH_BALL intent may attempt on ANY step, once per
+# possession, so the verb actually reaches the timeline. Paired A/B:
+# through balls 1 -> 11, shots/team 6.75 -> 9.25, CC unchanged. Set
+# PLOFA_TB_ANY_STEP=0 to restore the old final-step-only behaviour.
+PLOFA_TB_ANY_STEP = os.environ.get("PLOFA_TB_ANY_STEP", "1") in ("1", "true", "True")
 from pass_classifier import classify_pass, apply_wind_deflection
 from weather_physics import WeatherPhysics, WeatherCondition
 from pressing_profiles import (
@@ -133,6 +144,35 @@ SIX_YARD_BOX_DEPTH_M = 6 * 0.9144
 REACH_SPACING_MULT = 1.0
 REACH_SPACING_TARGET = 0.93
 REACH_SPACING_CEIL_M = 30.0
+
+#: Diagnostics only (no behaviour): counts the cross generator's funnel so a
+#: probe can ask "how many wide-role touches actually reached the byline
+#: corridor, and how many of those the roll converted?". Read/reset by
+#: `tools/diag/_diag_cross_zone_touches.py`. Written unconditionally; a plain
+#: dict increment is cheap and this is the only reader.
+_CROSS_PROBE: dict = {
+    "zone": 0, "policy": 0, "roll": 0, "emit": 0,
+    "wide": 0, "w80": 0, "w72": 0, "w65": 0,
+    "any80": 0, "any72": 0, "any65": 0,
+}
+
+#: Cross-volume tuning knobs, read per touch so a single process can run
+#: several A/B arms by setting the environment between matches:
+#:
+#:   PLOFA_CROSS_RATE   multiplier on the role fallback's cross_prob
+#:                      (0.07 default, 0.25/0.04 for an LW/RW). Default 1.0
+#:                      is byte-identical to the old behaviour.
+#:   PLOFA_CROSS_ZONE_X attack-frame x beyond which a wide touch is a
+#:                      delivery opportunity. Checkpoint 24 fixed this at 80
+#:                      (the last 25 m); real crosses also come from further
+#:                      out. Default 80.0 is byte-identical.
+#:
+#: The funnel they act on is measured by `_diag_cross_zone_touches.py`.
+def _cross_env(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        return default
 
 # ── MICRO-CARRY RATE (2026-11-23) ──────────────────────────────────────
 # A micro-carry is the little 2-6 m touch BEFORE the actual action, emitted
@@ -1678,6 +1718,7 @@ class PossessionChain(BaseChain):
             episode.register([cls._moving_player(p, position_engine) for p in players])
             episode.register([cls._moving_player(p, position_engine) for p in def_players])
 
+        _tb_done = False  # one through ball per possession, even with any-step on
         for step in range(sequence_length):
             if result.possession_lost:
                 break
@@ -3509,7 +3550,11 @@ class PossessionChain(BaseChain):
             through_zone = x > 50 if attacks_right else x < 55
             receiver = None
             tb_opportunity = 0.0
-            if is_final_step and through_zone and not result.possession_lost:
+            _tb_step_ok = is_final_step or (
+                PLOFA_TB_ANY_STEP
+                and active_decision.intent is PlayerIntent.THROUGH_BALL
+            )
+            if _tb_step_ok and not _tb_done and through_zone and not result.possession_lost:
                 policy_through_target = active_decision.target
                 if (active_decision.intent is PlayerIntent.THROUGH_BALL
                         and policy_through_target is not None
@@ -3599,6 +3644,7 @@ class PossessionChain(BaseChain):
                               "body_part": cls._foot_for_pass(
                                   last_player, x, y, end_tx, end_ty, attacks_right)}
                 ))
+                _tb_done = True
                 if tb_success:
                     result.add(cls.make_event(
                         minute, EventType.BALL_RECEIPT, attacking_team, receiver.name,
@@ -3652,6 +3698,12 @@ class PossessionChain(BaseChain):
                     ))
                     result.possession_lost = True
                     break
+                # A through ball was actually emitted, so it IS this step's
+                # action. A failed ATTEMPT (receiver=None, no event) must fall
+                # through exactly as before — only `_tb_done` is set on a
+                # real emission, so the baseline arm stays a true baseline.
+                if _tb_done:
+                    continue
 
             # ── 6. DRIBBLE (wide players, attacking third) ─────────
             # STRICT OPTA/STATSBOMB DEFINITION (Checkpoint refinement):
@@ -3855,8 +3907,28 @@ class PossessionChain(BaseChain):
             # winger's default in the wide final third is to COMBINE (short
             # lateral/cutback) or carry — the cross is the exception, driven
             # by the winger's own cross_instinct via should_cross().
-            cross_zone = x > 80 if attacks_right else x < 25
-            cross_prob = 0.07  # default cross probability
+            _cross_rate = max(0.0, _cross_env("PLOFA_CROSS_RATE", 1.0))
+            _cross_zone_x = _cross_env("PLOFA_CROSS_ZONE_X", 80.0)
+            cross_zone = (x > _cross_zone_x if attacks_right
+                          else x < (105.0 - _cross_zone_x))
+            # Diagnostics: attack-frame depth of this touch, bucketed so a
+            # probe can ask whether widening the corridor would buy volume.
+            _ax = x if attacks_right else (105.0 - x)
+            if _ax > 80.0:
+                _CROSS_PROBE["any80"] += 1
+            if _ax > 72.0:
+                _CROSS_PROBE["any72"] += 1
+            if _ax > 65.0:
+                _CROSS_PROBE["any65"] += 1
+            if last_player.position in ("LW", "RW", "LB", "RB"):
+                _CROSS_PROBE["wide"] += 1
+                if _ax > 80.0:
+                    _CROSS_PROBE["w80"] += 1
+                if _ax > 72.0:
+                    _CROSS_PROBE["w72"] += 1
+                if _ax > 65.0:
+                    _CROSS_PROBE["w65"] += 1
+            cross_prob = min(1.0, 0.07 * _cross_rate)  # default cross probability
             # ── CHECKPOINT 18: MODERN WINGER CROSS TIMING ──────────
             # Modern wingers (Saka, Vini, Salah) deliver from the dangerous
             # wide crossing zone — the touchline→byline corridor. Their cross
@@ -3871,16 +3943,28 @@ class PossessionChain(BaseChain):
                     if WingerBehaviorEngine.should_cross(
                         winger_profile, x, y, attacks_right, under_pressure
                     ):
-                        cross_prob = 0.25  # winger instinct says deliver now
+                        cross_prob = min(1.0, 0.25 * _cross_rate)  # instinct
                     else:
-                        cross_prob = 0.04  # winger carries on instead
+                        cross_prob = min(1.0, 0.04 * _cross_rate)  # carry on
             # A policy CROSS is an attempted delivery when geometry permits;
             # role behaviour is a fallback generator for players who did not
             # select it, not a veto over the selected intent.
             policy_cross = active_decision.intent is PlayerIntent.CROSS
+            # Evaluate the delivery roll ONCE so the probe can count it without
+            # drawing an extra random number (that would desynchronise the RNG
+            # stream and change match outcomes).
+            _cross_fires = False
             if (not result.possession_lost and cross_zone
-                    and last_player.position in ("LW", "RW", "LB", "RB")
-                    and (policy_cross or random.random() < cross_prob)):
+                    and last_player.position in ("LW", "RW", "LB", "RB")):
+                _CROSS_PROBE["zone"] += 1
+                if policy_cross:
+                    _cross_fires = True
+                    _CROSS_PROBE["policy"] += 1
+                elif random.random() < cross_prob:
+                    _cross_fires = True
+                    _CROSS_PROBE["roll"] += 1
+            if _cross_fires:
+                _CROSS_PROBE["emit"] += 1
                 cross_skill = last_player.dna.technical.crossing / 100.0
                 zone, end_tx, end_ty, raw_tx, raw_ty = cls._generate_cross_destination(
                     x, y, attacks_right, cross_skill
@@ -7284,11 +7368,25 @@ class SetPieceChain(BaseChain):
         # spot (≈11 m to the goal line at 20-35 m/s → sub-half-second flight).
         pen_launch = _shot_speed_for_player(taker, "foot")
         pen_flight = round(11.0 / pen_launch, 2)
+
+        # Goal-plane entry point of the kick (x = goal line, y = between the
+        # posts, z = height). The set-piece chain emits no flight, so without
+        # this every penalty was reconstructed by the exporter from the fixed
+        # spot origin and landed on the SAME central point. This is placement
+        # only — `pen_prob` below still owns the goal/miss outcome, so match
+        # results are unchanged.
+        pen_aim = aim_penalty_placement(taker.dna, attacks_right)
+        pen_placement = {
+            "target_x": pen_aim.x,
+            "target_y": pen_aim.y,
+            "target_z": pen_aim.z,
+        }
         pen_speed_md = {
             "pen_prob": round(pen_prob, 3),
             "shot_speed_mps": round(pen_launch, 2),
             "shot_speed_kmh": round(pen_launch * 3.6, 1),
             "shot_flight_s": pen_flight,
+            "physics": pen_placement,
         }
 
         if gk:
@@ -7327,7 +7425,7 @@ class SetPieceChain(BaseChain):
                     phase, gs, xg=0.79, outcome=True,
                     location_x=ps_x,
                     location_y=PitchZone.PENALTY_SPOT[1],
-                    metadata={"penalty_save": True}
+                    metadata={"penalty_save": True, "physics": pen_placement}
                 ))
 
         return result
@@ -9729,6 +9827,66 @@ class DefensiveChain(BaseChain):
 
         return result
 
+    #: The defensive unit allowed to take an open-play clearance. A clearance
+    #: is a defensive-unit act: a tracking winger or a striker may chase a
+    #: loose ball, but he does not stand in the six-yard box to head it away.
+    CLEARANCE_UNIT = ("CB", "CDM", "LB", "RB")
+
+    @classmethod
+    def _clearance_pick_weight(cls, p: PlayerProfile,
+                               ball_y: Optional[float] = None) -> float:
+        """Who takes the clearance — the CONCENTRATION lever.
+
+        Measured context (26/27, 108 stored matches): the team clearance
+        total is broadly right (12.8/team, 18.0 when a side has <40%
+        possession), but the top man only ever takes 26% of it (max 41%)
+        against 45-60% for a zonal aerial centre-back in the real league.
+        The old pick was `3.5 if position in (CB, LB, RB, CDM) else 0.8`,
+        multiplied by proximity, so a tracking CAM or striker standing two
+        metres nearer the ball outdrew the centre-back who actually defends
+        the box.
+
+        Three terms, in the order the user asked for them:
+
+        * **unit**   — CB > CDM > full-back; everyone else is a fallback.
+        * **aerial** — ``aerial_dominance`` (jumping + heading + bravery)
+                       and ``defending.clearances``. A defender who cannot
+                       head it does not take the header.
+        * **zone**   — central balls belong to the centre-backs, flank balls
+                       to the full-backs. Applied only inside the unit (an
+                       attacker's job is not zonal defending).
+
+        Gated by ``PLOFA_CLEAR_CONC`` (default 1; ``0`` restores the old
+        flat 3.5/0.8 role weights exactly).
+        """
+        unit = {"CB": 2.60, "CDM": 1.60, "LB": 1.15, "RB": 1.15}.get(
+            p.position, 0.22)
+        dna = getattr(p, "dna", None)
+        aerial = getattr(dna, "aerial_dominance", 50.0) / 100.0
+        clears = getattr(
+            getattr(dna, "defending", None), "clearances", 50.0) / 100.0
+        w = unit * (0.40 + 1.20 * aerial) * (0.65 + 0.70 * clears)
+        if ball_y is not None and p.position in cls.CLEARANCE_UNIT:
+            centrality = 1.0 - min(1.0, abs(ball_y - 34.0) / 34.0)
+            if p.position == "CB":
+                w *= 0.80 + 0.55 * centrality
+            elif p.position == "CDM":
+                w *= 0.85 + 0.35 * centrality
+            else:                                  # LB / RB
+                w *= 1.20 - 0.50 * centrality
+        return w
+
+    @staticmethod
+    def _within_reach(position_engine, name: str, x: float, y: float,
+                      reach: float) -> bool:
+        """Is this player's tracked position within ``reach`` metres of the
+        contest point? Untracked players are NOT considered reachable — the
+        reach gate exists to stop a far-away defender winning a duel."""
+        state = position_engine.states.get(name)
+        if state is None:
+            return False
+        return math.hypot(state.current_x - x, state.current_y - y) <= reach
+
     @classmethod
     def _pick_defender(cls, players, action_type,
                        position_engine: Optional[PositionEngine] = None,
@@ -9740,7 +9898,55 @@ class DefensiveChain(BaseChain):
             "block":         ["CB", "CDM", "CM"],
         }.get(action_type, ["CB", "CDM"])
         pool = cls._outfield_players(players)
+        concentrated = (
+            action_type == "clearance"
+            and os.environ.get("PLOFA_CLEAR_CONC", "1") != "0"
+        )
         if position_engine is not None and x is not None and y is not None:
+            if concentrated:
+                # Restrict to the defensive unit that is ACTUALLY in reach.
+                # Plausibility alone can never say "not your job"; a
+                # striker two metres from a loose ball outdrew the CB who
+                # defends the six-yard box. If no unit player is within
+                # reach, fall back to the full pool (nobody else to do it).
+                reach = float(os.environ.get("PLOFA_CLEAR_REACH", "14.0"))
+                near = [p for p in pool
+                        if p.position in cls.CLEARANCE_UNIT
+                        and cls._within_reach(position_engine, p.name,
+                                              x, y, reach)]
+                if near:
+                    return cls.pick_weighted_spatial(
+                        near,
+                        lambda p: cls._clearance_pick_weight(p, y),
+                        position_engine, x, y,
+                    )
+                # Nobody in the unit is close. The nearest outfield man does
+                # it — but only the men actually near the ball, never a
+                # cross-pitch lottery. If literally nobody is tracked within
+                # reach, the single nearest body takes it.
+                near_any = [p for p in pool
+                            if cls._within_reach(position_engine, p.name,
+                                                 x, y, reach)]
+                if near_any:
+                    return cls.pick_weighted_spatial(
+                        near_any,
+                        lambda p: cls._clearance_pick_weight(p, y),
+                        position_engine, x, y,
+                    )
+                tracked = []
+                for p in pool:
+                    state = position_engine.states.get(p.name)
+                    if state is None:
+                        continue
+                    tracked.append((math.hypot(state.current_x - x,
+                                               state.current_y - y), p))
+                if tracked:
+                    pool = [min(tracked, key=lambda tp: tp[0])[1]]
+                return cls.pick_weighted_spatial(
+                    pool,
+                    lambda p: cls._clearance_pick_weight(p, y),
+                    position_engine, x, y,
+                )
             # Checkpoint 9: the NEAREST defender reacts — a CB stranded on the
             # opposite side of the pitch cannot win this duel. Positional
             # plausibility at the ball's (x, y) grounds the pick.
@@ -9749,6 +9955,9 @@ class DefensiveChain(BaseChain):
                 lambda p: 3.5 if p.position in preferred else 0.8,
                 position_engine, x, y,
             )
+        if concentrated:
+            return cls.pick_weighted(
+                pool, lambda p: cls._clearance_pick_weight(p, y))
         return cls.pick_weighted(
             pool,
             lambda p: 3.5 if p.position in preferred else 0.8

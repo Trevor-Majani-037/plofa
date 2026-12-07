@@ -1,0 +1,36 @@
+{
+ "schema_version": 1,
+ "manager_id": "mgr-0015",
+ "name": "Picaster Levi",
+ "nationality": "Dutch",
+ "tactical_philosophy": "Balanced",
+ "philosophy_digest": "03342dbb856b52461aef5ebe53d729510c234973",
+ "traits": {
+  "risk_tolerance": 0.5,
+  "substitution_patience": 0.285,
+  "style_bias": 0.68,
+  "rotation_tendency": 0.4,
+  "man_management": 0.5,
+  "prefer_possession": 0.5,
+  "face_pressure": 0.575
+ },
+ "mind": {
+  "pedagogy": 0.5,
+  "eq": 0.5,
+  "empathy": 0.5,
+  "dogma": 0.5,
+  "youth_trust": 0.5,
+  "rotation_discipline": 0.5,
+  "pressure_baseline": 0.5
+ },
+ "reputation": 50.0,
+ "honours": [],
+ "spells": [
+  "spl-0016"
+ ],
+ "created": {
+  "season": "26/27",
+  "matchday": 13,
+  "source": "seeded"
+ }
+}

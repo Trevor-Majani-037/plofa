@@ -1,0 +1,36 @@
+{
+ "schema_version": 1,
+ "manager_id": "mgr-0002",
+ "name": "Roger Cyzzo",
+ "nationality": "French",
+ "tactical_philosophy": "Gegenpress",
+ "philosophy_digest": "375a10a1742c2ff5cbc99370c75553b19f08ae08",
+ "traits": {
+  "risk_tolerance": 0.78,
+  "substitution_patience": 0.378,
+  "style_bias": 0.628,
+  "rotation_tendency": 0.55,
+  "man_management": 0.4,
+  "prefer_possession": 0.45,
+  "face_pressure": 0.57
+ },
+ "mind": {
+  "pedagogy": 0.5,
+  "eq": 0.5,
+  "empathy": 0.5,
+  "dogma": 0.5,
+  "youth_trust": 0.5,
+  "rotation_discipline": 0.5,
+  "pressure_baseline": 0.5
+ },
+ "reputation": 50.0,
+ "honours": [],
+ "spells": [
+  "spl-0002"
+ ],
+ "created": {
+  "season": "26/27",
+  "matchday": 13,
+  "source": "seeded"
+ }
+}

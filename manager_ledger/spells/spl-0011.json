@@ -1,0 +1,55 @@
+{
+ "schema_version": 1,
+ "spell_id": "spl-0011",
+ "manager_id": null,
+ "manager_name": "Unrecorded predecessor",
+ "club": "Play City",
+ "season_from": "26/27",
+ "matchday_from": 5,
+ "season_to": "26/27",
+ "matchday_to": 8,
+ "origin": "seeded",
+ "contract": {
+  "start": null,
+  "end": null,
+  "weekly_wage": null
+ },
+ "matches": [
+  {
+   "season": "26/27",
+   "md": 5,
+   "opp": "Lige-8",
+   "venue": "H",
+   "gf": 1,
+   "ga": 4,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 0.136,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 7,
+   "opp": "Telbey",
+   "venue": "H",
+   "gf": 0,
+   "ga": 3,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 0.658,
+   "posture": null,
+   "source": "seeded"
+  }
+ ],
+ "end": {
+  "type": "SACKED",
+  "season": "26/27",
+  "matchday": 8,
+  "reason": "USER_RECOLLECTION",
+  "board_confidence": null,
+  "replaced_by": "mgr-0011"
+ }
+}

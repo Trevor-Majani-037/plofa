@@ -49,7 +49,7 @@ class _BallTrack:
     """
 
     __slots__ = ("x", "y", "t", "seen", "last_scan_time", "scan_duration",
-                 "in_scan", "scan_busy_until")
+                 "in_scan", "scan_busy_until", "facing")
 
     def __init__(self) -> None:
         self.x = 0.0
@@ -61,16 +61,61 @@ class _BallTrack:
         self.scan_duration: float = 0.35    # seconds a scan lasts (quick shoulder-check)
         self.in_scan: bool = False          # currently mid-sweep
         self.scan_busy_until: float = -1e9  # match-second until responsiveness returns
+        # HELD HEADING (2026-12-01, step 1 of the carrier-facing seam).
+        # Absolute world bearing in radians of the direction this player's
+        # head LAST checked.  It is a STATE, not a per-frame function:
+        # while the ball is in view he tracks it; when it reaches his feet
+        # the last check is frozen, so the carrier's cone at reception is
+        # the result of the check he made two seconds earlier.
+        self.facing: Optional[float] = None
 
 
 # engine -> {player_name: _BallTrack}.  WeakKey ensures per-match trackers
 # are dropped once the engine is garbage collected (seasons run thousands).
 _TRACK: Any = weakref.WeakKeyDictionary()
 
+# The held heading is published under the MATCH'S POSITION ENGINE, not the
+# MatchEngine.  The decision path receives the former; ball vision receives
+# the latter and can reach the former through ``engine.position_engine``.
+# Keying both by the same object means no plumbing change at the call site.
+_FACING: Any = weakref.WeakKeyDictionary()   # position_engine -> {name: radians}
+
+
+def _publish_facing(engine: Any, pname: str, track: "_BallTrack") -> None:
+    """Make this player's held heading visible to the on-ball decision path."""
+    if track.facing is None:
+        return
+    try:
+        pe = getattr(engine, "position_engine", None)
+        if pe is None:
+            return
+        _FACING.setdefault(pe, {})[pname] = float(track.facing)
+    except (TypeError, AttributeError):
+        # Non-weakrefable position engine — degrade to the old forward cone.
+        return
+
+
+def facing_for(position_engine: Any, pname: str,
+               default: Optional[float] = None) -> Optional[float]:
+    """The player's last held head bearing (world radians), or ``default``.
+
+    ``default=None`` is the honest answer for a player who has never scanned
+    (on-ball carrier, GK, fresh substitute): the caller then keeps the old
+    constant forward cone, so an unlearned head is byte-identical to legacy.
+    """
+    try:
+        held = _FACING.get(position_engine)
+    except (TypeError, AttributeError):
+        return default
+    if not held:
+        return default
+    return held.get(pname, default)
+
 
 def clear_caches() -> None:
-    """Drop all per-engine ball trackers (tests)."""
+    """Drop all per-engine ball trackers and held headings (tests)."""
     _TRACK.clear()
+    _FACING.clear()
 
 
 def _tracks_for(engine: Any) -> Dict[str, _BallTrack]:
@@ -156,6 +201,19 @@ def perceive_ball(
                                      fov_half=fov_rad / 2.0)
         bearing = _bearing_diff(rx, ry, true_x, true_y, _head_facing)
         visible = (dist <= radius) and abs(bearing) <= fov_rad / 2.0
+        # HELD HEADING: while the ball is in view and more than a body-length
+        # away, the eyes track it.  When it arrives at his feet the last
+        # check is FROZEN — a fresh neck twist toward the ball at his feet
+        # is exactly the fiction the carrier-facing seam removes.  A scan
+        # overwrite below is the only other writer.
+        # Only a REAL player (with DNA) sets the held heading.  The movement
+        # integrator calls perceive_ball with a name/position stub and no
+        # mental attributes; letting that stub overwrite the heading would
+        # quietly replace an elite reader's check with a default 60/60 neck.
+        _has_dna = hasattr(player, "dna")
+        if visible and dist >= 2.0 and _has_dna:
+            track.facing = float(_head_facing)
+            _publish_facing(engine, pname, track)
         # Seconds of match clock.  `minute` arrives as MINUTES (and used to
         # arrive as a whole number, which quantised every timer on this
         # object to 60 s); every cadence below is written in seconds because
@@ -219,11 +277,22 @@ def perceive_ball(
             _sweep_angles.append(_forward - _max_turn)
             # Right extreme (full right shoulder check)
             _sweep_angles.append(_forward + _max_turn)
+            _found_sw = None
             for _sw in _sweep_angles:
                 _sw_bearing = _bearing_diff(rx, ry, true_x, true_y, _sw)
                 if abs(_sw_bearing) <= scan_fov_half:
                     visible = True
+                    _found_sw = _sw
                     break
+            # The head STAYS where the sweep ended.  If nothing was found it
+            # remains at the natural check toward the last-known ball; if a
+            # sweep found the ball it stays on that bearing.  This is the
+            # state the player carries into the next decision — including
+            # the moment he receives the ball.
+            if _has_dna:
+                track.facing = float(
+                    _found_sw if _found_sw is not None else (_forward + _natural_turn))
+                _publish_facing(engine, pname, track)
         elif track.in_scan and (now - track.last_scan_time >= track.scan_duration):
             track.in_scan = False  # scan sweep complete
     except Exception:

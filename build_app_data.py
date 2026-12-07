@@ -64,6 +64,72 @@ def _fold_name(value) -> str:
     )
 
 
+# ── carry stats sourced from the per-match `_players.csv` physical export ──
+# `build_app_data` reads match JSON for per-player totals; these carry fields
+# live in `_players.csv`, so aggregate them per (folded) player across matches.
+import csv as _csv
+
+CARRY_CSV_FIELDS = (
+    "shot_ending_carries", "goal_ending_carries", "chance_creating_carries",
+    "assist_carries", "carry_directness_sum", "carry_directness_count",
+    "carries_own_half", "carries_opp_half", "carries_own_box",
+    "carries_own_box", "carries", "carry_distance", "progressive_carries",
+    "progressive_carry_distance", "final_third_carries", "carries_opp_box",
+    "carry_chains", "longest_progressive_carry", "high_speed_sprints",
+    # attacking-style fields that match-JSON doesn't carry but `_players.csv` does
+    "open_play_goals", "own_goals", "headed_goals", "pen_goals", "pen_missed",
+    "xg_open_play", "xg_setpiece", "xg_penalty", "runs", "runs_without_ball",
+    "left_foot_goals", "right_foot_goals", "left_foot_goals", "right_foot_goals",
+    # broad restore: fields `_players.csv` has but match-JSON / emitted list omitted
+    "open_play_cc", "setpiece_cc", "zone14_entries", "touches_opp_box",
+    "big_chances_missed", "hit_woodwork", "line_breaking_passes", "deep_completions",
+    "passes_opp_box", "passes_final_third", "passes_under_pressure", "switches_of_play",
+    "crosses_box_comp", "forward_passes", "packing_passes", "packing_dribbles",
+    "ball_progression_chains", "dangerous_possessions", "dribbles_to_box", "bad_touches",
+    "dispossessed", "turnovers", "recoveries", "ground_duels_won", "ground_duels_att",
+    "dribbled_past", "dribblers_tackled", "last_man_tackles", "possession_won",
+    "errors_leading_to_goal", "top_speed", "epa", "goals_prevented", "xgot_faced",
+    "saves_inside_box", "saves_outside_box", "setpiece_assists",
+    "clean_sheet", "clean_sheets", "goalline_saves", "minutes_played", "goals_conceded",
+)
+_CARRY_EXTRA = None
+
+
+def _num(x):
+    if isinstance(x, bool):
+        return 1.0 if x else 0.0
+    try:
+        return float(str(x).strip() or 0)
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def carry_csv_extra() -> dict:
+    """Aggregate carry (+HSS/foot) fields per player from every `_players.csv`."""
+    global _CARRY_EXTRA
+    if _CARRY_EXTRA is not None:
+        return _CARRY_EXTRA
+    agg: dict[str, dict] = {}
+    pattern = str(PLOFA_OUTPUT_DIR / "*" / "*_players.csv")
+    for fn in glob.glob(pattern):
+        with open(fn, encoding="utf-8", errors="replace", newline="") as fh:
+            for row in _csv.DictReader(fh):
+                name = _fold_name(row.get("player") or row.get("name"))
+                if not name:
+                    continue
+                d = agg.setdefault(name, {k: 0.0 for k in CARRY_CSV_FIELDS})
+                for k in CARRY_CSV_FIELDS:
+                    d[k] += _num(row.get(k))
+                # `_players.csv` has `clean_sheet` (bool) not `clean_sheets`; count it
+                d["clean_sheets"] += _num(row.get("clean_sheet"))
+    # derived per-player values
+    for name, d in agg.items():
+        d["carry_directness"] = round(d["carry_directness_sum"] / d["carry_directness_count"], 4) if d["carry_directness_count"] else None
+        d["avg_carry_m"] = round(d["carry_distance"] / d["carries"], 3) if d["carries"] else None
+    _CARRY_EXTRA = agg
+    return agg
+
+
 def goal_assist_ledger(players: dict, goals: list) -> dict:
     """Opta goal assists from the match's `goals` array.
 
@@ -99,9 +165,12 @@ def discover_matches():
             # Skip player CSV's json twin; only take the main match json
             if "players" in jf.name.lower():
                 continue
+            # Skip sidecar `*_brain_report.json` (a list, not a match object)
+            if jf.name.lower().endswith("_brain_report.json"):
+                continue
             try:
                 data = load_json(jf)
-                if "match" not in data:
+                if not isinstance(data, dict) or "match" not in data:
                     continue
             except Exception:
                 continue
@@ -209,6 +278,9 @@ def parse_match(path: Path):
             "saves": pdata.get("saves"),
             "goals_conceded": pdata.get("goals_conceded"),
             "clean_sheet": pdata.get("clean_sheet", False),
+            "clean_sheets": pdata.get("clean_sheets", 0),
+            "goalline_saves": pdata.get("goalline_saves", 0),
+            "goalline_saves_per90": None,
         }
         if team == home:
             home_players_list.append(entry)
@@ -360,11 +432,13 @@ def build_league_table(all_matches):
 # â”€â”€â”€ Build Players Data â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 def build_players(season_stats, season_state):
     players_out = {}
+    _CARRY_ALL = carry_csv_extra()   # per-player carry + HSS + foot from `_players.csv`
 
     for player_name, pdata in season_stats.get("players", {}).items():
         info = pdata.get("info", {})
         totals = pdata.get("totals", {})
         per_matchday = pdata.get("per_matchday", {})
+        _CARRY = _CARRY_ALL.get(_fold_name(player_name), {})
         
         state = season_state.get("players", {}).get(player_name, {})
 
@@ -457,6 +531,109 @@ def build_players(season_stats, season_state):
                 "offsides": totals.get("offsides", 0),
                 "distance_covered": safe_round(totals.get("distance_covered", 0.0), 2),
                 "sprints": totals.get("sprints", 0),
+                # attacking fields sourced from `_players.csv` (real; match-JSON lacks them)
+                "open_play_goals": _CARRY.get("open_play_goals", totals.get("open_play_goals", 0)),
+                "own_goals": _CARRY.get("own_goals", totals.get("own_goals", 0)),
+                "headed_goals": _CARRY.get("headed_goals", totals.get("headed_goals", 0)),
+                "pen_goals": _CARRY.get("pen_goals", totals.get("pen_goals", 0)),
+                "pen_missed": _CARRY.get("pen_missed", totals.get("pen_missed", 0)),
+                "xg_open_play": safe_round(_CARRY.get("xg_open_play", totals.get("xg_open_play", 0.0)), 3),
+                "xg_setpiece": safe_round(_CARRY.get("xg_setpiece", totals.get("xg_setpiece", 0.0)), 3),
+                "xg_penalty": safe_round(_CARRY.get("xg_penalty", totals.get("xg_penalty", 0.0)), 3),
+                "runs": _CARRY.get("runs", totals.get("runs", 0)),
+                "runs_without_ball": _CARRY.get("runs_without_ball", totals.get("runs_without_ball", 0)),
+                # high-speed sprints + carry stats (from `_players.csv`; real, not estimated)
+                "high_speed_sprints": _CARRY.get("high_speed_sprints", totals.get("high_speed_sprints", 0)),
+                "carries": _CARRY.get("carries", totals.get("carries", 0)),
+                "carry_distance": safe_round(_CARRY.get("carry_distance", totals.get("carry_distance", 0.0)), 2),
+                "progressive_carries": _CARRY.get("progressive_carries", totals.get("progressive_carries", 0)),
+                "progressive_carry_distance": safe_round(_CARRY.get("progressive_carry_distance", 0.0), 2),
+                "longest_progressive_carry": safe_round(_CARRY.get("longest_progressive_carry", 0.0), 2),
+                "carries_opp_box": _CARRY.get("carries_opp_box", totals.get("carries_opp_box", 0)),
+                "final_third_carries": _CARRY.get("final_third_carries", totals.get("final_third_carries", 0)),
+                "carry_chains": _CARRY.get("carry_chains", totals.get("carry_chains", 0)),
+                "carries_own_half": _CARRY.get("carries_own_half", 0),
+                "carries_opp_half": _CARRY.get("carries_opp_half", 0),
+                "carries_own_box": _CARRY.get("carries_own_box", 0),
+                "shot_ending_carries": _CARRY.get("shot_ending_carries", 0),
+                "goal_ending_carries": _CARRY.get("goal_ending_carries", 0),
+                "chance_creating_carries": _CARRY.get("chance_creating_carries", 0),
+                "assist_carries": _CARRY.get("assist_carries", 0),
+                "carry_directness": _CARRY.get("carry_directness"),
+                "avg_carry_m": _CARRY.get("avg_carry_m"),
+                "left_foot_goals": _CARRY.get("left_foot_goals", 0),
+                "right_foot_goals": _CARRY.get("right_foot_goals", 0),
+                # restored from `_players.csv` (real per-player; not estimated)
+                "open_play_cc": _CARRY.get("open_play_cc", totals.get("open_play_cc", 0)),
+                "open_play_cc_per90": None,
+                "setpiece_cc": _CARRY.get("setpiece_cc", totals.get("setpiece_cc", 0)),
+                "setpiece_cc_per90": None,
+                "zone14_entries": _CARRY.get("zone14_entries", totals.get("zone14_entries", 0)),
+                "touches_opp_box": _CARRY.get("touches_opp_box", totals.get("touches_opp_box", 0)),
+                "touches_opp_box_per90": None,
+                "big_chances_missed": _CARRY.get("big_chances_missed", totals.get("big_chances_missed", 0)),
+                "hit_woodwork": _CARRY.get("hit_woodwork", totals.get("hit_woodwork", 0)),
+                "hit_woodwork_per90": None,
+                "line_breaking_passes": _CARRY.get("line_breaking_passes", totals.get("line_breaking_passes", 0)),
+                "line_breaking_passes_per90": None,
+                "deep_completions": _CARRY.get("deep_completions", totals.get("deep_completions", 0)),
+                "deep_completions_per90": None,
+                "passes_opp_box": _CARRY.get("passes_opp_box", totals.get("passes_opp_box", 0)),
+                "passes_opp_box_per90": None,
+                "passes_final_third": _CARRY.get("passes_final_third", totals.get("passes_final_third", 0)),
+                "passes_final_third_per90": None,
+                "passes_under_pressure": _CARRY.get("passes_under_pressure", totals.get("passes_under_pressure", 0)),
+                "passes_under_pressure_per90": None,
+                "switches_of_play": _CARRY.get("switches_of_play", totals.get("switches_of_play", 0)),
+                "switches_of_play_per90": None,
+                "crosses_box_comp": _CARRY.get("crosses_box_comp", totals.get("crosses_box_comp", 0)),
+                "crosses_box_comp_per90": None,
+                "forward_passes": _CARRY.get("forward_passes", totals.get("forward_passes", 0)),
+                "forward_passes_per90": None,
+                "packing_passes": _CARRY.get("packing_passes", totals.get("packing_passes", 0)),
+                "packing_passes_per90": None,
+                "packing_dribbles": _CARRY.get("packing_dribbles", totals.get("packing_dribbles", 0)),
+                "packing_dribbles_per90": None,
+                "ball_progression_chains": _CARRY.get("ball_progression_chains", totals.get("ball_progression_chains", 0)),
+                "ball_progression_chains_per90": None,
+                "dangerous_possessions": _CARRY.get("dangerous_possessions", totals.get("dangerous_possessions", 0)),
+                "dangerous_possessions_per90": None,
+                "dribbles_to_box": _CARRY.get("dribbles_to_box", totals.get("dribbles_to_box", 0)),
+                "dribbles_to_box_per90": None,
+                "bad_touches": _CARRY.get("bad_touches", totals.get("bad_touches", 0)),
+                "bad_touches_per90": None,
+                "dispossessed": _CARRY.get("dispossessed", totals.get("dispossessed", 0)),
+                "dispossessed_per90": None,
+                "turnovers": _CARRY.get("turnovers", totals.get("turnovers", 0)),
+                "turnovers_per90": None,
+                "recoveries": _CARRY.get("recoveries", totals.get("recoveries", 0)),
+                "recoveries_per90": None,
+                "ground_duels_won": _CARRY.get("ground_duels_won", totals.get("ground_duels_won", 0)),
+                "ground_duels_won_per90": None,
+                "ground_duels_att": _CARRY.get("ground_duels_att", totals.get("ground_duels_att", 0)),
+                "ground_duels_att_per90": None,
+                "dribbled_past": _CARRY.get("dribbled_past", totals.get("dribbled_past", 0)),
+                "dribbled_past_per90": None,
+                "dribblers_tackled": _CARRY.get("dribblers_tackled", totals.get("dribblers_tackled", 0)),
+                "dribblers_tackled_per90": None,
+                "last_man_tackles": _CARRY.get("last_man_tackles", totals.get("last_man_tackles", 0)),
+                "last_man_tackles_per90": None,
+                "possession_won": _CARRY.get("possession_won", totals.get("possession_won", 0)),
+                "possession_won_per90": None,
+                "errors_leading_to_goal": _CARRY.get("errors_leading_to_goal", totals.get("errors_leading_to_goal", 0)),
+                "errors_leading_to_goal_per90": None,
+                "top_speed": safe_round(_CARRY.get("top_speed", totals.get("top_speed", 0.0)), 2),
+                "physics_top_speed_mps": safe_round(_CARRY.get("top_speed", totals.get("physics_top_speed_mps", 0.0)), 3),
+                "epa": safe_round(_CARRY.get("epa", totals.get("epa", 0.0)), 3),
+                "epa_per90": None,
+                "goals_prevented": safe_round(_CARRY.get("goals_prevented", totals.get("goals_prevented", 0.0)), 3),
+                "goals_prevented_per90": None,
+                "xgot_faced": safe_round(_CARRY.get("xgot_faced", totals.get("xgot_faced", 0.0)), 3),
+                "saves_inside_box": _CARRY.get("saves_inside_box", totals.get("saves_inside_box", 0)),
+                "saves_inside_box_per90": None,
+                "saves_outside_box": _CARRY.get("saves_outside_box", totals.get("saves_outside_box", 0)),
+                "saves_outside_box_per90": None,
+                "setpiece_assists": _CARRY.get("setpiece_assists", totals.get("setpiece_assists", 0)),
                 "xT": safe_round(totals.get("xT", 0.0), 3),
                 "gpa": safe_round(totals.get("gpa", 0.0), 3),
                 "pva": safe_round(totals.get("pva", 0.0), 3),
@@ -520,8 +697,13 @@ def build_teams(all_matches, players_data):
     teams = {}
 
     for m in all_matches:
+        # don't create a stray empty-team key from blank placeholder matches
+        if not (m.get("home_team") or "").strip() or not (m.get("away_team") or "").strip():
+            continue
         for side in ["home", "away"]:
             team = m[f"{side}_team"]
+            if not team.strip():
+                continue
             if team not in teams:
                 teams[team] = {
                     "name": team,
@@ -559,6 +741,9 @@ def build_matches_index(all_matches):
     # Strip heavy player data for index; keep full data for detail
     index = []
     for m in all_matches:
+        # drop blank placeholder matches (no teams / `__MD0`)
+        if not (m.get("home_team") or "").strip() or not (m.get("away_team") or "").strip():
+            continue
         index.append({
             "id": m["id"],
             "matchday": m["matchday"],
@@ -624,6 +809,9 @@ def main():
     matches_dir = OUTPUT_DIR / "matches"
     matches_dir.mkdir(exist_ok=True)
     for m in all_matches:
+        # don't emit blank placeholder matches
+        if not (m.get("home_team") or "").strip() or not (m.get("away_team") or "").strip():
+            continue
         save_json(m, f"matches/{m['id']}.json")
 
     # Players
