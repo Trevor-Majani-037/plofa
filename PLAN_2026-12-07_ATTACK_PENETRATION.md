@@ -80,6 +80,7 @@ not change the answer.
 | 11 | progression vetoes | `_diag_progression_vetoes.py --seeds 123` | 1 match | ~5 min | 67.9% backward-ish directives, 4.0 decisions/possession, but **42.2% of possessions reach x>65**; see §6.2 |
 | 12 | **transition run gate** | `_gate_transition_run.py --seeds 123 223 --arms off on` | 4 matches | ~16 min | fires 6.8k/match; w72 12.0 -> 18.5; clear flat 8.00; share 66.7 -> 53.6%; wide km/90 10.56 -> 11.05 — see §6.4 |
 | 13 | **census with the run ON** | `_diag_penetration_census.py --seeds 123` (`PLOFA_TRANSITION_RUN=1`) | 1 match | ~5 min | winger x at decision UNCHANGED 49; CROSS at x>65 = 1 — see §6.5 |
+| 14 | **decision-use probe** | `_diag_decision_use.py --seeds 123` | 1 match | ~5 min | `decide` is PER STEP (1027 calls / 334 possessions); ax>65 picks RECYCLE 27.2% and CROSS 0% — see §4 D1 |
 
 ### 2.1 The numbers you must not re-derive
 
@@ -148,18 +149,38 @@ do not re-tune it.
 
 ## 4. The two remaining defects
 
-### D1 — the cross trigger is dead (stale intent)
+### D1 — the cross trigger is dead (INTENT SCARCITY, not staleness)
 
-`active_decision` is computed **once per possession** at
-`event_chain.py:2245`. The cross branch at `event_chain.py:3903-3967` reads
-`policy_cross = active_decision.intent is PlayerIntent.CROSS` (`:3952`) — an
-intent decided deep in midfield, before the carrier ever reached the byline.
+> **CORRECTED 2026-12-08 by measurement.** This section originally said
+> `active_decision` is "computed once per possession" and that the cross
+> branch therefore reads a stale midfield intent. **That is false**, and
+> `tools/diag/_diag_decision_use.py` (seed 123) proves it: `decide` is called
+> **1,027 times over 334 possessions (3.1 per possession)** and **0 of 1,027
+> decisions are followed by zero events**. The call is inside
+> `for step in range(sequence_length)` (`event_chain.py:1781` / `:2304`) in
+> this tree and in `0bcdbfb`. Do not repeat the stale-intent story.
 
-Measured funnel in the shipped config: `zone 8.67 / policy 0.00 / roll 0.00 /
-emit 0.00`. **The brain never selects `CROSS` at the byline.** The only
-remaining generator is a 4-25% per-touch fallback roll.
+The real defect, measured by the same probe:
 
-This is the *same defect class* already fixed once for through balls.
+| measure | value |
+|---|---|
+| `decide` calls / possessions | **1,027 / 334 = 3.1 per possession** |
+| decisions with no event after them | **0 of 1,027** |
+| attacking-third (ax>65) intent mix | RECYCLE **27.2%**, SAFE_PASS 20.8%, PROGRESSIVE_PASS 17.9%, PROTECT 12.7%, SHOOT 11.0%, CARRY 4.6% |
+| `CROSS` intents at ax>65 | **0** |
+| all `CROSS` intents | 28, every one at ax<=65 |
+| fate of those 28 | a PASS event in **28/28**, a `CROSS_ATTEMPT` in **0/28** |
+
+So `policy 0` is not a dead branch. The brain's **first choice in the final
+third is to go backwards**, and when it does select `CROSS` it does so 35-65 m
+from goal, where a delivery is a diagonal that `detect_cross` correctly
+refuses to stamp. Honouring those intents (which is what §5's step rule does
+when the flag is on) would be wrong football, which is why the flag ships OFF.
+
+**Consequence:** no step rule can create cross volume. The lever must act on
+the attacking-third policy itself (the brain's verb) or on the role fallback
+(the coach's standing instruction). That is a §10-guardrail change: it must be
+gated, default-preserving, and gated on a real match measurement.
 
 ### D2 — penetration
 
@@ -224,6 +245,14 @@ criterion depends on a working trigger.**
 > edit with no measured benefit. **Do not run the 4-match gate in §5.2 to
 > "confirm" this**: the census already measured it. Turn the flag on once
 > D2.1 makes the ball reach the attacking third.
+>
+> **UPDATE 2026-12-08 — "once the ball reaches the attacking third" is NOT
+> sufficient, and the step rule must not be turned on to force it.** The
+> decision-use probe (§4 D1) shows the brain samples **0 CROSS intents at
+> ax>65**, so the any-step path has nothing to honour. The 28 CROSS intents it
+> does sample are at ax<=65 and become PASS events. Turning the flag on would
+> convert those into 35-65 m diagonals that `detect_cross` refuses to stamp.
+> The flag stays OFF until the attacking-third policy itself changes.
 
 ### A.1 The change
 
@@ -464,11 +493,18 @@ leader.
 shape, not receiver valuation, and not movement speed. The measured candidates
 (in order of cost) are:
 
-1. **Where `active_decision` is sampled** (`event_chain.py:2245`). It is
-   computed once per possession, so the intent that reaches the byline is
-   stale. This is the same defect class `PLOFA_TB_ANY_STEP` fixed, and it is
-   the cheapest thing left that could change decision *timing* without touching
-   the tactical layers.
+1. ~~**Where `active_decision` is sampled** — computed once per possession, so
+   the intent is stale.~~ **REFUTED 2026-12-08 by `_diag_decision_use.py`:
+   3.1 decisions per possession, 0 of 1,027 with no following event.** There is
+   no staleness. Replaced by the measured item below.
+1b. **The attacking-third POLICY.** In ax>65 (n=173) the brain picks RECYCLE
+   27.2%, SAFE_PASS 20.8%, PROGRESSIVE_PASS 17.9%, PROTECT 12.7%, SHOOT 11.0%,
+   CARRY 4.6%, and **CROSS 0%**. This is the brain's verb, so changing it means
+   either a retrain (not available in this setup) or a gated rule at the
+   brain/matrix seam. Measure the threshold that separates the RECYCLE
+   decisions from the PROGRESSIVE ones before proposing anything: if RECYCLE is
+   chosen while forward lanes are open, it is a defect; if the lanes are shut,
+   it is correct football and the fix belongs upstream in progression.
 2. **`AttackingMatrix` progression per step** — how many metres a completed
    pass actually advances, and whether backward options are valued above
    forward ones in the middle third. A structural valuation change, ~multi-
@@ -478,9 +514,9 @@ shape, not receiver valuation, and not movement speed. The measured candidates
    progress is plausible football and suppressing it is a flow change no
    measurement has yet justified.
 
-**Do not** spend the 7-seed regression on §6.4's transition run before item 1
-is measured: a lever that leaves the objective flat and dilutes concentration
-by 13 points is not a candidate for promotion regardless of seed count.
+**Do not** spend the 7-seed regression on §6.4's transition run: a lever that
+leaves the objective flat and dilutes concentration by 13 points is not a
+candidate for promotion regardless of seed count.
 
 **Objective status after all four levers (state it plainly):** clearances per
 team have moved 8.29 -> 8.79 (7 seeds, §2 row 7) with concentration 40% -> 61%;

@@ -97,10 +97,10 @@ from long_pass_detector import detect_long_pass
 # PLOFA_TB_ANY_STEP=0 to restore the old final-step-only behaviour.
 PLOFA_TB_ANY_STEP = os.environ.get("PLOFA_TB_ANY_STEP", "1") in ("1", "true", "True")
 
-# ── CROSS STEP RULE — ON by default since 2026-12-07 (Package A) ──────
-# The CROSS verb has the SAME defect the through ball had. The brain samples
-# an intent per touch, but the cross branch only honoured a CROSS intent
-# inside the byline corridor (attack-frame x > 80). Measured funnel in the
+# ── CROSS STEP RULE — implemented 2026-12-07, DEFAULT OFF 2026-12-08 ──
+# The CROSS verb had the SAME *step* cap the through ball had: the brain
+# samples an intent per touch, but the cross branch only honoured a CROSS
+# intent inside the byline corridor (attack-frame x > 80). Measured funnel in the
 # shipped config: `zone 8.67 / policy 0.00 / roll 0.00 / emit 0.00` -- the
 # sampled intent and the corridor almost never coincided, so the only
 # generator left was the 7% role fallback. Mirroring PLOFA_TB_ANY_STEP: a

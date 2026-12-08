@@ -87,10 +87,13 @@ The funnel (`_diag_cross_zone_touches.py`, shipped config):
 | x>65 | 31.0 | 75.3 |
 
 and `zone 8.67 / policy 0.00 / roll 0.00 / emit 0.00`: the brain NEVER selects
-`PlayerIntent.CROSS` at the byline (`active_decision` is computed once per
+`PlayerIntent.CROSS` at the byline. ~~(`active_decision` is computed once per
 possession, `event_chain.py:2235`, so the intent is stale by the time the
 carrier arrives -- the same defect `PLOFA_TB_ANY_STEP` fixed for through
-balls), and the 7% fallback roll almost never passes.
+balls.)~~ **WRONG -- corrected 2026-12-08:** the decision is sampled PER STEP
+(3.1 per possession, measured); the real reason is that the brain samples no
+`CROSS` at all beyond ax 65. See the CORRECTION under "CREATIVE OUTPUTS". The
+7% fallback roll then almost never passes.
 
 **Volume is capped by PENETRATION, not eagerness.** Reaching 15-20
 crosses/team needs the ball in the wide final third 2-3x more often.
@@ -196,12 +199,16 @@ does not move the leader. `CROSS` becomes reachable exactly once per match —
 'the trigger is dead' is still true in practice.
 
 So the last lever is **progression of the carrier**, in this order of cost:
-(1) where `active_decision` is sampled (`event_chain.py:2245`, once per
-possession — the same stale-intent defect `PLOFA_TB_ANY_STEP` fixed);
+(1) the **attacking-third policy of the brain** — in ax>65 it picks RECYCLE
+27.2%, SAFE_PASS 20.8%, PROGRESSIVE_PASS 17.9%, PROTECT 12.7%, SHOOT 11.0%,
+CARRY 4.6%, **CROSS 0%** (measured by `_diag_decision_use.py`); before changing
+it, measure whether those RECYCLEs happen with forward lanes open or shut;
 (2) `AttackingMatrix` metres-advanced-per-pass, measured before changed;
 (3) `_tactical_phase_step` thresholds LAST, since 68/32 recycle-vs-progress is
 plausible football. Do NOT promote the transition run (objective flat,
 concentration −13 pts) and do not spend 7 seeds on it.
+~~(1) where `active_decision` is sampled — once per possession, stale.~~
+**Refuted:** it is sampled per step (3.1 per possession).
 
 **Also rejected: `w_cross_option`.** The 0 -> 4.0 sweep left crosses flat
 (1.0 / 1.3 / 0.7 / 1.0), so the matrix cross option is not the generator; the
@@ -259,8 +266,9 @@ Knobs (default = byte-identical): `PLOFA_CROSS_RATE` (1.0) and
 **Next session starts here:** `PLAN_2026-12-07_ATTACK_PENETRATION.md` is the
 scoped handoff for the remaining volume work. It carries the full measurement
 ledger (with wall-clock costs) so none of the gates above are re-run, plus the
-two open defects (the stale cross intent, and penetration), the penetration
-census that must run before any code, and the five new tests to write.
+one live defect (the attacking-third policy) and the measured refutation of
+the "stale cross intent" (it was never stale), the penetration census, and the
+12 new tests.
 
 ### Root causes found by measurement, each one a bug the lever had to fix first
 
@@ -328,7 +336,33 @@ Question: can a player create 9-14 chances in a match (Wirtz/Ozil)? Measured, no
 
 **1. Creator hub bias — REJECTED, OFF by default.** `attacking_matrix.py` gained `w_creator` (`PLOFA_CREATOR_BIAS`, default 0), applied only to receivers in the attacking third, plus `_creator_form` on the player object as the future learning hook (a learner writes that scalar; the vision+position fallback only covers unlearned players). Paired gate, 2 fixtures × 2 arms, seeds 123/223: shots 6.8 -> 5.2, CC/team 3.50 -> 2.75, top 1.75 -> 1.75. It concentrated a smaller pie. The bias only touched 5.2% of receiver options, so this is a weak test of the *idea*, not a strong rejection of it. Gate: `tools/diag/_gate_creator_bias.py`.
 
-**2. Through-ball step rule — PROMOTED to ON by default 2026-11-26 (user decision), provisional.** `event_chain.py` gained `PLOFA_TB_ANY_STEP` (default now 1; `=0` restores old behaviour). Root cause was NOT the `tb_opportunity` geometry: measured 18/18 calls > 0, mean 0.652, median 0.657. The cap was that `active_decision` is computed once per possession (`:2204`) and a through ball could only be played on `is_final_step` (`:3512`), so intent, zone and step had to coincide. Same paired gate: through balls **1 -> 11**, shots/team 6.75 -> **9.25**, CC/team 3.50 -> 3.25, top 1.75 -> 1.50. The user chose to ship the realism gain despite no CC/concentration gain. One through ball per possession; a failed attempt falls through to the old action path, and a completed one consumes the step. **Caveat:** the gate was 2 fixtures × 2 arms and did not record goals/xG — a larger goal-regression check is still owed. Gate: `tools/diag/_gate_tb_step.py`.
+**2. Through-ball step rule — PROMOTED to ON by default 2026-11-26 (user decision), provisional.** `event_chain.py` gained `PLOFA_TB_ANY_STEP` (default now 1; `=0` restores old behaviour). Root cause was NOT the `tb_opportunity` geometry: measured 18/18 calls > 0, mean 0.652, median 0.657. The cap was that `active_decision` is computed once per possession (`:2204`) and a through ball could only be played on `is_final_step` (`:3512`), so intent, zone and step had to coincide. ~~The "once per possession" half of that is wrong — see the CORRECTION below; the real cap was the `is_final_step` gate.~~ Same paired gate: through balls **1 -> 11**, shots/team 6.75 -> **9.25**, CC/team 3.50 -> 3.25, top 1.75 -> 1.50. The user chose to ship the realism gain despite no CC/concentration gain. One through ball per possession; a failed attempt falls through to the old action path, and a completed one consumes the step. **Caveat:** the gate was 2 fixtures × 2 arms and did not record goals/xG — a larger goal-regression check is still owed. Gate: `tools/diag/_gate_tb_step.py`.
+
+> **CORRECTION 2026-12-08 — the decision is NOT once per possession.**
+> `tools/diag/_diag_decision_use.py` (seed 123) hooks
+> `NeuralDecisionBrain.decide`: **1,027 calls over 334 possessions = 3.1 per
+> possession**, and **0 of those 1,027 decisions are followed by zero events**.
+> The call sits inside `for step in range(sequence_length)`
+> (`event_chain.py:1781` / `:2304`) and always has — verified in `0bcdbfb`.
+> The `:2204` line cited above is the wide-combo block, not the decision.
+>
+> This does NOT undo the through-ball gain: the real cap was the
+> `is_final_step` gate, which is a genuine defect and is genuinely fixed. But
+> the *stated mechanism* was wrong, so do not reuse "stale intent" as a
+> premise. A step rule fixes a **step cap**. It does not fix staleness, and
+> there is no staleness to fix.
+>
+> **What the same probe found instead** (this is the live blocker for crosses):
+> in the attacking third (ax > 65, n=173) the brain's intent mix is
+> **RECYCLE 27.2%**, SAFE_PASS 20.8%, PROGRESSIVE_PASS 17.9%,
+> PROTECT_POSSESSION 12.7%, SHOOT 11.0%, CARRY 4.6% — **CROSS is not in the top
+> six and there are 0 CROSS intents at ax > 65**. The 28 CROSS intents it does
+> sample are all at ax <= 65, where a delivery is a 35-65 m diagonal that
+> `detect_cross` correctly refuses to stamp, and in 28/28 of those steps a PASS
+> event is emitted instead. So the cross funnel's `policy 0` is INTENT
+> SCARCITY, not a dead branch: the brain's first choice in the final third is
+> to go backwards. Any cross-volume lever must act on that policy (or on the
+> role fallback), not on the branch's step rule.
 
 **Harness trap:** a bare `MatchEngine.simulate()` (even with minds registered) produced 6-9 shots/team, not the season runner's ~12. Regressions to this metric must use `auto_run_match.py` wiring or a paired A/B, never absolute numbers from a bare probe.
 
