@@ -40,6 +40,28 @@ ceiling in this sample: 7 clearances (Joe Berv, seed 623) — the concentration
 gain is real but the volume is still short, as the sections below explain.
 Runner: `tools/diag/_gate_clearance_levers.py --arms base ship --seeds ...`.
 
+**First real matchday with the stack: MD13 confirms the concentration, not the
+volume (measured 2026-12-08 from `plofa_output/`, 233 stored team-matches,
+`tools/diag/_diag_season_clearances.py`):**
+
+| measure | MD1-12 (mean) | prior MD range | **MD13** |
+|---|---|---|---|
+| clearances/team | 12.81 | 9.44..17.72 | **11.22** |
+| top man mean | 3.67 | 3.11..4.61 | **5.56** |
+| top share | 33.6% | 27.4..41.4% | **51.7%** |
+| CB share | 34.1% | 27.2..41.4% | **79.7%** |
+
+Every MD13 team's top clearance man is a CB (18/18). Top man, top share and CB
+share all sit **outside the entire prior range** - a regime change, not noise.
+Clearance volume sits **inside** the prior range and slightly below its mean,
+so there is no volume gain to claim. Best individual in the season so far is
+now **11 (Lars Trovic, Seafcea, 55% of 20)**; the 12 season high predates the
+stack (MD5). An 18 would need that Seafcea shape (20 team clearances) with a
+share near 90%, or ~28-30 team clearances at 60-65%.
+
+Both MD13 batches show it (12/5 mean top 5.1 across 12 teams, 12/7 mean 6.5
+across 6), so the lever was live in the working tree before its 12/7 commit.
+
 **Volume did not follow.** Team clearances 8.83 -> 9.50, top man 4 -> 5. The
 target needs ~20-25 team clearances in a siege; the engine does not produce
 them. Crosses tripled (0.3 -> 2.7) but are still an order of magnitude below

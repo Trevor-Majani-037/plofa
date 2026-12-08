@@ -82,6 +82,7 @@ not change the answer.
 | 13 | **census with the run ON** | `_diag_penetration_census.py --seeds 123` (`PLOFA_TRANSITION_RUN=1`) | 1 match | ~5 min | winger x at decision UNCHANGED 49; CROSS at x>65 = 1 — see §6.5 |
 | 14 | **decision-use probe** | `_diag_decision_use.py --seeds 123` | 1 match | ~5 min | `decide` is PER STEP (1027 calls / 334 possessions); ax>65 picks RECYCLE 27.2% and CROSS 0% - see §4 D1 |
 | 15 | **RECYCLE option probe** | `_diag_recycle_options.py --seeds 123` | 1 match | ~5 min | only **14.9%** of ax>65 RECYCLEs had ANY forward target (10.6% with a clear lane); **95% of all options are >15 m away** - see §6.6 |
+| 16 | **season clearance census by matchday** | `_diag_season_clearances.py` | 0 matches (reads `plofa_output/`) | <5 s | MD13: top share 33.6% -> **51.7%**, CB share 34.1% -> **79.7%**, volume 12.81 -> 11.22 (inside noise) - see §6.7 |
 
 ### 2.1 The numbers you must not re-derive
 
@@ -577,6 +578,37 @@ problem.
 
 If you cannot resist adding a weight, re-read §3: two weights have already been
 tried and both failed for the same structural reason.
+
+### 6.7 MEASURED 2026-12-08 - MD13, the first REAL matchday on the stack
+
+The gates above are paired harness runs. MD13 is the first matchday produced by
+the season runner after the concentration stack landed in the working tree, so
+it is the out-of-sample check the gates cannot give.
+`tools/diag/_diag_season_clearances.py` reads all 233 stored team-matches in
+`plofa_output/` and aggregates by matchday:
+
+| measure | MD1-12 mean | prior MD range | **MD13** |
+|---|---|---|---|
+| clearances/team | 12.81 | 9.44..17.72 | **11.22** |
+| top man mean | 3.67 | 3.11..4.61 | **5.56** |
+| top share | 33.6% | 27.4..41.4% | **51.7%** |
+| CB share | 34.1% | 27.2..41.4% | **79.7%** |
+
+- **Concentration: confirmed out of sample.** Top man, top share and CB share
+  are each outside the whole prior range, and all 18 MD13 teams are topped by a
+  CB. That is the mechanism the stack was built for.
+- **Volume: NOT improved.** 11.22 sits inside the prior range and below its
+  mean. Nothing here contradicts the gates; it repeats them on real fixtures.
+- Best individual in the season is **11** (Lars Trovic, Seafcea, 55% of 20
+  team clearances). The 12 season high predates the stack (MD5).
+- Both MD13 batches show it (12/5 mean top 5.08 over 12 teams; 12/7 mean 6.5
+  over 6), so the lever was live before its 12/7 commit - the commit did not
+  cause the change.
+
+Read this as the objective restated: an 11 needs 20 team clearances at 55%; an
+18 needs either ~28-30 team clearances at 60-65%, or the Seafcea shape with a
+~90% share. The stack moved the share. Nothing has yet moved the volume.
+
 
 ---
 
