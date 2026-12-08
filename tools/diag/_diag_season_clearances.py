@@ -168,6 +168,45 @@ def main() -> int:
         vals = [_agg(by_md[md])[k] for md in sorted(by_md) if md < latest]
         print(f"  {label:18s} prior MD range {min(vals):.2f}..{max(vals):.2f}")
 
+    # How do volume and concentration interact? A high-volume match is not
+    # enough on its own if the clearances spread across the back line.
+    print(f"\n  === volume vs concentration (all {len(rows)} team-matches) ===")
+    buckets = [(0, 9), (10, 14), (15, 19), (20, 24), (25, 999)]
+    print(f"  {'team clearances':16s} {'n':>4} {'top mean':>9} {'share%':>7} "
+          f"{'CB%':>6}")
+    for lo, hi in buckets:
+        rs = [r for r in rows if lo <= r["total"] <= hi]
+        if not rs:
+            continue
+        mix = Counter()
+        for r in rs:
+            mix.update(r["mix"])
+        s = sum(mix.values()) or 1
+        label = f"{lo}-{hi}" if hi < 999 else f"{lo}+"
+        print(f"  {label:16s} {len(rs):>4} "
+              f"{sum(r['top'] for r in rs)/len(rs):>9.2f} "
+              f"{sum(r['share'] for r in rs)/len(rs):>7.1f} "
+              f"{100*mix['CB']/s:>6.1f}")
+    post = [r for r in rows if r["md"] >= 13]
+    pre = [r for r in rows if r["md"] < 13]
+    hi_post = [r for r in post if r["total"] >= 20]
+    if hi_post:
+        print(f"\n  MD13+ team-matches with >=20 clearances: {len(hi_post)}")
+        for r in sorted(hi_post, key=lambda r: -r["total"]):
+            print(f"    {r['team']:14s} {r['total']:3d} clr, top "
+                  f"{r['top']:2d} ({r['top_name'][:20]}, {r['share']:.0f}%)")
+    print(f"\n  pre-stack (MD1-12): {len(pre)} team-matches, "
+          f"top man mean {sum(r['top'] for r in pre)/max(1,len(pre)):.2f}, "
+          f"share {sum(r['share'] for r in pre)/max(1,len(pre)):.1f}%")
+    print(f"  post-stack (MD13+): {len(post)} team-matches, "
+          f"top man mean {sum(r['top'] for r in post)/max(1,len(post)):.2f}, "
+          f"share {sum(r['share'] for r in post)/max(1,len(post)):.1f}%")
+
+    print("\n  === top 10 individual clearance performances ===")
+    for r in sorted(rows, key=lambda r: -r["top"])[:10]:
+        print(f"  {r['top']:2d}  {r['top_name'][:22]:22s} ({r['top_pos']:3s}) "
+              f"{r['team']:14s} MD{r['md']:<2d} {r['share']:5.1f}% of {r['total']:2d}")
+
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--detail", type=int, default=0,

@@ -321,6 +321,61 @@ with the ball** - the same shape as `_box_run` and `PLOFA_TRANSITION_RUN` - and
 it must be gated on `close` options/decision (target: lift 10.6% materially)
 with wide km/90 as the GPS guard.
 
+### CORRECTION 2026-12-08 (season census): clearance volume is NOT
+### blocked by penetration - the blocker is SHARE AT HIGH VOLUME
+
+An earlier reading of this section concluded that 18 clearances is unreachable
+because "attacks die in midfield, so the box is never entered". **That is wrong
+for clearances** and the stored season says so. `_diag_box_entry_conversion.py`
+and `_diag_season_clearances.py` (233 team-matches, no simulation):
+
+| engine, per team-match | value |
+|---|---|
+| touches in the opponent box (the attacker's view) | **20.44** |
+| clearances | 12.64 |
+| aerial duels / won | 28.23 / 15.72 |
+| blocks | 5.33 |
+| shots / shots in box | 14.50 / 10.01 |
+| clearances per OPPONENT box touch | **0.62** (median 0.67) |
+| opponent box carries -> own clearances, r | **+0.829** |
+| opponent corner crosses -> own clearances, r | **+0.846** |
+| opponent open-play crosses -> own clearances, r | **+0.743** |
+
+The box IS entered, aerial volume is in the real band, and clearances track box
+entries almost linearly. The engine also already stages genuine sieges: the
+season contains team-matches of **47, 44, 39, 36 and 36 clearances** (p95 = 30,
+13 team-matches >= 30, 5.6%).
+
+**The blocker is that concentration collapses exactly when volume rises:**
+
+| team clearances | n | top man mean | top share |
+|---|---|---|---|
+| 0-9 | 95 | 2.18 | 43.4% * |
+| 10-14 | 58 | 3.60 | 31.4% |
+| 15-19 | 38 | 4.87 | 29.1% |
+| 20-24 | 22 | 6.00 | 28.3% |
+| **25+** | 20 | **7.75** | **23.8%** |
+
+\* the 0-9 bucket's share is inflated by tiny denominators (2 clearances to one
+man reads as 100%).
+
+The top ten individual performances make the ceiling explicit: **12** clearances
+is the season high, reached three times, at **25.5-38.7%** of a 31-47 clearance
+match. The stack's 52-60% share appears only in 15-20-clearance matches (MD13:
+11 of 20 = 55%; Play City 9 of 15 = 60%).
+
+**So the two levers act on disjoint matches.** Sieges happen without
+concentration; concentration happens without sieges. An 18 needs ~30-33 team
+clearances at 55-60%, i.e. both at once, and that combination has never been
+observed in 233 team-matches or in any gate.
+
+This also explains the r16 arm: raising cross volume to the ceiling lifted team
+clearances to 13.67 but the top share FELL to 41.5%, because more deliveries put
+clearances on the keeper and full-backs too. **The remaining measurement is
+therefore: in a 30-47 clearance match, who takes them and from where** - which
+is a pick-distribution question at high volume, not a volume or penetration
+question. Whoever picks this up should measure that before changing any weight.
+
 Knobs (default = byte-identical): `PLOFA_CROSS_RATE` (1.0) and
 `PLOFA_CROSS_ZONE_X` (80.0), read per touch by `event_chain._cross_env`;
 `event_chain._CROSS_PROBE` is the funnel counter. Gate:

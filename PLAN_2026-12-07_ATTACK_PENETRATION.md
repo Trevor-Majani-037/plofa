@@ -83,6 +83,8 @@ not change the answer.
 | 14 | **decision-use probe** | `_diag_decision_use.py --seeds 123` | 1 match | ~5 min | `decide` is PER STEP (1027 calls / 334 possessions); ax>65 picks RECYCLE 27.2% and CROSS 0% - see §4 D1 |
 | 15 | **RECYCLE option probe** | `_diag_recycle_options.py --seeds 123` | 1 match | ~5 min | only **14.9%** of ax>65 RECYCLEs had ANY forward target (10.6% with a clear lane); **95% of all options are >15 m away** - see §6.6 |
 | 16 | **season clearance census by matchday** | `_diag_season_clearances.py` | 0 matches (reads `plofa_output/`) | <5 s | MD13: top share 33.6% -> **51.7%**, CB share 34.1% -> **79.7%**, volume 12.81 -> 11.22 (inside noise) - see §6.7 |
+| 17 | **box-entry conversion census** | `_diag_box_entry_conversion.py` | 0 matches (reads `plofa_output/`) | <5 s | 20.4 opponent box touches/team, 0.62 clearances per entry, r=+0.83..0.85 with box carries/corner crosses - see §6.8 |
+| 18 | **volume vs share gradient** | `_diag_season_clearances.py` | 0 matches | <5 s | top share 43.4% at 0-9 team clearances -> **23.8% at 25+**; sieges exist (max 47) but at 25% share - see §6.8 |
 
 ### 2.1 The numbers you must not re-derive
 
@@ -608,6 +610,66 @@ it is the out-of-sample check the gates cannot give.
 Read this as the objective restated: an 11 needs 20 team clearances at 55%; an
 18 needs either ~28-30 team clearances at 60-65%, or the Seafcea shape with a
 ~90% share. The stack moved the share. Nothing has yet moved the volume.
+
+### 6.8 MEASURED 2026-12-08 - the volume/shares are DISJOINT, and that is the real blocker
+
+The previous conclusion ("the box is never entered, so clearances cannot
+happen") is **wrong**, and two season censuses say so. They read the stored
+outputs only - no simulation, no seeds.
+
+`_diag_box_entry_conversion.py` (233 team-matches), engine per team-match:
+
+| measure | value |
+|---|---|
+| touches in the opponent box | **20.44** |
+| clearances | 12.64 |
+| aerial duels / won | 28.23 / 15.72 |
+| blocks / interceptions | 5.33 / 12.35 |
+| shots / shots in box | 14.50 / 10.01 |
+| clearances per OPPONENT box touch | **0.62** (median 0.67) |
+| opponent box carries -> own clearances, r | **+0.829** |
+| opponent corner crosses -> own clearances, r | **+0.846** |
+| opponent open-play crosses -> own clearances, r | **+0.743** |
+| opponent aerials -> own clearances, r | +0.265 (weak) |
+
+So the box is entered, aerial volume is in the real band, and clearances track
+box entries almost linearly. **The engine also already stages real sieges:**
+team-matches of **47, 44, 39, 36, 36, 31, 30** clearances exist in the season
+(p95 = 30; 13 team-matches >= 30; 5.6%).
+
+**What fails is the combination. Concentration collapses as volume rises:**
+
+| team clearances | n | top man mean | top share |
+|---|---|---|---|
+| 0-9 | 95 | 2.18 | 43.4% * |
+| 10-14 | 58 | 3.60 | 31.4% |
+| 15-19 | 38 | 4.87 | 29.1% |
+| 20-24 | 22 | 6.00 | 28.3% |
+| **25+** | 20 | **7.75** | **23.8%** |
+
+\* tiny denominators inflate this one.
+
+The ten best individual performances in the season are **12, 12, 12, 11, 11,
+10, 10, 9, 9, 9**, and the 12s are 25.5-38.7% of 31-47 clearance matches. The
+stack's 52-60% share only ever appears in 15-20-clearance matches (Trovic 11 of
+20; Rodgers 9 of 15). **The two levers act on disjoint matches.**
+
+**Arithmetic for 18:** at the 25-30% share that sieges produce, you need 60-72
+team clearances - never observed (max 47). At 55-60% share you need 30-33 team
+clearances - observed 13 times, all at 25-30% share. So 18 requires the siege
+AND the stack in the same match, and that has never happened in 233
+team-matches or in any gate.
+
+This is the same non-additivity the cross gate recorded from the other side
+(§6.3: r16 lifted team clearances to 13.67 but dropped top share to 41.5%,
+"more deliveries put clearances on the GK and full-backs too").
+
+**Therefore the next measurement is NOT volume and NOT penetration.** It is
+**who takes the clearances in a 30-47 clearance match, and from where**: the
+position mix by ball location (central vs flank), the distance to the ball, and
+whether the zonal CB is losing picks to the keeper or the full-backs. That is a
+pick-distribution question, and it must be measured before any weight or steer
+is changed.
 
 
 ---
