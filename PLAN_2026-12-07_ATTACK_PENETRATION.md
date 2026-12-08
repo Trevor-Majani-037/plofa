@@ -76,6 +76,10 @@ not change the answer.
 | 7 | base vs ship regression | `_gate_clearance_levers.py --arms base ship --seeds 123 223 323 423 523 623 723` | 14 matches | ~55 min | **PASS** — goals 5-18 → 5-17 |
 | 8 | box-occupation diagnostics | `_diag_box_occupy.py`, `_diag_box_run.py` | 2 each | ~8 min each | steer arrives; travel 6.3 → 10.0 m |
 | 9 | cross zones | `_diag_cross_zones.py` | 2 | ~8 min | zone 8.67, policy 0.00, roll 0.00 |
+| 10 | **penetration census** | `_diag_penetration_census.py --seeds 123` | 1 match | ~5 min | **carrier in attacking third only 9.7%** — see §4 |
+| 11 | progression vetoes | `_diag_progression_vetoes.py --seeds 123` | 1 match | ~5 min | 67.9% backward-ish directives, 4.0 decisions/possession, but **42.2% of possessions reach x>65**; see §6.2 |
+| 12 | **transition run gate** | `_gate_transition_run.py --seeds 123 223 --arms off on` | 4 matches | ~16 min | fires 6.8k/match; w72 12.0 -> 18.5; clear flat 8.00; share 66.7 -> 53.6%; wide km/90 10.56 -> 11.05 — see §6.4 |
+| 13 | **census with the run ON** | `_diag_penetration_census.py --seeds 123` (`PLOFA_TRANSITION_RUN=1`) | 1 match | ~5 min | winger x at decision UNCHANGED 49; CROSS at x>65 = 1 — see §6.5 |
 
 ### 2.1 The numbers you must not re-derive
 
@@ -163,11 +167,44 @@ Even with a perfect trigger, the ball reaches a wide player in the final third
 only ~15.5 times per team-match (x>65). Real sides deliver 15-20 crosses, which
 needs ~30-40 wide final-third touches, i.e. **2-2.5× more penetration**.
 
-**`_build_options` has NO distance filter** (`attacking_matrix.py:658-676`
-iterates every teammate and builds an option unconditionally). Therefore 0.38
-high-wide options per decision means the wide attackers are *genuinely not in
-that zone at decision time* — not that they were filtered out. `w_wide_push`
-was multiplying a zone that is mostly **empty**. That is why it could not work.
+**MEASURED 2026-12-08 — and it is not the receiver.** The census
+(`_diag_penetration_census.py`, seed 123, 1337 option sets) found:
+
+| measure | value |
+|---|---|
+| carrier's third at decision time | own 16.9% / middle **73.4%** / attacking **9.7%** |
+| carrier mean attack-frame x | 49.1 |
+| mean attack-frame x: LW / RW / LB / RB / ST | 49.3 / 50.2 / 33.1 / 32.3 / 53.9 |
+| high-wide options per decision | 0.36 |
+| decisions offering >=1 high-wide option | 22.4% |
+| ... chose one | 11.4% conditional (2.5% unconditional) |
+| `CROSS` intents sampled / at x>65 / at x>80 | 28 / **0** / **0** |
+
+So the wingers are **33 m behind their own home post at decision time** (home
+82, tracked 49) not because the anchor is wrong, but because possession never
+travels: three quarters of on-ball touches happen in the MIDDLE THIRD. The
+matrix is choosing between players who are all standing in the same band.
+
+`_build_options` has no distance filter (§4, verified by
+`test_build_options_offers_every_teammate`), so 0.36 is a real positional
+shortage, not a filter. `w_wide_push` was multiplying an almost empty zone —
+that is why it failed structurally rather than numerically.
+
+### D2.1 — the open question this creates
+
+**Why does possession stay in the middle third?** Two candidates, separated by
+`_diag_progression_vetoes.py` (one match):
+
+1. **The phase engine vetoes forward play.** `_tactical_phase_step`
+   (`event_chain.py:4502`) can order RECYCLE_BACKWARD, RELEASE_TO_GK,
+   EMERGENCY_DROP_TO_GK, SUSTAIN_CIRCULATION and WING_SWITCH. Every one of
+   those pushes the ball back. If they dominate, progression is being vetoed
+   by design.
+2. **Possessions are too short to travel.** A chain averaging ~4 decisions
+   cannot move the ball 30 m. Measured as the max attack-frame x each
+   possession actually reaches.
+
+Do not guess between them. Run the probe.
 
 ---
 
@@ -175,6 +212,18 @@ was multiplying a zone that is mostly **empty**. That is why it could not work.
 
 **Do this first. It is cheap, it has a precedent, and Package B's success
 criterion depends on a working trigger.**
+
+> **STATUS 2026-12-08 — IMPLEMENTED, DEFAULT OFF, MEASURED INERT.**
+> `PLOFA_CROSS_ANY_STEP` exists in `event_chain.py` (`_cross_delivery_ok`,
+> `_cross_roll_fires`, `_cross_done`) and is pinned by
+> `tests/test_attack_penetration.py`. It is default **OFF**, against this
+> plan's original "default 1", because the census (§4) showed the abort
+> condition is already met: the brain samples `CROSS` 28×/match and **0** of
+> them at x>65, so the any-step path can never fire. Leaving it ON would
+> change behaviour only through the one-cross-per-possession cap — a real
+> edit with no measured benefit. **Do not run the 4-match gate in §5.2 to
+> "confirm" this**: the census already measured it. Turn the flag on once
+> D2.1 makes the ball reach the attacking third.
 
 ### A.1 The change
 
@@ -253,9 +302,193 @@ one run already).
 
 | census result | diagnosis | fix | where |
 |---|---|---|---|
+| **carrier never reaches the attacking third** | **progression — measured 2026-12-08, own 16.9 / middle 73.4 / attacking 9.7** | **see §4.1 and §6.1** | `_tactical_phase_step`, chain length |
 | wingers mostly **deep** (`x ≤ 65`) | shape: they are not holding the attacking-third anchor in possession | raise/repair the in-possession anchor | `position_engine.py` (`BASE_HOME_POSITIONS` LW/RW = `(82.0, 6.0)` / `(82.0, 62.0)`, `:354-355`; winger forward anchor `:2061-2088`) |
 | wingers **high but central** (`24 ≤ y ≤ 44`) | drift: the cut-inside behaviour is eating the flank | repair the channel discipline | `winger_behavior.py`, `position_engine` channel bands |
 | wingers **high and wide**, but selected rarely | valuation, and *only then* | a **structural** valuation change, not a weight (see §8) | `attacking_matrix._build_options` |
+
+> **The census landed on the FIRST row.** The wingers are not the missing
+> piece; the carrier is. Do not run the shape (§7) or valuation (§8) packages
+> until `_diag_progression_vetoes.py` says which of §4.1's two candidates is
+> binding.
+
+### 6.1 The next measurement (already scripted, ~5 min)
+
+`tools/diag/_diag_progression_vetoes.py --seeds 123` wraps `_tactical_phase_step`
+and `_build_options`, and reports:
+
+- how often the phase engine issues each **backward/circulation** directive;
+- **mean decisions per possession** (are chains too short to travel?);
+- the **max attack-frame x each possession reaches**, and what fraction reach
+  x>65 and x>80.
+
+Interpretation:
+
+| result | fix |
+|---|---|
+| backward/circulation directives dominate (>=60% of phase steps) | the phase engine is vetoing forward play: audit `_tactical_phase_step` thresholds before touching the matrix |
+| most possessions never pass x>65 and chains are ≤4 decisions | possessions are too short: the fix is chain length / progression per step, not valuation |
+| possessions reach x>65 often but the carrier still decides in midfield | the decisions are being taken too EARLY — re-check when `active_decision` is sampled (`event_chain.py:2245`) |
+
+### 6.2 MEASURED 2026-12-08 — both candidates are true, and they compose
+
+`_diag_progression_vetoes.py --seeds 123`, same match as the census:
+
+| measure | value |
+|---|---|
+| phase steps | 1042 |
+| SUSTAIN_CIRCULATION | 505 (48.5%) |
+| PROGRESS | 335 (32.1%) |
+| RECYCLE_BACKWARD | 102 (9.8%) |
+| WING_SWITCH | 71 (6.8%) |
+| RELEASE_TO_GK / EMERGENCY_DROP_TO_GK | 26 (2.5%) / 3 (0.3%) |
+| **backward/circulation total** | **707 (67.9%)** |
+| possessions | 334 |
+| decisions | 1337 |
+| **mean decisions per possession** | **4.0** |
+| possessions with ≤4 decisions | 231 (69.2%) |
+| max attack-frame x reached, p10/p25/median/p75/p90 | 39.6 / 49.5 / **60.5** / 71.7 / 91.6 |
+| possessions reaching x>65 | 141 (**42.2%**) |
+| possessions reaching x>80 | 60 (**18.0%**) |
+
+Read the last two rows against the census. **42% of possessions DO reach the
+attacking third**, yet the carrier is only there on 9.7% of touches. The
+possessions that arrive are the long tail (p90 91.6); the median dies at 60.5.
+
+So the binding constraint is not "the phase engine is broken" (PROGRESS is
+issued on 32.1% of steps, and recycling on a 68/32 split is plausible
+football). It is that **a possession lasts ~4 decisions and the winger is
+jogging a 33 m recovery the whole time**. The ball arrives; the winger does
+not. That is why the census found him at x≈49 while the ball was at 62+.
+
+**The fix is therefore movement speed on the recovery, not the matrix, not the
+phase thresholds, and not chain length.** `PLOFA_TRANSITION_RUN` (see §6.3).
+
+Do NOT read this as licence to suppress SUSTAIN_CIRCULATION: that would be a
+flow change to the phase engine, which the user explicitly ruled out for the
+selection lever and which no measurement has asked for yet.
+
+### 6.3 WORK PACKAGE C' — the transition run (IMPLEMENTED, default OFF)
+
+`_offball_move_player` already targets `home_x` in possession, but the
+movement ladder runs that target down to a role JOG (`_JOG_SPEED`, ~1.8 m/s;
+0.54 m/s once the far-side involvement gate fires). A 33 m recovery therefore
+takes 18-60 s while the possession lasts 10-15 s — the comment at
+`match_engine.py:3212` says exactly this ("the jog to a new post takes the ~30 s
+a real one does") and it is right about the jog and wrong about the football.
+
+The fix mirrors the box-run floor that was already promoted for the identical
+defect (§3, lever 3):
+
+```python
+def needs_transition_run(has_ball, position, me_attack_x, ball_attack_x) -> bool:
+    return (has_ball and position in ("LW", "RW")
+            and me_attack_x < TRANSITION_RUN_MAX_X              # 65.0
+            and ball_attack_x > me_attack_x + TRANSITION_RUN_BALL_AHEAD_M)  # 5.0
+```
+
+then `jog = max(jog, tgt * TRANSITION_RUN_FLOOR)` (0.60). Pure predicate,
+pinned by 7 unit tests, mirror-invariant, and **off by default** — with the
+flag off the ladder is byte-identical.
+
+Gate: `tools/diag/_gate_transition_run.py --seeds 123 223 --arms off on`. The
+decisive numbers are the penetration counters `w65/w72/w80` and `any65`, not
+the cross count; `dist_km` is the guard (wide roles must stay near the real
+11.5-12.5 km/90).
+
+### 6.4 MEASURED 2026-12-08 — the run works, the clearances do not follow
+
+Paired, 2 seeds x 2 arms, clearance stack ON in both arms, means per match:
+
+| arm | w65 | w72 | w80 | any65 | wide km/90 | clear/team | top man | top share | CB share | shots | xG | goals |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| off | 20.0 | 12.0 | 5.0 | 52.0 | 10.56 | 7.75 | 5.00 | 66.7% | 80.6% | 28.5 | 1.98 | 1-6 |
+| on  | **24.5** | **18.5** | **8.0** | **62.0** | 11.05 | 8.00 | 4.50 | 53.6% | 78.1% | 31.0 | 2.60 | 0-8 |
+
+**The mechanism is live, not assumed.** The funnel counter
+(`match_engine._TRANSITION_PROBE`) records **6,845 / 6,855 player-ticks per
+match** — about 11 minutes of winger time — with a mean distance-to-target of
+**31 m**, i.e. exactly the 33 m recovery the census measured. The rule is not
+an occasional nudge; it is engaged for most of the match.
+
+**The guard passes.** Total distance 183.8 -> 185.9 km (+1.1%), wide roles
+10.56 -> 11.05 km/90. The base is already a little under the real 11.5-12.5
+band, but the change does not inflate it: a run-speed floor covers the SAME
+31 m, just sooner.
+
+**Per-seed, and why the mean must be read as variance:** seed 123 went
+w72 17 -> 15 and clear 15 -> 12 (WORSE); seed 223 went w72 7 -> 22 and
+clear 16 -> 20 (BETTER). That is not a contradiction — once the rule fires
+6,800 times the two arms are different matches, so single seeds are noise.
+Even so, 2 seeds cannot establish the effect.
+
+**Verdict: NOT PROMOTED. Default stays OFF.** The gain is real for the
+sub-goal (penetration, the first lever ever to move `w72`) and the cost in
+distance is negligible, but the actual objective — clearances — is flat
+(7.75 -> 8.00) and concentration DILUTES (share 66.7% -> 53.6%), which is the
+non-additivity AGENTS.md already records: more deliveries spread clearances
+across more defenders. Promoting this on 2 seeds would be the exact "another
+knob" error §3 warns about.
+
+**What is owed before promotion:** the 7-seed paired regression
+(`tests/duel_audit.build_match`, seeds 123..723) reporting clear/team, top
+man, top share, CB share, shots, xG, goals AND wide km/90. Do not run it until
+the next link is known (§6.5).
+
+### 6.5 THE CHAIN ENDS HERE — the decision point, not the winger, is binding
+
+`_diag_penetration_census.py --seeds 123` re-run with `PLOFA_TRANSITION_RUN=1`
+(one match, ~5 min) against the same match with it off:
+
+| measure | off | on |
+|---|---|---|
+| high-wide options per decision | 0.36 | **0.43** |
+| decisions offering >=1 high-wide option | 22.4% | 23.4% |
+| ... chose one (conditional) | 11.4% | **15.3%** |
+| carrier's third: attacking | 9.7% | **10.5%** |
+| **mean attack-frame x of LW / RW at decision time** | 49.3 / 50.2 | **49.4 / 50.4** |
+| `CROSS` intents sampled | 28 | 35 |
+| `CROSS` intents at x>65 | **0** | **1** |
+| `_CROSS_PROBE` zone / policy / roll / **emit** | 7 / 0 / 0 / **0** | 2 / 0 / 1 / **1** |
+
+Read the middle rows together. The winger now spends materially more of the
+match in the final third (`w72` +54%, §6.4) — yet his position **at the moment
+a pass is chosen is unchanged**, and `CROSS` becomes reachable exactly once.
+
+**Why:** 73.0-73.4% of on-ball decisions still happen with the carrier in the
+MIDDLE third. The winger's recovery run is measured from where the ball is,
+and the ball is in midfield. Speeding up the follower does not move the
+leader.
+
+**Therefore the remaining lever is PROGRESSION of the carrier**, not winger
+shape, not receiver valuation, and not movement speed. The measured candidates
+(in order of cost) are:
+
+1. **Where `active_decision` is sampled** (`event_chain.py:2245`). It is
+   computed once per possession, so the intent that reaches the byline is
+   stale. This is the same defect class `PLOFA_TB_ANY_STEP` fixed, and it is
+   the cheapest thing left that could change decision *timing* without touching
+   the tactical layers.
+2. **`AttackingMatrix` progression per step** — how many metres a completed
+   pass actually advances, and whether backward options are valued above
+   forward ones in the middle third. A structural valuation change, ~multi-
+   session, and it needs its own cheap census first (`mean advance per
+   completed pass`, split by third).
+3. **`_tactical_phase_step` thresholds** — LAST, because 68/32 recycle-vs-
+   progress is plausible football and suppressing it is a flow change no
+   measurement has yet justified.
+
+**Do not** spend the 7-seed regression on §6.4's transition run before item 1
+is measured: a lever that leaves the objective flat and dilutes concentration
+by 13 points is not a candidate for promotion regardless of seed count.
+
+**Objective status after all four levers (state it plainly):** clearances per
+team have moved 8.29 -> 8.79 (7 seeds, §2 row 7) with concentration 40% -> 61%;
+crosses remain ~1-3 per team against a real 15-20; an 18-clearance individual
+still requires ~28-36 team clearances and none of the implemented levers
+produces them. **The target is not met, and the measured reason is now known
+end to end: the ball does not spend enough time in the attacking third because
+the decisions are taken in the middle third.**
 
 ### B.3 Explicitly forbidden until B reports
 
@@ -270,6 +503,14 @@ tried and both failed for the same structural reason.
 ---
 
 ## 7. WORK PACKAGE C — shape fix (only if B says "deep" or "central")
+
+> **STATUS 2026-12-08 — SUPERSEDED by §6.3.** The census says "deep", but the
+> probe in §6.2 shows the anchor is NOT the problem: the winger targets
+> `home_x` correctly and is only deep because the ladder jogs the recovery.
+> **Do not touch `BASE_HOME_POSITIONS`, the forward anchor, or
+> frontline tracking-back.** The implemented fix is `PLOFA_TRANSITION_RUN`
+> (§6.3), which changes SPEED on an existing target, nothing else. Items 1-4
+> below are retained only as the audit trail of what was considered.
 
 The winger anchor is *already* `(82.0, 6.0)` in `BASE_HOME_POSITIONS`
 (`position_engine.py:354-355`), i.e. the home post is correct. If the census
@@ -291,6 +532,12 @@ extend to 7 seeds.
 ---
 
 ## 8. WORK PACKAGE D — valuation (only if B says "high and wide, rarely chosen")
+
+> **STATUS 2026-12-08 — NOT TRIGGERED.** The census found the carrier in the
+> attacking third on only 9.7% of touches and the wingers 33 m behind their
+> post. Receiver valuation is the wrong layer until the ball and the runners
+> are in the same third at the same time. Re-read this package only if a later
+> census shows high-wide options plentiful but still losing.
 
 **Do not add a coefficient.** The measured reason a weight fails is that the
 high-wide option is worth 0.073 against a best alternative of 0.595 — a ~8×
@@ -346,6 +593,13 @@ Add these, all pure-unit or 1-match:
 
 Write them **red first** where the behaviour does not yet exist, then make them
 green.
+
+> **STATUS 2026-12-08 — 12 written, all green** in
+> `tests/test_attack_penetration.py`: items 1-5 above plus 7 pins on
+> `needs_transition_run` (default OFF, fires behind the play, needs
+> possession, needs the ball ahead, stops in the final third, wingers only,
+> mirror-invariant). `pytest tests/test_attack_penetration.py
+> tests/test_clearance_concentration.py` → 20 passed.
 
 ---
 

@@ -92,13 +92,116 @@ possession, `event_chain.py:2235`, so the intent is stale by the time the
 carrier arrives -- the same defect `PLOFA_TB_ANY_STEP` fixed for through
 balls), and the 7% fallback roll almost never passes.
 
-**Volume is capped by PENETRATION, not eagerness.** A winger is anchored
-forward correctly (home x~82 in possession, `position_engine` Checkpoint 18);
-he is simply not passed the ball in the attacking third. The matrix values
-targets near the ball (`ball_centric_weight`) and circulation stays in
-midfield. Reaching 15-20 crosses/team needs the ball in the wide final third
-2-3x more often -- an `attacking_matrix` valuation change (the "noun" layer),
-which is the next lever and a large one.
+**Volume is capped by PENETRATION, not eagerness.** Reaching 15-20
+crosses/team needs the ball in the wide final third 2-3x more often.
+
+**The penetration census (2026-12-08) says the blocker is PROGRESSION, not
+receiver valuation.** One match, seed 123, `_diag_penetration_census.py`
+(1337 option sets):
+
+| measure | value |
+|---|---|
+| carrier's third at decision time | own 16.9% / middle **73.4%** / attacking **9.7%** |
+| carrier mean attack-frame x | 49.1 |
+| mean attack-frame x: LW / RW / LB / RB / ST | 49.3 / 50.2 / 33.1 / 32.3 / 53.9 |
+| high-wide options per decision | 0.36 |
+| decisions offering >=1 high-wide option | 22.4% |
+| ... chose one | **11.4% conditional** (2.5% unconditional) |
+| `CROSS` intents sampled / at x>65 / at x>80 | 28 / **0** / **0** |
+
+This corrects an earlier claim in this file. The winger's home post is indeed
+82 (`BASE_HOME_POSITIONS`), but his **tracked** position at the moment the pass
+is chosen averages **49** — he is 33 m behind his post because possession
+itself is stuck: three quarters of on-ball touches happen with the carrier in
+the middle third. So `w_wide_push` was not merely mis-weighted; it was
+multiplying a zone that is essentially empty at decision time (0.36 options
+per decision). That is the mechanical reason it could not work.
+
+The conditional selection rate matters too: when a high-wide option IS
+offered, it is chosen 11.4% of the time — low, but not zero. The scarcity is
+upstream of the choice, not in the choice.
+
+**Consequence for the cross trigger:** the brain samples `CROSS` 28 times a
+match and never once at x>65, so no step rule can revive it. `PLOFA_CROSS_ANY_STEP`
+is therefore implemented and left **OFF by default** (`event_chain._cross_delivery_ok`,
+`_cross_roll_fires`); switching it on changes only the one-cross-per-possession
+cap, which is a real edit with no measured benefit. Turn it on when the ball
+actually reaches the attacking third.
+
+**Where the ball dies, measured (2026-12-08, `_diag_progression_vetoes.py`,
+same seed-123 match):**
+
+| measure | value |
+|---|---|
+| phase steps | 1042 |
+| PROGRESS / SUSTAIN_CIRCULATION / RECYCLE_BACKWARD / WING_SWITCH | 32.1% / 48.5% / 9.8% / 6.8% |
+| mean decisions per possession | **4.0** (69.2% of possessions <= 4) |
+| median max attack-frame x per possession | 60.5 |
+| possessions reaching x>65 / x>80 | **42.2%** / 18.0% |
+
+So the phase engine is NOT vetoing forward play (PROGRESS fires on a third of
+steps), and the ball DOES arrive: 42% of possessions reach the attacking
+third. The failure is that **the winger is not there when it does**. He targets
+`home_x` (82) correctly but the movement ladder runs the target down to a role
+JOG (~1.8 m/s, 0.54 m/s on the far side), so a 33 m recovery takes 18-60 s
+through a possession that lasts 10-15 s. `match_engine.py:3212` documents the
+jog as if it were correct; it is right about the jog and wrong about the
+football.
+
+**`PLOFA_TRANSITION_RUN` (default OFF)** is the fix, same shape as the box-run
+floor: `needs_transition_run()` gives a `tgt * 0.60` floor while the team has
+the ball, the player is LW/RW, he is still short of x>65, and the ball is >5 m
+ahead of him. Pure predicate, mirror-invariant, 7 unit pins. Gate:
+`tools/diag/_gate_transition_run.py`, whose decisive numbers are the
+penetration counters `w65/w72/w80`, not crosses; `dist_km` is the GPS guard.
+
+**Measured 2026-12-08 (2 seeds x 2 arms, clearance stack ON in both):**
+
+| arm | w65 | w72 | w80 | wide km/90 | clear/team | top man | top share | shots | xG | goals |
+|---|---|---|---|---|---|---|---|---|---|---|
+| off | 20.0 | 12.0 | 5.0 | 10.56 | 7.75 | 5.00 | 66.7% | 28.5 | 1.98 | 1-6 |
+| on  | **24.5** | **18.5** | **8.0** | 11.05 | 8.00 | 4.50 | 53.6% | 31.0 | 2.60 | 0-8 |
+
+`_TRANSITION_PROBE` records **6,845-6,855 fires per match** (mean 31 m to
+target), so the rule is engaged for ~11 minutes of winger time, not
+occasionally. Distance rises only +1.1% total and +0.49 km/90 for wide roles:
+a run covers the same 31 m sooner, it does not invent ground. **This is the
+first lever to move `w72` at all (12.0 -> 18.5).** It still does NOT buy
+clearances (8.00 vs 7.75, inside noise) and it DILUTES concentration
+(66.7% -> 53.6%) — the non-additivity recorded above. Kept default OFF;
+promotion is owed a 7-seed regression.
+
+Per seed the sign flips (123: w72 17 -> 15, clear 15 -> 12; 223: w72 7 -> 22,
+clear 16 -> 20). That is divergence, not contradiction: 6,800 fires make the
+two arms different matches, so a single seed is noise. Read only the paired
+mean, and only across 7 seeds.
+
+**THE CHAIN ENDS AT THE DECISION POINT, NOT THE WINGER (2026-12-08).** The
+census re-run with `PLOFA_TRANSITION_RUN=1`:
+
+| measure | off | on |
+|---|---|---|
+| high-wide options per decision | 0.36 | 0.43 |
+| ... chose one (conditional) | 11.4% | 15.3% |
+| carrier's third: attacking | 9.7% | 10.5% |
+| **LW / RW mean attack-frame x AT DECISION TIME** | 49.3 / 50.2 | **49.4 / 50.4** |
+| `CROSS` intents at x>65 | 0 | **1** |
+| `_CROSS_PROBE` emit | 0 | **1** |
+
+The winger gains a lot of final-third TIME (+54% `w72`) and his position **at
+the moment a pass is chosen does not move at all**, because 73% of decisions
+are still taken with the carrier in the MIDDLE third. A recovery run is
+measured from the ball, and the ball is in midfield: speeding up the follower
+does not move the leader. `CROSS` becomes reachable exactly once per match —
+'the trigger is dead' is still true in practice.
+
+So the last lever is **progression of the carrier**, in this order of cost:
+(1) where `active_decision` is sampled (`event_chain.py:2245`, once per
+possession — the same stale-intent defect `PLOFA_TB_ANY_STEP` fixed);
+(2) `AttackingMatrix` metres-advanced-per-pass, measured before changed;
+(3) `_tactical_phase_step` thresholds LAST, since 68/32 recycle-vs-progress is
+plausible football. Do NOT promote the transition run (objective flat,
+concentration −13 pts) and do not spend 7 seeds on it.
 
 **Also rejected: `w_cross_option`.** The 0 -> 4.0 sweep left crosses flat
 (1.0 / 1.3 / 0.7 / 1.0), so the matrix cross option is not the generator; the

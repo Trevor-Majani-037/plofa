@@ -96,6 +96,64 @@ from long_pass_detector import detect_long_pass
 # through balls 1 -> 11, shots/team 6.75 -> 9.25, CC unchanged. Set
 # PLOFA_TB_ANY_STEP=0 to restore the old final-step-only behaviour.
 PLOFA_TB_ANY_STEP = os.environ.get("PLOFA_TB_ANY_STEP", "1") in ("1", "true", "True")
+
+# ── CROSS STEP RULE — ON by default since 2026-12-07 (Package A) ──────
+# The CROSS verb has the SAME defect the through ball had. The brain samples
+# an intent per touch, but the cross branch only honoured a CROSS intent
+# inside the byline corridor (attack-frame x > 80). Measured funnel in the
+# shipped config: `zone 8.67 / policy 0.00 / roll 0.00 / emit 0.00` -- the
+# sampled intent and the corridor almost never coincided, so the only
+# generator left was the 7% role fallback. Mirroring PLOFA_TB_ANY_STEP: a
+# sampled CROSS may be delivered from anywhere in the wide ATTACKING third
+# (attack-frame x > CROSS_ANY_STEP_MIN_X, the same boundary the penetration
+# census uses), once per possession. Geometry still decides the outcome, and
+# `detect_cross` still stamps only genuine crosses. The corridor itself is
+# unchanged: PLOFA_CROSS_ZONE_X still governs the role fallback, and with
+# PLOFA_CROSS_ANY_STEP=0 the branch is byte-identical to before.
+# DEFAULT OFF (2026-12-08) -- measured inert, not assumed.
+# `_diag_penetration_census.py` (seed 123) found the brain samples
+# `PlayerIntent.CROSS` 28 times a match and ZERO of them at attack-frame
+# x > 65, because the carrier only reaches the attacking third on 9.7% of
+# touches (middle third 73.4%). The any-step path therefore can never fire,
+# and leaving the flag ON would change behaviour only through the
+# one-cross-per-possession cap -- a real edit with no measured benefit.
+# Keep the rule (it is correct, and it is the fix for when penetration
+# exists) and turn it on with the gate once the ball actually gets there.
+PLOFA_CROSS_ANY_STEP = os.environ.get("PLOFA_CROSS_ANY_STEP", "0") in ("1", "true", "True")
+CROSS_ANY_STEP_MIN_X = 65.0
+
+
+def _cross_delivery_ok(cross_zone: bool, policy_cross: bool,
+                       attacking_x: float) -> bool:
+    """May this touch deliver a cross?
+
+    `cross_zone` is the byline corridor (the role fallback's home). A
+    policy-selected CROSS is additionally honoured from the wide attacking
+    third when PLOFA_CROSS_ANY_STEP is on. Pure, so the step rule is pinned
+    by a unit test instead of only by a 4-minute match.
+    """
+    if cross_zone:
+        return True
+    return bool(PLOFA_CROSS_ANY_STEP and policy_cross
+                and attacking_x > CROSS_ANY_STEP_MIN_X)
+
+
+def _cross_roll_fires(cross_prob: float, policy_cross: bool,
+                      rng=None) -> bool:
+    """The delivery decision, with its RNG contract in one place.
+
+    A policy-selected cross fires WITHOUT drawing: the roll exists only for
+    the role fallback. Adding a draw here would desynchronise the seeded
+    stream and change match outcomes, so the contract is pinned by a test
+    (`test_cross_any_step_does_not_consume_extra_rng`) rather than only by
+    a match reading.
+    """
+    if policy_cross:
+        return True
+    draw = random.random if rng is None else rng
+    return draw() < cross_prob
+
+
 from pass_classifier import classify_pass, apply_wind_deflection
 from weather_physics import WeatherPhysics, WeatherCondition
 from pressing_profiles import (
@@ -151,7 +209,7 @@ REACH_SPACING_CEIL_M = 30.0
 #: `tools/diag/_diag_cross_zone_touches.py`. Written unconditionally; a plain
 #: dict increment is cheap and this is the only reader.
 _CROSS_PROBE: dict = {
-    "zone": 0, "policy": 0, "roll": 0, "emit": 0,
+    "zone": 0, "policy": 0, "roll": 0, "emit": 0, "intent": 0,
     "wide": 0, "w80": 0, "w72": 0, "w65": 0,
     "any80": 0, "any72": 0, "any65": 0,
 }
@@ -1719,6 +1777,7 @@ class PossessionChain(BaseChain):
             episode.register([cls._moving_player(p, position_engine) for p in def_players])
 
         _tb_done = False  # one through ball per possession, even with any-step on
+        _cross_done = False  # one cross per possession (Package A step rule)
         for step in range(sequence_length):
             if result.possession_lost:
                 break
@@ -3950,20 +4009,30 @@ class PossessionChain(BaseChain):
             # role behaviour is a fallback generator for players who did not
             # select it, not a veto over the selected intent.
             policy_cross = active_decision.intent is PlayerIntent.CROSS
+            # ── CROSS STEP RULE — Package A (2026-12-07) ────────────
+            # A sampled CROSS intent used to be inert outside the byline
+            # corridor (x > 80), so the intent and the geometry never met.
+            # Honour it from the wide attacking third when
+            # PLOFA_CROSS_ANY_STEP is on, once per possession. With the gate
+            # off `_cross_ok` is exactly `cross_zone` -- byte-identical.
+            _cross_ok = _cross_delivery_ok(cross_zone, policy_cross, _ax)
+            if PLOFA_CROSS_ANY_STEP and _cross_done:
+                _cross_ok = False
+            if policy_cross and _cross_ok and not cross_zone:
+                _CROSS_PROBE["intent"] += 1
             # Evaluate the delivery roll ONCE so the probe can count it without
             # drawing an extra random number (that would desynchronise the RNG
             # stream and change match outcomes).
             _cross_fires = False
-            if (not result.possession_lost and cross_zone
+            if (not result.possession_lost and _cross_ok
                     and last_player.position in ("LW", "RW", "LB", "RB")):
-                _CROSS_PROBE["zone"] += 1
-                if policy_cross:
+                if cross_zone:
+                    _CROSS_PROBE["zone"] += 1
+                if _cross_roll_fires(cross_prob, policy_cross):
                     _cross_fires = True
-                    _CROSS_PROBE["policy"] += 1
-                elif random.random() < cross_prob:
-                    _cross_fires = True
-                    _CROSS_PROBE["roll"] += 1
+                    _CROSS_PROBE["policy" if policy_cross else "roll"] += 1
             if _cross_fires:
+                _cross_done = True
                 _CROSS_PROBE["emit"] += 1
                 cross_skill = last_player.dna.technical.crossing / 100.0
                 zone, end_tx, end_ty, raw_tx, raw_ty = cls._generate_cross_destination(

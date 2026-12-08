@@ -75,6 +75,51 @@ USE_MANAGER_BRAIN = True
 # when present and falls back to the static role rate otherwise.
 _OFFBALL_POS_BRAIN_WIRED = True
 
+# ── TRANSITION RUN (2026-12-08, OFF by default) ──────────────────────
+# Measured (`_diag_penetration_census.py`, seed 123): the attacking team's
+# wingers average attack-frame x 49 at the moment a pass is chosen, against a
+# home post of 82 -- 33 m behind the play. `_offball_move_player` already
+# TARGETS `home_x` in possession, but the movement ladder runs that target
+# down to a role JOG (~1.8 m/s, and 0.54 m/s once the far-side involvement
+# gate fires), so a 33 m recovery takes 18-60 s while a possession lasts
+# ~10-15 s. He never arrives. The census then reads "wingers are deep", and
+# 73.4% of on-ball touches happen with the carrier in the middle third.
+#
+# The fix is the same shape as the box run, which is a sprint for the same
+# reason: a run-speed floor while the team HAS the ball, the player is still
+# short of the attacking third, and the ball has moved ahead of him. Pure
+# predicate so the rule is pinned by a unit test, not only by a match.
+#   PLOFA_TRANSITION_RUN=1        enable (default 0 = byte-identical)
+#   PLOFA_TRANSITION_RUN_FLOOR    fraction of top speed (default 0.60)
+PLOFA_TRANSITION_RUN = os.environ.get("PLOFA_TRANSITION_RUN", "0") in ("1", "true", "True")
+TRANSITION_RUN_FLOOR = float(os.environ.get("PLOFA_TRANSITION_RUN_FLOOR", "0.60") or 0.0)
+TRANSITION_RUN_MAX_X = 65.0        # only while still short of the final third
+TRANSITION_RUN_BALL_AHEAD_M = 5.0  # and only when the ball is ahead of him
+
+# Funnel counters (never affect behaviour). `fires` is how many player-ticks the
+# rule actually engaged; `metres` is the distance-to-target at the moment it
+# engaged, so "is this lever live at all" is one number, not an inference from
+# a 2-seed goal count.
+_TRANSITION_PROBE = {"fires": 0, "metres": 0.0}
+
+
+def needs_transition_run(has_ball: bool, position: str,
+                         me_attack_x: float, ball_attack_x: float) -> bool:
+    """Is this a transition RECOVERY run rather than ordinary shape jogging?
+
+    All arguments are in the team's ATTACK FRAME (x grows toward the goal
+    being attacked), so the rule is direction-agnostic and mirrored teams
+    behave identically. A winger behind the play and still short of the final
+    third must SPRINT back into the attack, not trot.
+    """
+    return bool(
+        has_ball
+        and position in ("LW", "RW")
+        and me_attack_x < TRANSITION_RUN_MAX_X
+        and ball_attack_x > me_attack_x + TRANSITION_RUN_BALL_AHEAD_M
+    )
+
+
 
 def _brain_possession_profiles(home_prof, away_prof, home_mgr, away_mgr):
     """Phase 8 -- coach's say on ball share (opt-in, flag-gated).
@@ -3608,6 +3653,20 @@ class MatchEngine:
         dist = math.hypot(dx, dy)
         tgt = self._top_speed_cache.get(pname, 7.0)
         jog = self._JOG_SPEED.get(pos, 1.8)
+        # TRANSITION RUN (OFF by default, see the module constant): a winger
+        # recovering into an attack that has moved past him is running, not
+        # jogging. Attack-frame coordinates make this direction-safe.
+        _transition_run = False
+        if (PLOFA_TRANSITION_RUN and pname != getattr(self, "_dead_ball_owner", None)
+                and pos in ("LW", "RW")):
+            _ar_tr = self.position_engine.team_attacks_right.get(team, True)
+            _me_ax = cx if _ar_tr else (105.0 - cx)
+            _ball_ax = bx if _ar_tr else (105.0 - bx)
+            _transition_run = needs_transition_run(
+                has_ball, pos, _me_ax, _ball_ax)
+            if _transition_run:
+                _TRANSITION_PROBE["fires"] += 1
+                _TRANSITION_PROBE["metres"] += math.hypot(cx - tx, cy - ty)
         ball_dist = math.hypot(bx - cx, by - cy)
         # Involvement gate: when the play is on the FAR side of the pitch a
         # player holds his shape at a light trot rather than tracking the
@@ -3631,6 +3690,12 @@ class MatchEngine:
             # attacking half. Attacking the penalty area is the one off-ball
             # action that is a sprint, so it gets a run-speed floor.
             jog = max(jog, tgt * 0.72)
+        if _transition_run:
+            # A transition recovery is also a run (see the module constant):
+            # the winger is short of the final third while the attack has
+            # already moved beyond him, and the jog ladder would need 18-60 s
+            # to cover a recovery the possession finishes in 10-15 s.
+            jog = max(jog, tgt * TRANSITION_RUN_FLOOR)
         chasing = (not has_ball) and ball_dist < self._CHASE_TRIGGER
         cst = self._chase_state.setdefault(pname, {"p": 0.0, "t": 0.0, "allow": 0.0})
         if chasing:
