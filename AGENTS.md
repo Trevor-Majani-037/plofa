@@ -258,6 +258,47 @@ change, not another knob.
 free**: as cross volume rose, the top share FELL (65% -> 41%) because more
 deliveries put clearances on the GK and full-backs too, not just the zonal CB.
 
+### The recycle is CORRECT FOOTBALL: the final third is EMPTY (2026-12-08)
+
+The obvious next move after the policy measurement was to override `RECYCLE`
+in the attacking third. Measured first, and it is **wrong**.
+`tools/diag/_diag_recycle_options.py` pairs every attacking-third decision with
+the `_build_options` result computed for the same touch (the matrix runs before
+the brain, so this is the option set the policy was reacting to):
+
+| | RECYCLE (n=47) | PROGRESSIVE_PASS (n=31) |
+|---|---|---|
+| options per decision | 9.00 | 8.94 |
+| forward options per decision | **0.45** | 0.32 |
+| decisions with >=1 forward option | **7 (14.9%)** | 3 (9.7%) |
+| ... with a CLEAR forward lane (lane>0.5) | **5 (10.6%)** | 0 (0.0%) |
+| best option is a forward | 7 (14.9%) | 2 (6.5%) |
+| option distance bands | **far 402 / close 21** | far 234 / close 43 |
+
+In **85% of RECYCLE decisions there was no forward target at all**, and in 89%
+none with a clear lane. The brain is not discarding open options; the matrix
+gave it nothing better. The residue - 7 of 47 recycled while a forward was the
+best-valued option - is worth watching, not worth a rule.
+
+**The decisive row is the last one.** `zone` is a distance band
+(`CLOSE_NETWORK_M = 15.0`, `attacking_matrix.py:206`): **95% of the options at
+an attacking-third decision are to a teammate more than 15 m away.** The
+carrier in the final third is isolated. That is the same shortage the census
+found from the other side (0.36 high-wide options/decision), now measured at
+the decision point.
+
+The chain therefore closes: 73% of decisions are in the middle third; when a
+decision IS at depth the carrier has 0.45 forward options and 5% of options
+inside 15 m; so recycling is correct and crosses (which need a wide touch at
+depth) never happen. **The brain is not the bug and the nouns are empty.**
+
+Do NOT add a RECYCLE intent override: it would force the verb to disagree with
+the nouns, which the architecture section forbids, and the measurement says the
+nouns are the problem. The remaining candidate is **support runners arriving
+with the ball** - the same shape as `_box_run` and `PLOFA_TRANSITION_RUN` - and
+it must be gated on `close` options/decision (target: lift 10.6% materially)
+with wide km/90 as the GPS guard.
+
 Knobs (default = byte-identical): `PLOFA_CROSS_RATE` (1.0) and
 `PLOFA_CROSS_ZONE_X` (80.0), read per touch by `event_chain._cross_env`;
 `event_chain._CROSS_PROBE` is the funnel counter. Gate:
@@ -266,9 +307,10 @@ Knobs (default = byte-identical): `PLOFA_CROSS_RATE` (1.0) and
 **Next session starts here:** `PLAN_2026-12-07_ATTACK_PENETRATION.md` is the
 scoped handoff for the remaining volume work. It carries the full measurement
 ledger (with wall-clock costs) so none of the gates above are re-run, plus the
-one live defect (the attacking-third policy) and the measured refutation of
-the "stale cross intent" (it was never stale), the penetration census, and the
-12 new tests.
+measured refutation of the "stale cross intent" (it was never stale), the
+measured refutation of the "RECYCLE policy defect" (the final third is empty),
+the penetration census, and the 12 new tests. The one live hypothesised lever
+is a support-run floor for the attacking unit - gate it before believing it.
 
 ### Root causes found by measurement, each one a bug the lever had to fix first
 

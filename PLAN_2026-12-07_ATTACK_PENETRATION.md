@@ -80,7 +80,8 @@ not change the answer.
 | 11 | progression vetoes | `_diag_progression_vetoes.py --seeds 123` | 1 match | ~5 min | 67.9% backward-ish directives, 4.0 decisions/possession, but **42.2% of possessions reach x>65**; see §6.2 |
 | 12 | **transition run gate** | `_gate_transition_run.py --seeds 123 223 --arms off on` | 4 matches | ~16 min | fires 6.8k/match; w72 12.0 -> 18.5; clear flat 8.00; share 66.7 -> 53.6%; wide km/90 10.56 -> 11.05 — see §6.4 |
 | 13 | **census with the run ON** | `_diag_penetration_census.py --seeds 123` (`PLOFA_TRANSITION_RUN=1`) | 1 match | ~5 min | winger x at decision UNCHANGED 49; CROSS at x>65 = 1 — see §6.5 |
-| 14 | **decision-use probe** | `_diag_decision_use.py --seeds 123` | 1 match | ~5 min | `decide` is PER STEP (1027 calls / 334 possessions); ax>65 picks RECYCLE 27.2% and CROSS 0% — see §4 D1 |
+| 14 | **decision-use probe** | `_diag_decision_use.py --seeds 123` | 1 match | ~5 min | `decide` is PER STEP (1027 calls / 334 possessions); ax>65 picks RECYCLE 27.2% and CROSS 0% - see §4 D1 |
+| 15 | **RECYCLE option probe** | `_diag_recycle_options.py --seeds 123` | 1 match | ~5 min | only **14.9%** of ax>65 RECYCLEs had ANY forward target (10.6% with a clear lane); **95% of all options are >15 m away** - see §6.6 |
 
 ### 2.1 The numbers you must not re-derive
 
@@ -497,14 +498,13 @@ shape, not receiver valuation, and not movement speed. The measured candidates
    the intent is stale.~~ **REFUTED 2026-12-08 by `_diag_decision_use.py`:
    3.1 decisions per possession, 0 of 1,027 with no following event.** There is
    no staleness. Replaced by the measured item below.
-1b. **The attacking-third POLICY.** In ax>65 (n=173) the brain picks RECYCLE
-   27.2%, SAFE_PASS 20.8%, PROGRESSIVE_PASS 17.9%, PROTECT 12.7%, SHOOT 11.0%,
-   CARRY 4.6%, and **CROSS 0%**. This is the brain's verb, so changing it means
-   either a retrain (not available in this setup) or a gated rule at the
-   brain/matrix seam. Measure the threshold that separates the RECYCLE
-   decisions from the PROGRESSIVE ones before proposing anything: if RECYCLE is
-   chosen while forward lanes are open, it is a defect; if the lanes are shut,
-   it is correct football and the fix belongs upstream in progression.
+1b. ~~**The attacking-third POLICY.**~~ **RESOLVED 2026-12-08 (§6.6): the
+   lanes are SHUT.** Only 14.9% of ax>65 RECYCLE decisions had any forward
+   target (10.6% with a clear lane), and 95% of all options were to a teammate
+   >15 m away. Recycling is correct football; the final third is empty. No
+   intent override - that would force the verb to disagree with the nouns.
+   The remaining candidate is a **support-run floor** for the attacking unit,
+   gated on `close` options/decision and wide km/90.
 2. **`AttackingMatrix` progression per step** — how many metres a completed
    pass actually advances, and whether backward options are valued above
    forward ones in the middle third. A structural valuation change, ~multi-
@@ -525,6 +525,48 @@ still requires ~28-36 team clearances and none of the implemented levers
 produces them. **The target is not met, and the measured reason is now known
 end to end: the ball does not spend enough time in the attacking third because
 the decisions are taken in the middle third.**
+
+### 6.6 MEASURED 2026-12-08 — the RECYCLE is CORRECT FOOTBALL, the final third is EMPTY
+
+`tools/diag/_diag_recycle_options.py --seeds 123` pairs every attacking-third
+decision (carrier ax > 65) with the `AttackingMatrix._build_options` result
+computed for the same touch, and separates the two hypotheses:
+
+| | RECYCLE (n=47) | PROGRESSIVE_PASS (n=31) |
+|---|---|---|
+| options per decision | 9.00 | 8.94 |
+| forward options per decision | **0.45** | 0.32 |
+| decisions with >=1 forward option | **7 (14.9%)** | 3 (9.7%) |
+| ... with a CLEAR forward lane (lane>0.5) | **5 (10.6%)** | 0 (0.0%) |
+| best option is a forward | 7 (14.9%) | 2 (6.5%) |
+| option distance bands | **far 402 / close 21** | far 234 / close 43 |
+
+**Verdict: the policy is not the defect.** In 85% of RECYCLE decisions no
+forward target existed at all; in 89% none existed with a clear lane. The
+brain recycles because the matrix offered nothing better. Only 7 of 47 (15%)
+recycled while a forward option was the best-valued one — a residue worth
+watching, not a lever.
+
+**The finding that matters is the last row.** `zone` is a distance band
+(`CLOSE_NETWORK_M = 15.0`, `attacking_matrix.py:206`): **95% of the options at
+an attacking-third decision are to a teammate more than 15 m away**. The
+carrier in the final third is isolated. That is the same shortage the census
+measured from the other side (0.36 high-wide options per decision), now
+measured at the decision point itself.
+
+**Consequence, and the only route left:** the attack needs SUPPORT RUNNERS
+arriving with the ball, not a different verb. The measured candidate is the
+same shape as the two movement floors already proven (`_box_run`, the
+transition run): a support-run floor for the attacking unit while the ball is
+in the attacking half, scored by `close` options per depth decision (target:
+15% -> materially higher without crowding the carrier out). That is a
+behaviour change, not a coefficient, and it needs its own paired gate on
+`close options/decision`, `w72`, clearances, shots and wide km/90.
+
+**Do NOT** implement an intent override for RECYCLE. It would be a rule
+forcing the verb to disagree with the nouns, which the architecture section of
+`AGENTS.md` explicitly forbids, and the measurement says the nouns are the
+problem.
 
 ### B.3 Explicitly forbidden until B reports
 
