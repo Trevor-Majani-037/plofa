@@ -187,6 +187,27 @@ def main() -> int:
               f"{sum(r['top'] for r in rs)/len(rs):>9.2f} "
               f"{sum(r['share'] for r in rs)/len(rs):>7.1f} "
               f"{100*mix['CB']/s:>6.1f}")
+    print("\n  === the joint tail: does volume ever meet share? ===")
+    for tot_cut in (25, 30):
+        for sh_cut in (30.0, 35.0):
+            c = [r for r in rows
+                 if r["total"] >= tot_cut and r["share"] >= sh_cut]
+            print(f"  total >= {tot_cut} AND share >= {sh_cut:.0f}%: "
+                  f"{len(c)} team-matches")
+            for r in sorted(c, key=lambda r: -r["top"])[:3]:
+                print(f"     {r['top']:2d} {r['top_name'][:20]:20s} "
+                      f"({r['top_pos']:3s}) {r['team']:14s} MD{r['md']:<2d} "
+                      f"{r['share']:.0f}% of {r['total']}")
+    hi = [r for r in rows if r["total"] >= 25]
+    if hi:
+        print(f"  highest-volume games (n={len(hi)}): max top "
+              f"{max(r['top'] for r in hi)}, max share "
+              f"{max(r['share'] for r in hi):.1f}%")
+        best_share = max(r["share"] for r in hi) / 100.0
+        print(f"  best high-volume share applied to the season's max total "
+              f"({max(r['total'] for r in rows)}): "
+              f"{max(r['total'] for r in rows) * best_share:.1f}")
+
     post = [r for r in rows if r["md"] >= 13]
     pre = [r for r in rows if r["md"] < 13]
     hi_post = [r for r in post if r["total"] >= 20]
