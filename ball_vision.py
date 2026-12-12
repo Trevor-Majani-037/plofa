@@ -95,6 +95,19 @@ def _publish_facing(engine: Any, pname: str, track: "_BallTrack") -> None:
         return
 
 
+def _unwrap_pe(position_engine: Any) -> Any:
+    """Resolve the underlying real PositionEngine if wrapped in a perception proxy."""
+    seen = set()
+    cur = position_engine
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        inner = getattr(cur, "_engine", None)
+        if inner is None:
+            break
+        cur = inner
+    return cur
+
+
 def facing_for(position_engine: Any, pname: str,
                default: Optional[float] = None) -> Optional[float]:
     """The player's last held head bearing (world radians), or ``default``.
@@ -103,8 +116,9 @@ def facing_for(position_engine: Any, pname: str,
     (on-ball carrier, GK, fresh substitute): the caller then keeps the old
     constant forward cone, so an unlearned head is byte-identical to legacy.
     """
+    pe = _unwrap_pe(position_engine)
     try:
-        held = _FACING.get(position_engine)
+        held = _FACING.get(pe)
     except (TypeError, AttributeError):
         return default
     if not held:
@@ -116,6 +130,22 @@ def clear_caches() -> None:
     """Drop all per-engine ball trackers and held headings (tests)."""
     _TRACK.clear()
     _FACING.clear()
+
+
+def set_held_facing(position_engine: Any, pname: str, radians: float) -> None:
+    """Publish a head direction the ON-BALL scan produced (2026-12-11).
+
+    The off-ball tracker keeps the heading while the ball is in flight; once
+    the ball is at his feet the carrier stops tracking it and starts looking
+    at the space (that is the whole point of a shoulder check). The sweep
+    ends with the head WHERE IT ENDED, so the next touch begins from that
+    bearing instead of snapping back to the last ball position.
+    """
+    pe = _unwrap_pe(position_engine)
+    try:
+        _FACING.setdefault(pe, {})[pname] = float(radians)
+    except (TypeError, AttributeError):
+        return
 
 
 def _tracks_for(engine: Any) -> Dict[str, _BallTrack]:

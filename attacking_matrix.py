@@ -5,7 +5,8 @@ Each ball carrier evaluates the pitch as a dynamic spatial network:
 
     shooting window   -> shot_score  (distance decay × pressure tax × angle × finishing)
     passing corridors -> lane_clearance (defender blocking along the carrier→target segment)
-    teammate value    -> strategic_value (lane × [0.30·progress + 0.45·freedom + 0.20·depth])
+    teammate value    -> strategic_value (lane × [w_progress·progress + w_freedom·freedom + w_depth·depth],
+                                          weights in MATRIX_WEIGHTS)
 
 and resolves one of:
     SHOOT            — take the shot (hands off to AttackChain's existing pipeline)
@@ -74,8 +75,9 @@ MATRIX_WEIGHTS: Dict[str, float] = {
     # with the flag OFF). Those two terms are halved and the freed share
     # moved into `w_freedom` (unmarked / support recycle), so the ball
     # circulates through unmarked support instead of cramming into the
-    # deepest man. `strategic_value()` mirrors these literals - keep them in
-    # lock-step.
+    # deepest man. `strategic_value()` reads these dict values directly, so
+    # the two can no longer drift apart (the 2026-12-11 verticality fix
+    # overrides progress/freedom/depth further down this module).
     "w_progress": 0.05,        # forward gain toward the goal (0.30 -> 0.15 -> 0.05)
     "w_freedom": 0.72,         # unmarked / support (0.45 -> 0.60 -> 0.72)
     "w_depth": 0.04,           # absolute penetration of the pitch (0.20 -> 0.10 -> 0.04)
@@ -123,7 +125,63 @@ MATRIX_WEIGHTS: Dict[str, float] = {
     # not believed: default 0.0 is byte-identical to the shipped behaviour.
     #   PLOFA_WIDE_PUSH=0.15..0.50  run the A/B gate.
     "w_wide_push": float(os.environ.get("PLOFA_WIDE_PUSH", "0.0") or 0.0),
+    # ── THE SWITCH OPTION (2026-12-10) ───────────────────────────────
+    # Measured on Natrican v Rodice: a CB saw a genuine long lateral target
+    # (>=22m, >=15m across) on 97% of his touches and that target was
+    # lane-clear 83% of the time, yet the pass map was almost entirely <10m
+    # with a CB/GK receiver mix of ~65%. Two structural reasons: (a) `lane`
+    # is the GROUND corridor, and a cross-field ball is lofted OVER the block,
+    # so the option is valued as blocked; (b) the RECYCLE rule returns
+    # `best_close` whenever ANY close option exists, so a far option can
+    # never win on value. This weight values a deliberate switch on the
+    # DELIVERY lane (like the cross option) and the new `switch_of_play` rule
+    # lets a clean switch beat a short square ball. Deep distributors only —
+    # a winger almost never launches one (Doku: ~1 long ball per 90).
+    #   PLOFA_SWITCH_OPTION=0  switches the option off for A/B work.
+    "w_switch_option": float(os.environ.get("PLOFA_SWITCH_OPTION", "0.20") or 0.0),
 }
+
+# ── MIDFIELD VERTICALITY FIX (2026-12-11) ─────────────────────────────
+# The 2026-10-25 "anti-striker-ball-magnet" rebalance cut `w_progress` to
+# 0.05 and `w_depth` to 0.04 while raising `w_freedom` to 0.72. The intent
+# was "still progressive, just not direct-on-touch". The measurement says it
+# inverted the engine: over the 32k-pass season census (118 stored exports)
+# midfielders play 50-56% of passes BACKWARD (CAM 47%, CDM 50%, CM 56%) and
+# only 12-13% advance the ball 10m+; the median pass is 8-12m and 30-45% are
+# under 8m. A live Hartwell v Thornfield decision audit (1,582 mid touches,
+# 3 matches) shows why: a CLEAN far option existed on 82-90% of touches but a
+# short (<15m) ball was chosen on 57-72% of them, and the best clean switch
+# (value 0.24-0.42) was always beaten by the best close square ball
+# (0.62-0.67) because the unmarked man behind the ball scores 0.72 for being
+# unmarked alone.
+#
+# The fix is NOT "force the ball forward". It is to stop pricing a pass
+# almost entirely by "is the receiver unmarked" (which the deepest defender
+# always is) and to make the forward-selection rules pick the forward option
+# they actually tested for:
+#   1. `w_progress` 0.05 -> 0.16, `w_depth` 0.04 -> 0.08,
+#      `w_freedom` 0.72 -> 0.60. Progression is still the smaller term, so
+#      the false-nine funnel stays fixed, but a clean 20m ball now competes
+#      with a 6m square one.
+#   2. Rules 2/4/5 compute their TRIGGER on progress but used to SELECT
+#      `best_far`/`best_close` by VALUE — so a rule named "counter through
+#      ball" could pass BACKWARD to the unmarked centre-back 60-90m behind
+#      the ball (measured: 335 of 819 passes >=60m went backward to a CB).
+#      They now select from the option set that satisfies the trigger.
+#   3. Rule 8's close-before-far gate gets a bounded forward override.
+# `PLOFA_MID_VERTICALITY=0` restores the pre-2026-12-11 behaviour exactly
+# for A/B work.
+MID_VERTICALITY = os.environ.get("PLOFA_MID_VERTICALITY", "1") != "0"
+if MID_VERTICALITY:
+    MATRIX_WEIGHTS["w_progress"] = 0.16
+    MATRIX_WEIGHTS["w_freedom"] = 0.60
+    MATRIX_WEIGHTS["w_depth"] = 0.08
+
+# A selection rule that claims to play forward must pick a receiver that
+# actually advances the ball. `progress` is 0.5 for a level pass and rises
+# 1/30 per metre advanced, so 0.62 is ~3.6m forward: enough to exclude the
+# unmarked man behind the ball, weak enough not to demand a line-breaker.
+FORWARD_RULE_MIN_PROGRESS = 0.62
 
 # Positional FACTOR, not a permanent role truth — it only decides how much of
 # a player's own vision counts while the hub behaviour is being measured.
@@ -205,6 +263,44 @@ PRESSURE_DIST = 1.5
 
 # Network split: teammates < 15m are "close" (recycle/progress), ≥ 15m "far".
 CLOSE_NETWORK_M = 15.0
+
+# ── SWITCH OF PLAY (2026-12-10) ──────────────────────────────────────
+# A switch is a deliberately LONG, LATERAL delivery over the block. Below
+# the distance/lateral floor it is an ordinary lateral square ball and must
+# stay on the ground; at or above it the delivery is lofted and valued on the
+# delivery lane. `SWITCH_ELLIPSE_FLOOR` stops the ball-centric "stay near the
+# ball" ellipse from erasing the deliberate far-side target. `SWITCH_CHOOSE_*`
+# bound the new decide rule: only a switch that is genuinely good (and beats
+# the short square ball) is selected, so the map gains a diagonal family
+# without turning every CB touch into a 40m ball.
+SWITCH_MIN_DIST = 22.0
+SWITCH_MAX_DIST = 60.0
+SWITCH_MIN_LATERAL = 15.0
+SWITCH_ELLIPSE_FLOOR = 0.55
+SWITCH_CHOOSE_MIN = float(os.environ.get("PLOFA_SWITCH_MIN", "0.30") or 0.0)
+SWITCH_CHOOSE_MARGIN = float(os.environ.get("PLOFA_SWITCH_MARGIN", "1.10") or 1.0)
+SWITCH_CARRIER_POSITIONS = ("CB", "LB", "RB", "CDM")
+
+# ── FORWARD-OPTION OVERRIDE (2026-12-10, env-gated) ───────────────────
+# Rule 8 (`RECYCLE`) structurally prefers ANY close (<15m) option over ANY
+# far one: `best_close if best_close is not None else best_far`. In the
+# middle third a close option almost always exists, so a 6m square ball
+# always beats a clean 20m ball into the half-space. Measured over the
+# 32k-pass season census (118 stored exports): midfielders play 50-56% of
+# passes BACKWARD and only 12-13% advance the ball 10m+, with a median pass
+# of 8-12m. The value function reinforces it — progression carries 0.05
+# (`w_progress`) + 0.04 (`w_depth`) against 0.72 for `w_freedom`, and in a
+# possession side the free man is usually the one BEHIND the ball.
+# So: when a far option is genuinely clean AND materially more progressive
+# than the best close one, let it win. Bounded by a value margin so this is
+# a decision, not a default, and the final third is unaffected because there
+# the far set is blocked (AGENTS.md 2026-12-08: 85% of attacking-third
+# RECYCLE decisions had no forward target — that recycle is correct).
+FORWARD_OVERRIDE_ON = os.environ.get(
+    "PLOFA_FWD_OVERRIDE", "1" if MID_VERTICALITY else "0") != "0"
+FORWARD_OVERRIDE_LANE = float(os.environ.get("PLOFA_FWD_LANE", "0.55") or 0.0)
+FORWARD_OVERRIDE_PROGRESS = float(os.environ.get("PLOFA_FWD_PROGRESS", "0.12") or 0.0)
+FORWARD_OVERRIDE_MARGIN = float(os.environ.get("PLOFA_FWD_MARGIN", "0.85") or 0.0)
 
 # The keeper release valve is a SHORT SAFE RESET: it only exists for a keeper
 # that is actually a short back-pass away. Mirror the phase engine's
@@ -436,13 +532,14 @@ def strategic_value(
     attacks_right: bool = True,
 ) -> float:
     """
-    V_strategic = lane × (0.30·progress + 0.45·freedom + 0.20·depth)
+    V_strategic = lane × (w_progress·progress + w_freedom·freedom + w_depth·depth)
+    with weights read from MATRIX_WEIGHTS (0.16/0.60/0.08 since 2026-12-11).
 
     progress : how much closer to the goal this pass takes the ball
                (softened ramp: saturates only 30m+ closer, not 10m).
     freedom  : 1.0 if no opponent within 3m of the target, else ramps down.
-               NOW the dominant term — unmarked support beats a deep target
-               who is marked or straight-forward.
+               Still the dominant term (it is what stops the false-nine funnel
+               from becoming a ball magnet), but no longer 8:1 over progress.
     depth    : how deep into the attacking third the target sits.
     """
     lane = lane_clearance(x, y, tx, ty, defenders, position_engine)
@@ -472,11 +569,15 @@ def strategic_value(
     # so a runner 10m upfield no longer saturates the forward preference.
     # Support / lateral recycle options stay fully alive.
     #
-    # ANTI-STRIKER-BALL-MAGNET (2026-10-25): progress/depth are now the
-    # SMALLEST core terms (0.05/0.04) and freedom (unmarked support) is the
-    # dominant one (0.72). Forward bias is ~90% gone vs the pre-2026-10-25
-    # 0.30/0.20. Kept in lock-step with MATRIX_WEIGHTS above.
-    return lane * (0.05 * progress + 0.72 * freedom + 0.04 * depth)
+    # ANTI-STRIKER-BALL-MAGNET (2026-10-25): progress/depth were cut to the
+    # SMALLEST core terms (0.05/0.04) and freedom (unmarked support) made
+    # dominant (0.72). Kept in lock-step with MATRIX_WEIGHTS.
+    # 2026-12-11 MIDFIELD VERTICALITY FIX: 0.05/0.72/0.04 -> 0.16/0.60/0.08
+    # (see the MID_VERTICALITY block near MATRIX_WEIGHTS). Read from the dict
+    # so the two can no longer drift apart.
+    return lane * (MATRIX_WEIGHTS["w_progress"] * progress
+                   + MATRIX_WEIGHTS["w_freedom"] * freedom
+                   + MATRIX_WEIGHTS["w_depth"] * depth)
 
 
 def shot_threshold(dna, scenario: str) -> float:
@@ -607,6 +708,10 @@ class _Option:
     value: float
     dist: float
     zone: str
+    # True when this candidate is a genuine switch of play (long + lateral)
+    # selected by the 2026-12-10 switch-option rule. Additive/defaulted so
+    # every existing construction site is unaffected.
+    is_switch: bool = False
 
 
 class AttackingMatrix:
@@ -844,11 +949,50 @@ class AttackingMatrix:
                 if in_box:
                     value *= W["w_flank_box_suppress"]
             value *= (ELLIPSE_COMPOSE_FLOOR + (1.0 - ELLIPSE_COMPOSE_FLOOR) * ellipse)
+            _clarity_fn = getattr(position_engine, "clarity_for", None)
+            if callable(_clarity_fn):
+                _clarity = max(0.25, min(1.0, float(_clarity_fn(tm.name))))
+                value *= (0.45 + 0.55 * _clarity)
+
+            # ── THE SWITCH OPTION (2026-12-10) ──────────────────────────
+            # A deep distributor facing a far-side target is not making a
+            # blocked GROUND pass — the ball is lofted over the block. Value
+            # it on the delivery lane and lift the ball-centric ellipse floor
+            # so the deliberate far-side receiver is not erased for being
+            # "far from the ball". Only genuine long-lateral candidates that
+            # advance the ball qualify; everything else keeps its value.
+            is_switch_opt = (
+                W["w_switch_option"] > 0.0
+                and getattr(carrier, "position", "") in SWITCH_CARRIER_POSITIONS
+                and dist >= SWITCH_MIN_DIST
+                and dist <= SWITCH_MAX_DIST
+                and abs(ty - y) >= SWITCH_MIN_LATERAL
+                and progress >= 0.40
+            )
+            if is_switch_opt:
+                _switch_lane = max(
+                    lane,
+                    0.65 * _delivery_lane(x, y, defenders, position_engine),
+                )
+                _switch_ellipse = max(
+                    SWITCH_ELLIPSE_FLOOR,
+                    ELLIPSE_COMPOSE_FLOOR + (1.0 - ELLIPSE_COMPOSE_FLOOR) * ellipse,
+                )
+                value = _switch_lane * (
+                    W["w_progress"] * progress
+                    + W["w_freedom"] * freedom
+                    + W["w_depth"] * depth
+                    + same_flank_bonus + winger_flank_bonus
+                    + midfield_coverage_bonus + false_nine_bonus
+                    + wide_push_bonus
+                    + W["w_switch_option"]
+                ) * _switch_ellipse
 
             opts.append(_Option(
                 target=tm, lane=lane, progress=progress, freedom=freedom,
                 depth=depth, value=value, dist=dist,
                 zone=network_zone(dist),
+                is_switch=is_switch_opt,
             ))
         return opts
 
@@ -983,6 +1127,19 @@ class AttackingMatrix:
         best_far = max(far_opts, key=lambda o: o.value) if far_opts else None
         best_close = max(close_opts, key=lambda o: o.value) if close_opts else None
 
+        # 2026-12-11 — the forward rules used to TEST one criterion and then
+        # SELECT by value, so `counter_through_ball` / `clean_build_up` /
+        # `progressive_pass` could pick a lateral or BACKWARD receiver (the
+        # unmarked man behind the ball wins on `freedom`). Each rule now
+        # selects from the set that satisfies its own trigger.
+        _fwd_far = [o for o in far_opts
+                    if o.progress >= FORWARD_RULE_MIN_PROGRESS]
+        _fwd_close = [o for o in close_opts
+                      if o.progress >= FORWARD_RULE_MIN_PROGRESS]
+        best_far_fwd = max(_fwd_far, key=lambda o: o.value) if _fwd_far else None
+        best_close_fwd = (max(_fwd_close, key=lambda o: o.value)
+                          if _fwd_close else None)
+
         # Pressure / forward-corridor state for the GK back-pass release valve.
         # `intense_pressure` — a defender sits within PRESSURE_DIST (1.5m) of the
         # carrier (the spatial "man on" state), OR the chain already flagged the
@@ -1029,8 +1186,19 @@ class AttackingMatrix:
             )
 
         # 1. ELITE SHOT — close range, high viability, no clearly better pass.
+        # 2026-12-11: under MID_VERTICALITY only a FORWARD far option can veto
+        # an elite shot; consulting all-far `far_val` allowed an unmarked CB
+        # 50m behind the carrier to suppress a clear strike inside 20m.
+        if MID_VERTICALITY:
+            _pass_beats_shot = (
+                best_far_fwd is not None
+                and best_far_fwd.lane >= 0.55
+                and best_far_fwd.value >= shot
+            )
+        else:
+            _pass_beats_shot = (far_lane >= 0.55 and far_val >= shot)
         if (dist_to_goal < 20.0 and shot >= max(0.50, threshold)
-                and not (far_lane >= 0.55 and far_val >= shot)):
+                and not _pass_beats_shot):
             return _shoot("elite_shot")
 
         # 2. COUNTER CHANCE — a clean far option into space.
@@ -1038,20 +1206,72 @@ class AttackingMatrix:
         # option-value scale (progress weight 0.45→0.30 lower every far
         # value), so the counter trigger is eased 0.50→0.42 — a counter's
         # verticality is correct football and must survive the softening.
-        if scenario == "counter" and far_lane >= 0.55 and far_val >= 0.42 and not under_pressure:
-            return _pass(best_far, "KEY_PASS", "counter_through_ball")
+        # 2026-12-11: select a FORWARD far option AND gate the trigger on that
+        # option's own lane/value. The old code tested the max lane/value over
+        # ALL far options — which could belong to the unmarked centre-back
+        # 60-90m BEHIND the ball — then passed to `best_far` by value, i.e.
+        # usually that same backward centre-back, stamped
+        # `counter_through_ball`.
+        if scenario == "counter" and not under_pressure:
+            if MID_VERTICALITY:
+                counter_target = best_far_fwd
+                counter_ok = (counter_target is not None
+                              and counter_target.lane >= 0.55
+                              and counter_target.value >= 0.42)
+            else:
+                counter_target = best_far
+                counter_ok = far_lane >= 0.55 and far_val >= 0.42
+            if counter_ok:
+                return _pass(counter_target, "KEY_PASS", "counter_through_ball")
 
         # 3. LOW-BLOCK PANIC — parked-bus sides still have a go from range.
         if scenario == "low_block" and dist_to_goal < 35.0 and shot >= 0.42:
             return _shoot("low_block_panic_shot")
 
         # 4. CLEAN BUILD-UP — possession sides progress through a clean far lane.
-        if scenario == "build_up" and far_lane >= 0.70 and far_val >= 0.55:
-            return _pass(best_far, "PROGRESSIVE_PASS", "clean_build_up")
+        if scenario == "build_up":
+            if MID_VERTICALITY:
+                build_target = best_far_fwd
+                build_ok = (build_target is not None
+                            and build_target.lane >= 0.70
+                            and build_target.value >= 0.55)
+            else:
+                build_target = best_far
+                build_ok = far_lane >= 0.70 and far_val >= 0.55
+            if build_ok:
+                return _pass(build_target, "PROGRESSIVE_PASS", "clean_build_up")
 
         # 5. PROGRESSIVE — a genuinely forward close option.
-        if close_val >= 0.40 and close_prog >= 0.60:
-            return _pass(best_close, "PROGRESSIVE_PASS", "progressive_pass")
+        # 2026-12-11: `close_prog` is the best progress among close options;
+        # `best_close` is the best VALUE among them. Selecting the latter let
+        # a lateral 6m ball be stamped `progressive_pass`. Select the forward
+        # close option the trigger actually tested, and gate on ITS value.
+        if MID_VERTICALITY:
+            prog_close_target = best_close_fwd
+            prog_ok = (prog_close_target is not None
+                       and prog_close_target.value >= 0.40)
+        else:
+            prog_close_target = best_close
+            prog_ok = close_val >= 0.40 and close_prog >= 0.60
+        if prog_ok:
+            return _pass(prog_close_target, "PROGRESSIVE_PASS",
+                         "progressive_pass")
+
+        # 5b. SWITCH OF PLAY — a deep distributor with a genuine far-side
+        # delivery. Rule 8 below structurally prefers ANY close option over
+        # ANY far one (`best_close if best_close is not None`), so a well
+        # valued switch could never be selected; this rule lets a clean,
+        # long-lateral ball beat a short square one. Bounded by a value floor
+        # and a margin over the best close option so it is a decision, not a
+        # default.
+        best_switch = max(
+            (o for o in far_opts if getattr(o, "is_switch", False)),
+            key=lambda o: o.value, default=None,
+        )
+        if (best_switch is not None
+                and best_switch.value >= SWITCH_CHOOSE_MIN
+                and best_switch.value > close_val * SWITCH_CHOOSE_MARGIN):
+            return _pass(best_switch, "PROGRESSIVE_PASS", "switch_of_play")
 
         # 6. PRESSED PANIC — pressured low-block carrier lets fly from range.
         if under_pressure and scenario == "low_block" and dist_to_goal < 45.0:
@@ -1074,6 +1294,19 @@ class AttackingMatrix:
 
         # 8. RECYCLE — keep the ball through the best available option.
         target_opt = best_close if best_close is not None else best_far
+        # 2026-12-10 — FORWARD-OPTION OVERRIDE. Rule 8 above prefers ANY close
+        # option over ANY far one, which is the middle-third short-ball trap:
+        # a square 6m ball always beats a clean 20m ball into the half-space.
+        # Let a clean, materially more progressive far option win (see the
+        # FORWARD_OVERRIDE_* block near CLOSE_NETWORK_M for the measurements).
+        if (FORWARD_OVERRIDE_ON
+                and best_close is not None and best_far_fwd is not None
+                and best_far_fwd.lane >= FORWARD_OVERRIDE_LANE
+                and (best_far_fwd.progress - best_close.progress)
+                >= FORWARD_OVERRIDE_PROGRESS
+                and best_far_fwd.value >= best_close.value * FORWARD_OVERRIDE_MARGIN):
+            return _pass(best_far_fwd, "PROGRESSIVE_PASS",
+                         "forward_option_over_close")
         if target_opt is None:
             gk_opt = cls._keeper_release_option(
                 carrier, teammates, defenders, x, y, position_engine, attacks_right,

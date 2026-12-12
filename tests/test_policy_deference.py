@@ -352,6 +352,14 @@ def _run_possession(monkeypatch, *, deference, matrix_values,
                     policy_name, matrix_name):
     """Drive one real possession with a pinned policy and a pinned matrix."""
     random.seed(17)
+    # This suite measures the DEFERENCE RULE, not the vision gate. Now that
+    # on-ball vision is ON by default, the policy's CB outlet is legitimately
+    # hidden behind a carrier facing forward, so deferring to him would be a
+    # vision violation rather than a deference result. Pin the gate off here;
+    # the interaction (a hidden policy target cannot win) is asserted by
+    # `test_hidden_policy_target_cannot_win_deference` below.
+    import onball_vision as _ov
+    monkeypatch.setattr(_ov, "ONBALL_VISION", False)
     att = _make_squad("Att FC")
     d = _make_squad("Def FC")
     pe, prof = _make_engine(att, d)
@@ -419,6 +427,70 @@ def test_deference_on_within_margin_delivers_to_the_policy(monkeypatch):
     )
     assert ev.metadata["target_authority"] == "policy_deference"
     assert ev.metadata["target_deference"]["applied"] is True
+
+
+def test_hidden_policy_target_cannot_win_deference(monkeypatch):
+    """Vision outranks deference. If the policy's outlet is not in the
+    carrier's seen list, the rule must not deliver to him even when the
+    matrix scores are inside the margin. Before the on-ball vision gate,
+    "within margin" was the only condition and this man was invisible to
+    the test as well as to the carrier."""
+    random.seed(17)
+    import onball_vision as _ov
+    _ov.clear_state()
+    monkeypatch.setattr(_ov, "ONBALL_VISION", True)
+
+    att = _make_squad("Att FC")
+    d = _make_squad("Def FC")
+    pe, prof = _make_engine(att, d)
+    carrier = next(p for p in att if p.position == "CM")
+    policy_target = next(p for p in att if p.name != carrier.name
+                         and p.position == "CB")
+    matrix_target = next(p for p in att if p.name != carrier.name
+                         and p.position == "ST")
+
+    def view(player, teammates, *a, **kw):
+        seen = [t for t in teammates if t.name == matrix_target.name]
+        return seen, {"enabled": True, "seen": len(seen), "hidden": 0,
+                      "memory_seen": 0, "forward_seen": 0,
+                      "forward_hidden": 0, "facing_deg": 0.0, "checked": False,
+                      "check_side": None, "turn_deg": None, "fov_deg": 0.0,
+                      "check_fov_deg": 0.0, "near_m": 0.0, "range_m": 0.0}, \
+            kw.get("position_engine")
+
+    monkeypatch.setattr(_ov, "view_for_scene", view)
+
+    def policy(player, x, y, teammates, *a, **kw):
+        return PlayerDecision(
+            intent=PlayerIntent.SAFE_PASS, action="PASS", confidence=0.95,
+            reason="policy safe outlet", risk_level=0.1, decision_quality=0.9,
+            evaluation_error=0.0, is_error=False, target=policy_target,
+        )
+
+    def matrix(player, teammates, *a, **kw):
+        tx, ty = pe.get_position(matrix_target.name)
+        return AttackingDecision(
+            action="PROGRESSIVE_PASS", target=matrix_target,
+            target_x=tx, target_y=ty,
+            scores={policy_target.name: 0.49, matrix_target.name: 0.50},
+            value=0.50, reason="clean_build_up",
+        )
+
+    monkeypatch.setattr(NeuralDecisionBrain, "decide", staticmethod(policy))
+    monkeypatch.setattr(AttackingMatrix, "decide", staticmethod(matrix))
+    monkeypatch.setattr(PossessionChain, "POLICY_TARGET_DEFERENCE", True)
+
+    res = ChainDispatcher.possession(
+        30, "Att FC", att, prof, MatchState(), 1,
+        defending_players=d, position_engine=pe,
+        context_x=55.0, context_y=34.0, attacks_right=True,
+    )
+    passes = [e for e in res.events if e.event_type == EventType.PASS]
+    assert passes
+    ev = passes[0]
+    assert ev.secondary_player == matrix_target.name
+    assert ev.metadata["target_deference"]["applied"] is False
+    assert ev.metadata["target_authority"] == "matrix"
 
 
 def test_deference_on_outside_margin_is_recorded_not_applied(monkeypatch):

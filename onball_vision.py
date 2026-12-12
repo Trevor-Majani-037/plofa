@@ -1,0 +1,535 @@
+"""ON-BALL VISION (2026-12-11) — human vision, scanning, and pitch understanding.
+
+Why this module exists
+----------------------
+The perception stack (`perception.py`, `ball_vision.py`) already gates the
+neural brain's world and the off-ball vision lists, but the attacking matrix
+and engine selectors were handed the WHOLE squad with exact coordinates.  So
+pass CHOICES were made by an omniscient engine while the player's eyes were
+modelled elsewhere.  Measured on 117 stored matches: with the cone on the
+attacking direction, 64.5% of the 32,047 midfield passes left it and 57.5%
+were behind the carrier.  Those passes were being played without a look.
+
+Human model (four layers)
+-------------------------
+1. **Body shape & unified gaze.** A player's body at a touch points where the
+   reception left it (toward the passer he tracked in, or along his carry),
+   falling back to `ball_vision.facing_for` for a ball won in a chase.  The
+   clear-vision cone is narrower than the actor perception FOV (74%).  His
+   resulting gaze is published back via `ball_vision.set_held_facing` so
+   off-ball and on-ball share one physical head.
+2. **Contextual, attribute-scaled shoulder check.** Unpressed players with time
+   scan before/at the touch.  Scan speed scales with perception power
+   (vision + anticipation, fatigue-degraded): elite readers scan quicker
+   (`~0.38s` flight, `~0.75s` gap) than poor readers (`~0.72s`, `~1.45s`).
+   The check is intentional: near a touchline he checks infield first; on an
+   angled reception he checks the blind flank first; centrally he alternates.
+3. **Short-term working memory & reading uncertainty.** Teammates seen in the
+   last `0.70–1.75s` remain in working memory at their *last-seen* position
+   with decaying clarity (`_OnballPerceivedPitch`), rather than vanishing
+   instantly when the head turns — while low-vision/fatigued players carry
+   realistic spatial reading noise (`sigma`) on distant targets.  Physical
+   pass resolution still runs on the true engine, so passing to a stale
+   recalled runner who sprinted away carries real human mis-read risk.
+4. **Diagnostics.** `meta` records `seen`, `hidden`, `memory_seen`,
+   `forward_seen`, `forward_hidden`, `facing_deg`, `checked`, `check_side`,
+   `turn_deg`, `fov_deg`, `range_m`, and `chosen_seen`.
+
+Env
+---
+`PLOFA_ONBALL_VISION=1` (default since 2026-12-12) enables it.  Set `0` for
+the identity: every teammate visible, byte-identical to the pre-2026-12-11
+engine.
+
+Scope (deliberate): teammates only.  Defenders are NOT gated — a carrier can
+see the block in front of him, and hiding the men in a lane would make every
+long pass look clean.  The goalkeeper is visible within 35 m (communication
+and the safety valve, not discovery).
+"""
+from __future__ import annotations
+
+import math
+import os
+import weakref
+import zlib
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+import ball_vision
+from perception import (PerceptionConfig, _bearing_diff, _clamp, _mental_scale,
+                        _resolve_profile, _tunnel_vision_fov,
+                        get_perception_config)
+
+#: 2026-12-12: ON by default. The gate was measured on the Hartwell-Thornfield
+#: probes (seed 500-502): it removes the omniscient receiver, drops the deep
+#: midfielder's median pass from 10.2m to 7.8m, lifts CAM touches 112 -> 134
+#: and moves the scoreline from 6.0 to 2.0 goals/match (n=3, directional).
+#: Set PLOFA_ONBALL_VISION=0 to restore the byte-identical legacy engine for
+#: A/B work.
+ONBALL_VISION = os.environ.get("PLOFA_ONBALL_VISION", "1") != "0"
+
+#: Clear vision is narrower than the actor-perception FOV (150 deg for a CM).
+#: The rest is peripheral: good for noticing a shape, useless for picking a
+#: receiver out at range.
+CLEAR_FOV_SCALE = 0.74
+#: A torso check is not a narrow cone: turning to one shoulder gives you that
+#: whole side of the pitch.  The checked wedge therefore uses most of the
+#: actor FOV; the restriction is having the time/space to check at all.
+CHECK_FOV_SCALE = 0.95
+#: A check looks over a shoulder TOWARD THE PITCH, not away from it.  The
+#: head turns forward-left or forward-right, so the checked wedge is centred
+#: this many degrees off the attacking direction.
+CHECK_FLANK_RAD = math.radians(45.0)
+
+#: Near-field awareness.  A player knows where the men around him are from
+#: peripheral vision, communication and the pass he just played/received; he
+#: does not need to stare at a teammate 6 m away.
+NEAR_AWARENESS_NEAR_M = 9.0
+NEAR_AWARENESS_FAR_M = 15.0
+
+#: You know where your keeper is, but a 55 m back-pass is not an option just
+#: because you can see him.  Beyond this he is out of the picture.
+GK_AWARE_M = 35.0
+
+#: Reference scan flight / cadence constants (mid-power player; scaled per
+#: player by perception power from 0.38..0.72 s flight and 0.75..1.45 s gap).
+CHECK_MIN_FLIGHT_S = 0.55
+CHECK_MIN_GAP_S = 1.1
+
+#: Short-term working memory horizon (seconds) for a teammate seen on a prior
+#: scan/touch before turning away or coming under pressure.
+MEMORY_MIN_S = 0.70
+MEMORY_MAX_S = 1.75
+
+#: Touchline margin inside which a player looks infield first rather than out
+#: toward the crowd.
+TOUCHLINE_MARGIN_M = 16.0
+PITCH_WIDTH_M = 68.0
+
+#: How far a player can genuinely pick a teammate out, at the extremes of
+#: perception power.  Beyond this he is a shape on the horizon.
+RANGE_NEAR_M = 34.0
+RANGE_FAR_M = 68.0
+
+#: "Forward" for diagnostics at the same ~3.6 m the matrix uses.
+FORWARD_MIN_M = 3.6
+
+
+class _MemoryEntry:
+    """Remembered teammate sighting in the carrier's short-term mental map."""
+
+    __slots__ = ("x", "y", "seen_at_s", "clarity", "via")
+
+    def __init__(self, x: float, y: float, seen_at_s: float,
+                 clarity: float, via: str) -> None:
+        self.x = float(x)
+        self.y = float(y)
+        self.seen_at_s = float(seen_at_s)
+        self.clarity = float(clarity)
+        self.via = via
+
+
+class _Head:
+    """Per-player on-ball cognitive head and short-term pitch map."""
+
+    __slots__ = ("last_check_s", "last_side", "last_gaze", "count", "memory")
+
+    def __init__(self) -> None:
+        self.last_check_s = -1e9
+        self.last_side = 0
+        self.last_gaze: Optional[float] = None
+        self.count = 0
+        self.memory: Dict[str, _MemoryEntry] = {}
+
+
+class _OnballPerceivedPitch:
+    """Perceived-world proxy handed to decision/option selectors.
+
+    Replaces true teammate coordinates with the carrier's remembered position
+    (for working-memory recalls) or attribute-degraded read (for distant direct
+    sightings), and exposes ``clarity_for(name)`` so option evaluators naturally
+    discount fuzzy memory against crisp direct eyes.  All non-position queries
+    delegate cleanly to the underlying ``PositionEngine``.
+    """
+
+    def __init__(
+        self,
+        engine: Any,
+        overrides: Dict[str, Tuple[float, float]],
+        offsets: Dict[str, Tuple[float, float]],
+        clarities: Dict[str, float],
+    ) -> None:
+        self._engine = engine
+        self._overrides = overrides
+        self._offsets = offsets
+        self._clarities = clarities
+
+    def get_position(self, name: str) -> Tuple[float, float]:
+        if name in self._overrides:
+            return self._overrides[name]
+        px, py = self._engine.get_position(name)
+        off = self._offsets.get(name)
+        if off is not None:
+            return (px + off[0], py + off[1])
+        return (px, py)
+
+    def clarity_for(self, name: str) -> float:
+        return self._clarities.get(name, 1.0)
+
+    def __getattr__(self, item: str) -> Any:
+        return getattr(self._engine, item)
+
+
+#: position_engine -> {player_name: _Head}.  WeakKey so season runs drop it.
+_HEADS: Any = weakref.WeakKeyDictionary()
+
+
+def clear_state() -> None:
+    """Drop all per-engine scan and memory state (tests)."""
+    _HEADS.clear()
+
+
+def enabled() -> bool:
+    return ONBALL_VISION
+
+
+def _heads_for(position_engine: Any) -> Dict[str, _Head]:
+    pe = ball_vision._unwrap_pe(position_engine)
+    try:
+        return _HEADS.setdefault(pe, {})
+    except TypeError:            # non-weakrefable engine
+        return {}
+
+
+def _forward(attacks_right: bool) -> float:
+    return 0.0 if attacks_right else math.pi
+
+
+def _wrap(a: float) -> float:
+    return (a + math.pi) % (2.0 * math.pi) - math.pi
+
+
+def _fatigue(player: Any, minute: float) -> float:
+    phys = getattr(getattr(player, "dna", None), "physical", None)
+    stamina = _clamp(float(getattr(phys, "stamina", 65.0) or 65.0) / 100.0)
+    match_frac = max(0.0, min(1.15, float(minute) / 90.0))
+    return max(0.0, min(1.0, match_frac * (1.35 - stamina)))
+
+
+def _in_wedge(x: float, y: float, tx: float, ty: float,
+              facing: float, half: float) -> bool:
+    return abs(_bearing_diff(x, y, tx, ty, facing)) <= half
+
+
+def _choose_check_side(
+    y: float,
+    attacks_right: bool,
+    base_facing: float,
+    fwd: float,
+    head: _Head,
+) -> int:
+    """Choose which forward shoulder (+1 or -1) a human player checks.
+
+    1. Near a touchline, look infield toward the pitch rather than out of bounds
+       (unless the immediately preceding check was already that infield side).
+    2. On a fresh/first angled reception, check the opposite (blind) flank
+       instead of re-checking the flank the ball just arrived from.
+    3. Otherwise alternate shoulders (+1 then -1) so both sides stay mapped.
+    """
+    if y < TOUCHLINE_MARGIN_M:
+        infield = 1 if attacks_right else -1
+        if head.last_side != infield:
+            return infield
+    elif y > (PITCH_WIDTH_M - TOUCHLINE_MARGIN_M):
+        infield = -1 if attacks_right else 1
+        if head.last_side != infield:
+            return infield
+
+    if head.last_side == 0:
+        delta = _wrap(base_facing - fwd)
+        if abs(math.sin(delta)) > 0.35:
+            return -1 if delta > 0.0 else 1
+
+    return 1 if head.last_side != 1 else -1
+
+
+def _hidden_meta(total: int) -> Dict[str, Any]:
+    return {
+        "enabled": False,
+        "seen": total,
+        "hidden": 0,
+        "memory_seen": 0,
+        "forward_seen": 0,
+        "forward_hidden": 0,
+        "facing_deg": 0.0,
+        "checked": False,
+        "check_side": None,
+        "turn_deg": None,
+        "fov_deg": 0.0,
+        "check_fov_deg": 0.0,
+        "near_m": 0.0,
+        "range_m": 0.0,
+    }
+
+
+def view_for_scene(
+    player: Any,
+    teammates: List[Any],
+    x: float,
+    y: float,
+    attacks_right: bool,
+    now_s: float,
+    minute: float,
+    facing: Optional[float] = None,
+    under_pressure: bool = False,
+    flight_s: Optional[float] = None,
+    position_engine: Any = None,
+    cfg: Optional[PerceptionConfig] = None,
+) -> Tuple[List[Any], Dict[str, Any], Any]:
+    """Gate ``teammates`` and return ``(seen, meta, perceived_position_engine)``.
+
+    ``perceived_position_engine`` wraps ``position_engine`` so selectors read
+    the carrier's working-memory coordinates and reading uncertainty rather than
+    omniscient pitch truth.  When disabled or lacking geometry, degrades safely
+    to ``(teammates, hidden_meta, position_engine)``.
+    """
+    teammates = list(teammates or [])
+    if not ONBALL_VISION or not teammates:
+        return teammates, _hidden_meta(len(teammates)), position_engine
+
+    try:
+        cfg = cfg or get_perception_config()
+        fatigue = _fatigue(player, minute)
+        power, acc = _mental_scale(player, fatigue=fatigue)
+        prof = _resolve_profile(getattr(player, "position", ""), cfg)
+        fov_deg = _tunnel_vision_fov(
+            float(prof["fov_deg"]) * CLEAR_FOV_SCALE, 0.0, under_pressure)
+        half = math.radians(fov_deg) / 2.0
+        check_fov_deg = _tunnel_vision_fov(
+            float(prof["fov_deg"]) * CHECK_FOV_SCALE, 0.0, under_pressure)
+        check_half = math.radians(check_fov_deg) / 2.0
+        near_m = (NEAR_AWARENESS_NEAR_M
+                  + (NEAR_AWARENESS_FAR_M - NEAR_AWARENESS_NEAR_M)
+                  * _clamp(power))
+        radius = RANGE_NEAR_M + (RANGE_FAR_M - RANGE_NEAR_M) * _clamp(power)
+
+        pname = getattr(player, "name", "")
+        heads = _heads_for(position_engine)
+        head = heads.setdefault(pname, _Head())
+
+        fwd = _forward(attacks_right)
+        if facing is not None:
+            base_facing = float(facing)
+        elif head.last_gaze is not None and 0.0 <= (now_s - head.last_check_s) <= 2.5:
+            base_facing = float(head.last_gaze)
+        else:
+            held = (ball_vision.facing_for(position_engine, pname, default=None)
+                    if position_engine is not None else None)
+            base_facing = fwd if held is None else float(held)
+
+        # ── Attribute-scaled shoulder check ──────────────────────────
+        # Elite scanners (high vision + anticipation, fresh legs) need less
+        # flight time and a shorter cadence between checks.
+        min_flight_s = 0.72 - 0.34 * _clamp(power)
+        min_gap_s = 1.45 - 0.70 * _clamp(power)
+
+        checked = False
+        check_side: Optional[str] = None
+        check_facing: Optional[float] = None
+        check_turn_deg: Optional[float] = None
+        if (not under_pressure
+                and (flight_s is None or flight_s >= min_flight_s)):
+            if now_s - head.last_check_s >= min_gap_s:
+                side = _choose_check_side(
+                    y, attacks_right, base_facing, fwd, head)
+                head.last_side = side
+                head.count += 1
+                head.last_check_s = now_s
+                # The gaze goes to a forward shoulder, not to the sideline.
+                check_facing = _wrap(fwd + side * CHECK_FLANK_RAD)
+                check_side = "right" if side > 0 else "left"
+                check_turn_deg = round(math.degrees(
+                    abs(_wrap(check_facing - base_facing))), 1)
+                checked = True
+
+        # Publish unified gaze back to ball_vision so off-ball/on-ball share
+        # one physical head.
+        active_gaze = check_facing if checked and check_facing is not None else base_facing
+        head.last_gaze = float(active_gaze)
+        if position_engine is not None and pname:
+            ball_vision.set_held_facing(position_engine, pname, active_gaze)
+
+        mem_window_s = MEMORY_MIN_S + (MEMORY_MAX_S - MEMORY_MIN_S) * _clamp(power)
+        if under_pressure:
+            mem_window_s *= 0.65
+
+        seen: List[Any] = []
+        hidden: List[Any] = []
+        memory_seen = 0
+        overrides: Dict[str, Tuple[float, float]] = {}
+        offsets: Dict[str, Tuple[float, float]] = {}
+        clarities: Dict[str, float] = {}
+
+        for tm in teammates:
+            tm_name = getattr(tm, "name", "")
+            if tm_name == pname:
+                continue
+            if getattr(tm, "position", "") == "GK":
+                if position_engine is None:
+                    seen.append(tm)
+                    clarities[tm_name] = 0.90
+                    continue
+                try:
+                    gx, gy = position_engine.get_position(tm_name)
+                except Exception:
+                    seen.append(tm)
+                    clarities[tm_name] = 0.90
+                    continue
+                if math.hypot(gx - x, gy - y) <= GK_AWARE_M:
+                    seen.append(tm)
+                    clarities[tm_name] = 0.90
+                else:
+                    hidden.append(tm)
+                continue
+            if position_engine is None:
+                seen.append(tm)
+                clarities[tm_name] = 1.0
+                continue
+            try:
+                tx, ty = position_engine.get_position(tm_name)
+            except Exception:
+                seen.append(tm)
+                clarities[tm_name] = 1.0
+                continue
+            dist = math.hypot(tx - x, ty - y)
+            in_cone = _in_wedge(x, y, tx, ty, base_facing, half) or (
+                checked and _in_wedge(x, y, tx, ty,
+                                      float(check_facing), check_half)
+            )
+            in_near = dist <= near_m
+
+            if dist <= radius and (in_cone or in_near):
+                via = "clear" if in_cone else "near"
+                clarity = 1.0 if in_cone else 0.85
+                head.memory[tm_name] = _MemoryEntry(
+                    tx, ty, now_s, clarity, via)
+                # Subtle deterministic positional reading noise for distant
+                # teammates when accuracy < 1.0 (0.0 m for elite readers).
+                sigma = max(0.0, 1.0 - _clamp(acc)) * (
+                    0.25 + 0.75 * dist / max(radius, 1.0)) * 1.4
+                if sigma > 0.05:
+                    ident = f"{pname}:{tm_name}:{now_s:.1f}:{int(cfg.seed)}"
+                    rng = np.random.default_rng(
+                        zlib.crc32(ident.encode("utf-8")) & 0xFFFFFFFF)
+                    offsets[tm_name] = (
+                        float(rng.normal(0.0, sigma)),
+                        float(rng.normal(0.0, sigma)),
+                    )
+                clarities[tm_name] = clarity
+                seen.append(tm)
+                continue
+
+            # Not currently in the cone: check short-term working memory.
+            mem = head.memory.get(tm_name)
+            if mem is not None:
+                age = now_s - mem.seen_at_s
+                if 0.0 < age <= mem_window_s:
+                    mem_dist = math.hypot(mem.x - x, mem.y - y)
+                    if mem_dist <= radius:
+                        rec_clarity = max(
+                            0.30, mem.clarity * (1.0 - 0.60 * age / mem_window_s))
+                        overrides[tm_name] = (mem.x, mem.y)
+                        clarities[tm_name] = rec_clarity
+                        memory_seen += 1
+                        seen.append(tm)
+                        continue
+
+            hidden.append(tm)
+
+        sign = 1.0 if attacks_right else -1.0
+
+        def _is_fwd(tm: Any) -> bool:
+            tm_name = getattr(tm, "name", "")
+            if tm_name in overrides:
+                tx = overrides[tm_name][0]
+            else:
+                try:
+                    tx, _ty = position_engine.get_position(tm_name)
+                except Exception:
+                    return False
+            return (tx - x) * sign > FORWARD_MIN_M
+
+        meta = {
+            "enabled": True,
+            "seen": len(seen),
+            "hidden": len(hidden),
+            "memory_seen": memory_seen,
+            "forward_seen": sum(1 for t in seen if _is_fwd(t)),
+            "forward_hidden": sum(1 for t in hidden if _is_fwd(t)),
+            "facing_deg": round(math.degrees(_wrap(base_facing - fwd)), 1),
+            "checked": checked,
+            "check_side": check_side,
+            "turn_deg": check_turn_deg,
+            "fov_deg": round(fov_deg, 1),
+            "check_fov_deg": round(check_fov_deg, 1),
+            "near_m": round(near_m, 1),
+            "range_m": round(radius, 1),
+        }
+        perceived_pe = (
+            _OnballPerceivedPitch(position_engine, overrides, offsets, clarities)
+            if position_engine is not None else position_engine
+        )
+        return seen, meta, perceived_pe
+    except Exception:
+        # A bug inside the vision model must NEVER silently restore
+        # omniscience. Returning the whole squad here would make every
+        # downstream selector omniscient again for that touch while the
+        # flag still claimed to be on — the exact failure this module
+        # exists to remove. Degrade to what a player can feel around him:
+        # the nearest few teammates inside the near-field band. `fallback`
+        # marks the degraded touch for analytics.
+        emergency: List[Any] = []
+        if position_engine is not None:
+            try:
+                ranked = []
+                for tm in teammates:
+                    try:
+                        tx, ty = position_engine.get_position(
+                            getattr(tm, "name", ""))
+                    except Exception:
+                        continue
+                    ranked.append((math.hypot(tx - x, ty - y), tm))
+                emergency = [tm for _d, tm in
+                             sorted(ranked, key=lambda z: z[0])[:3]
+                             if _d <= NEAR_AWARENESS_FAR_M]
+            except Exception:
+                emergency = []
+        if not emergency:
+            emergency = teammates[:1]
+        meta = _hidden_meta(len(teammates))
+        meta["fallback"] = "error"
+        return emergency, meta, position_engine
+
+
+def view_for(
+    player: Any,
+    teammates: List[Any],
+    x: float,
+    y: float,
+    attacks_right: bool,
+    now_s: float,
+    minute: float,
+    facing: Optional[float] = None,
+    under_pressure: bool = False,
+    flight_s: Optional[float] = None,
+    position_engine: Any = None,
+    cfg: Optional[PerceptionConfig] = None,
+) -> Tuple[List[Any], Dict[str, Any]]:
+    """Gate ``teammates`` by what this carrier sees and remembers."""
+    seen, meta, _pe = view_for_scene(
+        player, teammates, x, y, attacks_right, now_s, minute,
+        facing=facing, under_pressure=under_pressure, flight_s=flight_s,
+        position_engine=position_engine, cfg=cfg,
+    )
+    return seen, meta

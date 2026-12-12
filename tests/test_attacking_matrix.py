@@ -14,6 +14,7 @@ Property tests for the High-Density Attacking Matrix module:
     Decision properties
       P7  elite close-range chance resolves SHOOT
       P8  counter prefers a KEY_PASS to the far runner, build-up recycles
+      P8b forward-stamped rules must return a receiver AHEAD of the carrier
       P9  low_block panic shot vs balanced recycle from the same state
       P10  finishing quality flips the low-block decision
       P11  no options at all resolves RECYCLE_PASS
@@ -39,7 +40,7 @@ from match_engine import (
     MatchEngine, MatchConfig, MatchState, TeamProfile, TeamStyle,
     PlayingStyle, Intensity, EventType,
 )
-from event_chain import ChainDispatcher, SituationType
+from event_chain import ChainDispatcher, PossessionChain, SituationType
 from brain_integration import NeuralDecisionBrain
 from decision_brain import PlayerDecision, PlayerIntent
 from position_engine import PositionEngine
@@ -338,6 +339,56 @@ def test_counter_prefers_far_key_pass_build_up_recycles():
     assert build_up_dec.target is None or build_up_dec.target.name != runner.name
 
 
+# ── P8b: A FORWARD-STAMPED RULE MUST PLAY FORWARD ────────────────
+
+def test_counter_rule_selects_the_forward_option_not_the_unmarked_cb():
+    """2026-12-11 bug class: rules 2/4/5 TESTED `progress` but SELECTED by
+    value. Because unmarked support behind the ball is the highest-valued
+    option on the pitch, a rule named `counter_through_ball` could return the
+    centre-back 30m BEHIND the carrier (measured: 335 of 819 passes >=60m in
+    the season census went backward to a CB, stamped as forward play).
+
+    Geometry here is the cheap version of that state: the CB behind is
+    unmarked (freedom 1.0) so it out-ranks a clean forward ball whose lane is
+    only 0.70. The rule must still pick the forward receiver.
+    """
+    att = _make_squad("Att FC")
+    d = _make_squad("Def FC")
+    pe, prof = _make_engine(att, d)
+    carrier = _player(att, "CM")
+    st = _player(att, "ST")
+    cb_tm = _player(att, "CB")
+    dcb = _defender(d)
+
+    _place(pe, att, {carrier.name: (60, 34)})
+    for tm in _outfield_teammates(att, carrier):
+        _place(pe, att, {tm.name: (40, 34)})
+    _place(pe, att, {cb_tm.name: (30, 34)})   # unmarked, 30m BEHIND
+    _place(pe, att, {st.name: (85, 34)})      # clean-ish, 25m AHEAD
+    # 2.46m off the forward corridor => lane 0.70; far from the target so the
+    # forward receiver still counts as unmarked.
+    _place(pe, d, {dcb.name: (77.5, 31.54)})
+
+    fwd_lane = lane_clearance(60, 34, 85, 34, [dcb], pe)
+    assert fwd_lane == pytest.approx(0.70, abs=0.05)
+    assert (strategic_value(60, 34, 30, 34, [dcb], pe)
+            > strategic_value(60, 34, 85, 34, [dcb], pe)), (
+        "test only bites while the unmarked CB behind out-values the "
+        "forward ball")
+
+    dec = AttackingMatrix.decide(
+        carrier, _outfield_teammates(att, carrier), [dcb], 60, 34,
+        position_engine=pe, attacks_right=True,
+        scenario="counter",
+    )
+    assert dec.reason == "counter_through_ball", dec.reason
+    assert dec.target is not None, "a forward option exists, so one must be hit"
+    assert dec.target.name == st.name, (
+        f"counter_through_ball returned {dec.target.name} at "
+        f"x={dec.target_x:.1f} (carrier x=60): the rule tested progress and "
+        f"then selected by value, i.e. the man behind the ball")
+
+
 # ── P9: LOW-BLOCK PANIC vs BALANCED ──────────────────────────────
 
 def test_low_block_panic_shot_balanced_recycles():
@@ -533,18 +584,26 @@ def test_possession_chain_policy_shoot_handoff(monkeypatch):
     assert handoff.metadata["active_brain"]["intent"] == "SHOOT"
 
 
-def test_possession_chain_policy_target_beats_matrix_target(monkeypatch):
-    """The matrix may score alternatives, but it cannot replace the
-    receiver selected by a pass-like player policy."""
+def test_possession_chain_matrix_owns_the_receiver_when_deference_is_off(monkeypatch):
+    """Division of labour (see `PossessionChain.POLICY_TARGET_DEFERENCE`): the
+    carrier's brain owns the VERB and the pass class, the attacking matrix
+    owns the NOUN. On the shipped path the deference experiment is OFF, so the
+    policy's chosen receiver must NOT replace the matrix's.
+
+    The previous version asserted the opposite ("policy beats matrix"). That
+    was written before the rule was bounded to a near-tie margin; the bounded
+    rule is covered end-to-end by `tests/test_policy_deference.py`. This test
+    now pins the shipped default so the ownership split cannot drift silently.
+    """
     random.seed(17)
     att = _make_squad("Att FC")
     d = _make_squad("Def FC")
     pe, prof = _make_engine(att, d)
-    selected = []
+    picked = {}
 
     def policy(player, x, y, teammates, *args, **kwargs):
         target = next(t for t in teammates if t.position != "GK")
-        selected.append(target.name)
+        picked["policy"] = target.name
         return PlayerDecision(
             intent=PlayerIntent.SAFE_PASS, action="PASS", confidence=0.95,
             reason="policy safe outlet", risk_level=0.1,
@@ -554,6 +613,7 @@ def test_possession_chain_policy_target_beats_matrix_target(monkeypatch):
 
     def matrix(player, teammates, *args, **kwargs):
         alternate = next(t for t in reversed(teammates) if t.position != "GK")
+        picked["matrix"] = alternate.name
         return AttackingDecision(
             action="KEY_PASS", target=alternate, target_x=95.0,
             target_y=34.0, reason="matrix alternative",
@@ -561,6 +621,8 @@ def test_possession_chain_policy_target_beats_matrix_target(monkeypatch):
 
     monkeypatch.setattr(NeuralDecisionBrain, "decide", staticmethod(policy))
     monkeypatch.setattr(AttackingMatrix, "decide", staticmethod(matrix))
+    # Pin the shipped default rather than whatever a local experiment left.
+    monkeypatch.setattr(PossessionChain, "POLICY_TARGET_DEFERENCE", False)
     res = ChainDispatcher.possession(
         30, "Att FC", att, prof, MatchState(), 1,
         defending_players=d, position_engine=pe,
@@ -569,8 +631,10 @@ def test_possession_chain_policy_target_beats_matrix_target(monkeypatch):
 
     passes = [e for e in res.events if e.event_type == EventType.PASS]
     assert passes, "policy SAFE_PASS should resolve to a pass"
-    assert passes[0].secondary_player == selected[0]
-    assert passes[0].metadata["decision_authority"] == "player_policy"
+    assert picked["policy"] != picked["matrix"], (
+        "fixture must distinguish the two selectors")
+    assert passes[0].secondary_player == picked["matrix"]
+    assert passes[0].metadata["target_authority"] == "matrix"
 
 
 # ── P14: NO POSITION ENGINE -> FALLBACK ──────────────────────────
@@ -649,17 +713,24 @@ def test_shot_origin_binds_to_shooter_real_position():
     starts at the shooter's ACTUAL tracked coordinates, not a calibrated
     `_shot_location` draw. The old code teleported the origin to a fresh
     3-32m from-goal sample; the strike-pocket modifier only nudges the real
-    position 0.5-2.5m forward toward goal."""
+    position 0.5-2.5m forward toward goal.
+
+    x=88 (17m out) rather than the original x=80: the distance-propensity
+    gate (`_select_action_from_position`) makes a 22-26m strike only a 15%
+    shot, so the old fixture was passing/failing on a coin flip unrelated to
+    the property under test. At 17m the strike is inside the deterministic
+    "shoot" band. `shooter_name` pins the finisher for the same reason — the
+    chain otherwise draws the shooter by role weight, and the P16 property is
+    about the ORIGIN, not about who the draw picks. `random.seed(5)` keeps
+    the 30% range-settlement branch off, so the origin stays state-bound.
+    """
     random.seed(5)
     att = _make_squad("Att FC")
     d = _make_squad("Def FC")
     pe, prof = _make_engine(att, d)
 
     st = _player(att, "ST")
-    # Deep but shootable: x=80 is 25m from goal, y=34 central => "shoot" per
-    # the geometry gate. The old open-play draw would land 3-32m out (x in
-    # 73-102); the new one must hug x=80 +/- the strike pocket.
-    _place(pe, att, {st.name: (80.0, 34.0)})
+    _place(pe, att, {st.name: (88.0, 34.0)})
     for tm in _outfield_teammates(att, st):
         _place(pe, att, {tm.name: (45.0, 34.0)})
     # Keep the defenders far away so pressure stays off and the shot survives.
@@ -670,7 +741,7 @@ def test_shot_origin_binds_to_shooter_real_position():
         TeamProfile("Def FC", TeamStyle.BALANCED, PlayingStyle.MIXED,
                     Intensity.MEDIUM),
         MatchState(), SituationType.OPEN_PLAY,
-        position_engine=pe, attacks_right=True,
+        position_engine=pe, attacks_right=True, shooter_name=st.name,
     )
 
     shot_events = [e for e in res.events if e.event_type in _SHOT_EVENTS]
@@ -678,11 +749,11 @@ def test_shot_origin_binds_to_shooter_real_position():
     # First shot event carries the origin; all shot-derived events share it via
     # the SHOT_ATTEMPT anchor, so any occurrence proves the bind.
     ev = shot_events[0]
-    assert 79.0 <= ev.location_x <= 84.0, (
-        f"Shot origin should hug the shooter's real x=80 (0.5-2.5m strike "
+    assert 87.5 <= ev.location_x <= 91.0, (
+        f"Shot origin should hug the shooter's real x=88 (0.5-2.5m strike "
         f"pocket), got location_x={ev.location_x}"
     )
-    assert 32.0 <= ev.location_y <= 36.0, (
+    assert 31.0 <= ev.location_y <= 37.0, (
         f"Shot origin y should hug shooter's real y=34, got location_y={ev.location_y}"
     )
 

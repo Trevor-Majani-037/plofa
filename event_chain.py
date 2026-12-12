@@ -62,6 +62,8 @@ from attacking_matrix import (
     nearest_defender_dist,
     lane_clearance,
 )
+import ball_vision
+import onball_vision
 from typing_extensions import TypedDict
 from winger_behavior import (
     WingerBehaviorEngine,
@@ -1772,6 +1774,13 @@ class PossessionChain(BaseChain):
         # exporter/analytics without changing the event schema.
         episode = PossessionEpisode()
         episode.set_ball(x, y)
+        # ── BODY SHAPE (on-ball vision, 2026-12-11) ─────────────────
+        # Where the carrier's body points at this touch.  A reception
+        # leaves him turned toward the man who played the ball; a carry
+        # leaves him facing his run.  `None` == no information, in which
+        # case the vision gate falls back to the attacking direction.
+        _carrier_facing: Optional[float] = None
+        _arrival_flight: Optional[float] = None
         if position_engine is not None:
             episode.register([cls._moving_player(p, position_engine) for p in players])
             episode.register([cls._moving_player(p, position_engine) for p in def_players])
@@ -2041,15 +2050,108 @@ class PossessionChain(BaseChain):
             wide_combo_mode = False   # Checkpoint 24: wide combination pass
             phase_decision = None
 
+            # ── ON-BALL VISION (2026-12-11) ─────────────────────────
+            # The player's eyes & working memory gate what options exist —
+            # never the omniscient engine.  Before any selector sees the
+            # squad, ask what THIS carrier actually saw/remembers: his body
+            # faces the pass he just received, the clear-vision cone is
+            # narrower than the actor FOV, a contextual shoulder check opens
+            # one more flank, and recent sightings survive briefly in working
+            # memory at their last-seen coordinates (`vision_pe`).
+            vision_targets = players
+            vision_seen_names = {p.name for p in players}
+            vision_meta = None
+            vision_pe = position_engine
+            if onball_vision.enabled() and position_engine is not None:
+                _facing = _carrier_facing
+                if _facing is None:
+                    _facing = ball_vision.facing_for(
+                        position_engine, last_player.name, default=None)
+                _seen, vision_meta, vision_pe = onball_vision.view_for_scene(
+                    last_player,
+                    [p for p in players if p.name != last_player.name],
+                    x, y, attacks_right,
+                    now_s=float(getattr(state, "match_clock_s",
+                                        float(minute) * 60.0)),
+                    minute=float(minute),
+                    facing=_facing,
+                    under_pressure=under_pressure,
+                    flight_s=_arrival_flight,
+                    position_engine=position_engine,
+                )
+                vision_seen_names = {p.name for p in _seen}
+                # ── WORKING-MEMORY RECALL: THE MAN WHO JUST PASSED TO YOU ──
+                # You do not have to re-scan for the player whose pass you
+                # have just controlled: he was in your gaze until the ball
+                # left his foot, and his position is a memory, not a guess.
+                # Without this, a receiver whose body has already turned
+                # out of the pass could not play the natural return ball,
+                # and — measured on seed 500 — a share of the remaining
+                # `chosen_seen=False` passes were exactly that: a pass back
+                # to a man the carrier "could not see" even though he had
+                # just received from him. `_seen` alone is a snapshot;
+                # the passer is recall.
+                if last_passer and last_passer not in vision_seen_names:
+                    vision_seen_names.add(last_passer)
+                    vision_meta["passer_recalled"] = last_passer
+                _outfield = [p for p in players
+                             if p.name in vision_seen_names
+                             and p.name != last_player.name
+                             and p.position != "GK"]
+                if _outfield:
+                    vision_targets = [p for p in players
+                                      if p.name in vision_seen_names]
+                else:
+                    # SAFETY VALVE: a blind player still has to do something,
+                    # but must NEVER regain omniscient 60m squad vision.  Limit
+                    # the emergency layoff to the single nearest outfielder
+                    # (plus the keeper only if within GK_AWARE_M).
+                    vision_meta["fallback"] = "nearest"
+                    _others = [p for p in players
+                               if p.name != last_player.name
+                               and p.position != "GK"]
+                    _nearest = min(
+                        _others,
+                        key=lambda p: math.hypot(
+                            position_engine.get_position(p.name)[0] - x,
+                            position_engine.get_position(p.name)[1] - y,
+                        ),
+                        default=None,
+                    )
+                    vision_targets = [
+                        p for p in players if p.name in vision_seen_names
+                    ]
+                    if _nearest is not None and _nearest not in vision_targets:
+                        vision_targets.append(_nearest)
+                        # The valve allows EXACTLY this one man; record him
+                        # in the seen set as well so `chosen_seen` measures
+                        # the real invariant ("was the receiver inside the
+                        # world the carrier was allowed to act in") instead
+                        # of labelling the valve itself a selector bypass.
+                        # `fallback`/`fallback_target` keep the exception
+                        # visible to analytics.
+                        vision_seen_names.add(_nearest.name)
+                        vision_meta["fallback_target"] = _nearest.name
+
             if position_engine is not None:
+                _phase_pool = (vision_targets if onball_vision.enabled()
+                               else players)
                 current_phase, phase_decision = cls._tactical_phase_step(
-                    last_player, players, def_players, x, y, current_phase,
-                    under_pressure, attacks_right, team_profile, position_engine,
+                    last_player,
+                    _phase_pool,
+                    def_players, x, y, current_phase,
+                    under_pressure, attacks_right, team_profile, vision_pe,
                     att_style_key=att_style_key,
                     def_style_key=def_style_key,
                     def_press_intensity=_def_press_i,
                     counterpress=counterpress,
                     state=state,
+                    # Structural anchor only. When the keeper is outside the
+                    # carrier's vision the engine marks his lane closed and
+                    # cannot order a GK release; every other phase directive
+                    # still evaluates.
+                    gk_anchor=next((p for p in players if p.position == "GK"),
+                                   None),
                 )
                 if phase_decision is not None and phase_decision.directive in (
                     TacticalDirective.RECYCLE_BACKWARD,
@@ -2068,6 +2170,16 @@ class PossessionChain(BaseChain):
                     # from "recycle" (which is forced by congestion) so
                     # analytics can tell patience from bailout.
                     regression_mode = "circulation"
+
+            # A phase reset is a deliberate structural ball — but only to a
+            # man the carrier can actually see (including GK within GK_AWARE_M).
+            if (vision_meta is not None and phase_decision is not None
+                    and getattr(phase_decision, "target", None)):
+                _pt_visible = phase_decision.target in vision_seen_names
+                if not _pt_visible:
+                    vision_meta["phase_target_hidden"] = phase_decision.target
+                    phase_decision = None
+                    regression_mode = None
 
             # A phase reset is tactical advice in policy-authority mode.  It
             # stays in telemetry through phase_decision, but cannot overwrite
@@ -2088,9 +2200,9 @@ class PossessionChain(BaseChain):
                 if position_engine is not None:
                     shot_decision = AttackingMatrix.decide(
                         last_player,
-                        [p for p in players if p.name != last_player.name],
+                        [p for p in vision_targets if p.name != last_player.name],
                         def_players, x, y,
-                        position_engine=position_engine,
+                        position_engine=vision_pe,
                         attacks_right=attacks_right,
                         team_profile=team_profile,
                         under_pressure=under_pressure,
@@ -2135,7 +2247,7 @@ class PossessionChain(BaseChain):
                             result.shot_taken = True
                             break
                 target_player = next(
-                    (p for p in players if p.name == phase_decision.target), None
+                    (p for p in vision_targets if p.name == phase_decision.target), None
                 )
                 # ── CHECKPOINT 31: WINGERS DON'T ORCHESTRATE RESETS ──
                 # A far-target circulation/switch order handed to a
@@ -2144,7 +2256,7 @@ class PossessionChain(BaseChain):
                 # of these to his normal short game; keep ~25% as the
                 # genuine rarity.
                 if target_player is not None:
-                    _tx, _ty = position_engine.get_position(target_player.name)
+                    _tx, _ty = vision_pe.get_position(target_player.name)
                     if (last_player.position in ("LW", "RW")
                             and math.hypot(_tx - x, _ty - y) > 18.0
                             and random.random() < 0.75):
@@ -2152,7 +2264,7 @@ class PossessionChain(BaseChain):
                         phase_decision = None
                         target_player = None
                 if target_player is not None and not cls.POLICY_INTENT_AUTHORITY:
-                    tx, ty = position_engine.get_position(target_player.name)
+                    tx, ty = vision_pe.get_position(target_player.name)
                     forced_receiver = target_player
                     forced_source = "phase"
                     forced_end = cls._pass_destination_to_target(tx, ty, attacks_right)
@@ -2165,9 +2277,9 @@ class PossessionChain(BaseChain):
             if position_engine is not None:
                 matrix_decision = AttackingMatrix.decide(
                     last_player,
-                    [p for p in players if p.name != last_player.name],
+                    [p for p in vision_targets if p.name != last_player.name],
                     def_players, x, y,
-                    position_engine=position_engine,
+                    position_engine=vision_pe,
                     attacks_right=attacks_right,
                     team_profile=team_profile,
                     under_pressure=under_pressure,
@@ -2267,13 +2379,13 @@ class PossessionChain(BaseChain):
                         and regression_mode is None
                         and not cls.POLICY_INTENT_AUTHORITY):
                     _combo_target = cls._pick_wide_combo_target(
-                        last_player, players, x, y,
-                        position_engine, def_players, attacks_right,
+                        last_player, vision_targets, x, y,
+                        vision_pe, def_players, attacks_right,
                     )
                     if _combo_target is not None:
                         forced_receiver = _combo_target
                         forced_source = "wide_combo"
-                        _ctx, _cty = position_engine.get_position(_combo_target.name)
+                        _ctx, _cty = vision_pe.get_position(_combo_target.name)
                         forced_end = cls._pass_destination_to_target(
                             _ctx, _cty, attacks_right)
                         wide_combo_mode = True
@@ -2303,8 +2415,8 @@ class PossessionChain(BaseChain):
             # BRAIN_DIR/<POSITION>.json on first touch.
             active_decision = NeuralDecisionBrain.decide(
                 last_player, x, y,
-                [p for p in players if p.name != last_player.name],
-                def_players, position_engine, team_profile, under_pressure,
+                [p for p in vision_targets if p.name != last_player.name],
+                def_players, vision_pe, team_profile, under_pressure,
                 attacks_right, game_state, minute=minute,
                 coach_instructions=coach_instructions,
             )
@@ -2317,12 +2429,12 @@ class PossessionChain(BaseChain):
             # able to outvote any of them.
             _defer, deference_meta = cls._policy_target_deference(
                 forced_source, forced_receiver, matrix_decision,
-                active_decision, players,
+                active_decision, vision_targets,
             )
             if _defer:
                 forced_receiver = active_decision.target
                 forced_source = "policy_deference"
-                _pdx, _pdy = position_engine.get_position(forced_receiver.name)
+                _pdx, _pdy = vision_pe.get_position(forced_receiver.name)
                 forced_end = cls._pass_destination_to_target(
                     _pdx, _pdy, attacks_right,
                 )
@@ -2560,6 +2672,11 @@ class PossessionChain(BaseChain):
                     _from_x, _from_y = x, y
                     x, y = new_x, new_y
                     episode.set_ball(x, y)
+                    # BODY SHAPE: a carry leaves him facing his run, and the
+                    # run itself gives him time to look up.
+                    _carrier_facing = math.atan2(new_y - _from_y,
+                                                 new_x - _from_x)
+                    _arrival_flight = 1.0
                     if position_engine is None:
                         episode.record_ball_move(_from_x, _from_y, new_x, new_y, _carry_speed, "carry")
                     if position_engine is not None:
@@ -2604,8 +2721,8 @@ class PossessionChain(BaseChain):
                             and last_player.position in ("LW", "RW", "LB", "RB")
                             and regression_mode is None and not gk_distribution):
                         _combo_target = cls._pick_wide_combo_target(
-                            last_player, players, x, y,
-                            position_engine, def_players, attacks_right,
+                            last_player, vision_targets, x, y,
+                            vision_pe, def_players, attacks_right,
                         )
                         if _combo_target is not None:
                             receiver = _combo_target
@@ -2614,18 +2731,31 @@ class PossessionChain(BaseChain):
                 if receiver is None:
                     if gk_distribution:
                         receiver = cls._pick_gk_distribution(
-                            last_player, players, x, y, team_profile,
-                            position_engine=position_engine,
+                            last_player, vision_targets, x, y, team_profile,
+                            position_engine=vision_pe,
                             def_players=def_players, attacks_right=attacks_right,
                         )
                         receiver_authority = "gk_distribution"
                         if receiver is None:
                             receiver = cls._pick_gk_distribution(
-                                last_player, players, x, y, team_profile,
-                                position_engine=position_engine,
+                                last_player, vision_targets, x, y, team_profile,
+                                position_engine=vision_pe,
                                 def_players=def_players, attacks_right=attacks_right,
                                 att_style_key=att_style_key,
                             )
+                        if receiver is None:
+                            # The old third attempt re-ran the SAME selection
+                            # over the raw `players` list (and the omniscient
+                            # position engine) when the first two failed.  By
+                            # construction that could only differ by handing
+                            # the keeper targets his eyes could not see, so it
+                            # was the one remaining on-ball selector that
+                            # bypassed the vision gate.  The empty-vision
+                            # safety valve above already guarantees the keeper
+                            # has at least the nearest outfield man (plus the
+                            # keeper himself), so a third, wider attempt is
+                            # dead code that only re-opened the hole.
+                            pass
                     else:
                         # The policy's receiver is the FALLBACK, not the
                         # owner, on the shipped path.  `_find_target` runs
@@ -2644,13 +2774,14 @@ class PossessionChain(BaseChain):
                                     PlayerIntent.SAFE_PASS, PlayerIntent.RECYCLE,
                                     PlayerIntent.PROGRESSIVE_PASS,
                                     PlayerIntent.THROUGH_BALL, PlayerIntent.SWITCH)
-                                and any(p.name == brain_target.name for p in players)):
+                                and any(p.name == brain_target.name
+                                        for p in vision_targets)):
                             receiver = brain_target
                             receiver_authority = "policy"
                         else:
                             receiver = cls._pick_receiver(
-                                players, last_player, x, team_profile,
-                                position_engine=position_engine, y=y,
+                                vision_targets, last_player, x, team_profile,
+                                position_engine=vision_pe, y=y,
                                 def_players=def_players, attacks_right=attacks_right,
                                 possession_phase=current_phase if phase_decision else None,
                                 match_state=state,  # Checkpoint 29 - feeds block navigation
@@ -2677,8 +2808,8 @@ class PossessionChain(BaseChain):
                             and random.random() < 0.55):
                         from player_soul import SoulScenarioCalculator
                         scenario_options = SoulScenarioCalculator.evaluate_pass_options(
-                            last_player, players, def_players or [],
-                            x, y, position_engine, attacks_right,
+                            last_player, vision_targets, def_players or [],
+                            x, y, vision_pe, attacks_right,
                         )
                         if scenario_options:
                             top_scenario = scenario_options[0]
@@ -2715,7 +2846,7 @@ class PossessionChain(BaseChain):
                     is_prog = False
                     long_intent = False
                     if regression_mode == "drop_to_gk":
-                        _rx, _ry = position_engine.get_position(receiver.name)
+                        _rx, _ry = vision_pe.get_position(receiver.name)
                         if math.hypot(_rx - x, _ry - y) > 25.0:
                             long_intent = True
                     elif regression_mode == "circulation":
@@ -2724,7 +2855,7 @@ class PossessionChain(BaseChain):
                         # (25m+) is a genuine switch of play and must be
                         # weighted (and completed) like one, not like a 5m
                         # square ball. Shorter support passes stay safe/short.
-                        _rx, _ry = position_engine.get_position(receiver.name)
+                        _rx, _ry = vision_pe.get_position(receiver.name)
                         _cdist = math.hypot(_rx - x, _ry - y)
                         if _cdist > 25.0:
                             long_intent = True
@@ -2759,6 +2890,30 @@ class PossessionChain(BaseChain):
                     else:
                         is_switch = random.random() < switch_threshold
 
+                # ── CHECKPOINT 33: DELIVERY GEOMETRY IS THE AUTHORITY ──────
+                # A structure-chosen receiver (matrix/phase) who is genuinely
+                # far must be hit with a LOFTED ball, and a far LATERAL one is
+                # a switch of play — even if the brain's verb was RECYCLE. This
+                # is the mirror of the geometric long/cross detectors below:
+                # intent shapes how hard the player tries; the START→END
+                # geometry decides what the pass actually was. Without it a
+                # 40m cross-field target selected by the new switch option
+                # would be resolved as a ground pass and classified as an
+                # ordinary short ball. Wide-combo and forced regressions keep
+                # their deliberately short character.
+                if (regression_mode is None and not wide_combo_mode
+                        and forced_source in ("matrix", "phase")
+                        and receiver is not None
+                        and position_engine is not None):
+                    _grx, _gry = vision_pe.get_position(receiver.name)
+                    _gsep = math.hypot(_grx - x, _gry - y)
+                    _glat = abs(_gry - y)
+                    if _gsep >= 30.0:
+                        long_intent = True
+                    if _gsep >= 22.0 and _glat >= 15.0:
+                        is_switch = True
+                        long_intent = True
+
                 # ── CHECKPOINT 14: PHASE TELEMETRY STAMP ──────────────
                 # Every pass is stamped with the tactical phase it was played
                 # from, the engine's directive, whether it was a deliberate
@@ -2787,16 +2942,12 @@ class PossessionChain(BaseChain):
                 if forced_end is not None:
                     end_px, end_py = forced_end
                 else:
-                    # Checkpoint 21 — aim the ball at the RECEIVER'S LIVE
-                    # POSITION instead of at a random forward vector. The
-                    # receiver controls the endpoint, so the delivery and the
-                    # next event's starting point are the same player/place;
-                    # a winger whose post is the touchline ends up ON the
-                    # touchline after the pass and nobody gets teleported into
-                    # the central clump.
+                    # Checkpoint 21 — aim the ball at the RECEIVER'S PERCEIVED
+                    # POSITION (working memory / reading error), while physics
+                    # below resolves against the TRUE position_engine.
                     end_px, end_py = cls._pass_destination_to_receiver(
                         receiver, x, y, pass_dist,
-                        position_engine, attacks_right,
+                        vision_pe, attacks_right,
                         long_intent=long_intent,
                     )
 
@@ -3085,7 +3236,15 @@ class PossessionChain(BaseChain):
                             rolling_decel=rolling_decel_for(active_weather),
                         )
 
-                if is_switch and long_intent:
+                # A switch must actually BE a long lateral delivery. The
+                # brain's SWITCH verb on a 6m square ball is not a switch of
+                # play (measured: SWITCH_OF_PLAY events 2-18m long), so the
+                # geometry gate below stops the label lying.
+                _switch_geo = (
+                    22.0 <= math.hypot(end_px - x, end_py - y) <= 60.0
+                    and abs(end_py - y) >= 15.0
+                )
+                if is_switch and long_intent and _switch_geo:
                     etype = EventType.SWITCH_OF_PLAY
                 elif is_prog and success and abs(end_px - x) > 9.14:
                     etype = EventType.PROGRESSIVE_PASS
@@ -3278,6 +3437,15 @@ class PossessionChain(BaseChain):
                         "geometry": geometry_meta,
                         **(phase_pass_meta or {}),
                         **(matrix_meta or {}),
+                        **({"onball_vision": {
+                            **vision_meta,
+                            # End-to-end proof of the gate: was the man
+                            # actually picked one the carrier could see?
+                            # False means some selector (wide combo, phase,
+                            # forced regression) bypassed the seen list.
+                            "chosen_seen": (receiver.name in vision_seen_names
+                                            if receiver is not None else None),
+                        }} if vision_meta else {}),
                     }
                 ))
 
@@ -3405,6 +3573,17 @@ class PossessionChain(BaseChain):
                         ))
 
                     # Update position and ball carrier
+                    # BODY SHAPE: the receiver tracked the ball with his
+                    # eyes, so at his first touch his body is turned back
+                    # toward the passer.  `ball_travel_s` is how long he
+                    # had to look; the gate uses it to decide whether a
+                    # shoulder check was physically possible.
+                    _carrier_facing = math.atan2(y - end_py, x - end_px)
+                    try:
+                        _arrival_flight = float(
+                            geometry_meta.get("ball_travel_s") or 0.0) or None
+                    except (TypeError, ValueError):
+                        _arrival_flight = None
                     x, y = end_px, end_py
                     last_passer = last_player.name   # the man who played it
                     last_player = receiver
@@ -3617,18 +3796,19 @@ class PossessionChain(BaseChain):
                 policy_through_target = active_decision.target
                 if (active_decision.intent is PlayerIntent.THROUGH_BALL
                         and policy_through_target is not None
-                        and any(p.name == policy_through_target.name for p in players)):
+                        and any(p.name == policy_through_target.name
+                                for p in vision_targets)):
                     receiver = policy_through_target
                 else:
                     receiver = cls._pick_receiver(
-                        players, last_player, x, team_profile,
+                        vision_targets, last_player, x, team_profile,
                         preferred_positions=["ST", "CF", "LW", "RW", "CAM", "CM", "RB", "LB"],
-                        position_engine=position_engine, y=y,
+                        position_engine=vision_pe, y=y,
                     )
                 if receiver:
                     tb_opportunity = cls._through_ball_opportunity(
                         last_player, receiver, x, y, attacks_right,
-                        def_players, position_engine,
+                        def_players, vision_pe,
                     )
                     # The policy selects whether to dare the lane.  Geometry
                     # still decides whether a lane exists, and the ensuing
@@ -3651,7 +3831,7 @@ class PossessionChain(BaseChain):
                         receiver = None
             if receiver:
                 if position_engine is not None:
-                    rx, ry = position_engine.get_position(receiver.name)
+                    rx, ry = vision_pe.get_position(receiver.name)
                     end_tx = cls.clamp_x(rx, attacks_right)
                     end_ty = max(5.0, min(63.0, ry))
                     tb_dist = math.hypot(end_tx - x, end_ty - y)
@@ -3701,7 +3881,11 @@ class PossessionChain(BaseChain):
                               "distance": round(tb_dist, 1),
                               "pass_type": "through ball",
                               "body_part": cls._foot_for_pass(
-                                  last_player, x, y, end_tx, end_ty, attacks_right)}
+                                  last_player, x, y, end_tx, end_ty, attacks_right),
+                              **({"onball_vision": {
+                                  **vision_meta,
+                                  "chosen_seen": (receiver.name in vision_seen_names),
+                              }} if vision_meta else {})}
                 ))
                 _tb_done = True
                 if tb_success:
@@ -3713,6 +3897,10 @@ class PossessionChain(BaseChain):
                     ))
                     last_passer = last_player.name   # the man who played it
                     last_player = receiver
+                    # BODY SHAPE: he watched the through ball come, so his
+                    # body is turned back toward the passer.
+                    _carrier_facing = math.atan2(y - end_ty, x - end_tx)
+                    _arrival_flight = 1.0
                     x, y = end_tx, end_ty
                     if position_engine is not None:
                         position_engine.record_touch(receiver.name, x, y, minute)
@@ -4147,6 +4335,12 @@ class PossessionChain(BaseChain):
                                 cross_resolution.contact_point.y,
                             )
                         if cross_success:
+                            # BODY SHAPE: the cross taker watched the ball
+                            # in, so the winner's body faces the delivery.
+                            _carrier_facing = math.atan2(
+                                y - cross_resolution.contact_point.y,
+                                x - cross_resolution.contact_point.x)
+                            _arrival_flight = 1.0
                             x, y = cross_resolution.contact_point.x, cross_resolution.contact_point.y
                             episode.set_ball(x, y)
                             if position_engine is not None and cross_resolution.winner is not None:
@@ -4516,6 +4710,7 @@ class PossessionChain(BaseChain):
         def_press_intensity: Optional[float] = None,
         counterpress: Optional[Dict[str, Any]] = None,
         state: Optional[MatchState] = None,
+        gk_anchor: Optional[PlayerProfile] = None,
     ) -> Tuple[PossessionPhase, Optional[PossessionDecision]]:
         """
         Run the possession-phase engine for this touch and return
@@ -4573,6 +4768,18 @@ class PossessionChain(BaseChain):
                                               lane_blocked=lane_blocked))
 
         gk = next((p for p in players if p.position == "GK"), None)
+        gk_visible = gk is not None
+        if gk is None:
+            # The keeper is not in the pool the carrier was given (under
+            # ON-BALL VISION that means he is outside GK_AWARE_M, or behind
+            # the carrier).  He is still the team's structural reset anchor,
+            # so the phase machine keeps running instead of freezing for the
+            # whole touch; but his lane is forced CLOSED, which is the only
+            # input every GK-release rule reads.  The carrier therefore never
+            # receives a "drop it back to the keeper" order for a keeper he
+            # cannot see, while ordinary phase progression (circulation,
+            # switches, forward probes) still works.
+            gk = gk_anchor
         if gk is None:
             return current_phase, None
         gx, gy = position_engine.get_position(gk.name)
@@ -4580,10 +4787,12 @@ class PossessionChain(BaseChain):
         # only a half-clear corridor, not the fully-clean lane a forward
         # pass demands. 0.3 (vs the usual 0.5) keeps the gate meaningful
         # without strangling routine build-up recirculation.
-        lane_open = cover_shadow_clearance(
-            x, y, gx, gy, def_players, position_engine,
-            press_profile, engaged=engaged,
-        ) >= COVER_SHADOW_BLOCK_THRESHOLD
+        lane_open = gk_visible and (
+            cover_shadow_clearance(
+                x, y, gx, gy, def_players, position_engine,
+                press_profile, engaged=engaged,
+            ) >= COVER_SHADOW_BLOCK_THRESHOLD
+        )
         gk_snap = GKSnapshot(gk.name, gx, gy, lane_open)
 
         style_key = att_style_key or getattr(

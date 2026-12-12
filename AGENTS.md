@@ -1,3 +1,305 @@
+## ON-BALL VISION: THE RECEIVER WAS OMNISCIENT (2026-12-11)
+
+Symptom: even after the verticality fix the midfield maps still contained
+passes no footballer could have chosen -- balls to a man behind the carrier,
+long diagonals across his own body, and a switch to the far flank on a touch
+where he never looked up. The value function was not the remaining problem.
+The selector could SEE the whole squad.
+
+### The true bug is architectural: perception existed, but not for the carrier
+
+Two separate perception paths were already live:
+
+- `perceive_offball_actors` -- called from `offball_brain_wiring.py:164`.
+  Off-ball movement only.
+- `perceive_ball` -- called only on the press/chase path,
+  `match_engine.py:3945`. Defenders chasing the ball only.
+
+The consequence is measurable: `ball_vision`'s held-heading store was
+populated by the chasing path, so it held almost nothing for an attacking
+receiver, and `_build_options` was handed `players` -- the complete squad --
+with no visibility filter at all. `target_authority` says the matrix chose
+~99% of ordinary midfield receivers. So every pass map in the app was drawn
+by an eye that sees through the back of its own head. That is the bug; the
+weights were only how it expressed itself.
+
+### The blind-pass audit (117 stored feeds, 32,047 midfield passes)
+
+Measured against a goal-facing cone before writing any code: 64.5% of
+midfield passes left the cone, 57.5% went to a man behind the carrier, and
+the median off-cone pass was 12.1m against 9.6m in-cone. Those passes were
+not "ambitious"; they were unlooked-at. This is the number the vision gate
+has to move.
+
+### The three layers, in the order they were built
+
+1. **Body shape** (`event_chain.py`). At a touch the carrier's body points at
+   the man who just played the ball (he tracked it in with his eyes), or
+   along his carry. `ball_vision.facing_for` is only a fallback for a ball won
+   in a chase, because that is the only path that ever fed the held heading.
+   The clear-vision cone is deliberately NARROWER than the actor FOV: 74% of
+   it (CM ~111 deg, CDM ~115, CAM ~100). Peripheral vision notices a shape;
+   it does not pick a receiver out at 25m.
+2. **Scan permission** (`onball_vision.py`). If the incoming ball was in
+   flight >=0.55s and nobody is on him, the carrier checks one shoulder. The
+   check is a HEAD turn toward the pitch: the checked wedge is centred 45 deg
+   off the attacking direction and uses 95% of the actor FOV, and it is unioned
+   with the body cone (the ball he just received and the men behind him). So
+   he sees behind plus ONE forward flank; the unchecked forward flank is blind
+   until the next touch. Sides alternate by touch parity, with a 1.1s cadence.
+   No RNG. A pressed player gets no check and plays the way he faces.
+3. **Diagnostics.** Every pass carries `onball_vision`: `seen`, `hidden`,
+   `forward_hidden`, `facing_deg` (relative to the attacking direction),
+   `checked`, `check_side`, `turn_deg`, `fov_deg`, `range_m`, and
+   `chosen_seen` -- the end-to-end proof that the man actually picked was on
+   the seen list. A phase reset whose target is in the blind wedge is dropped
+   rather than force-played. Defenders are NOT gated (lane clearance must
+   still see the block); the keeper is visible within 35m (communication and
+   the safety valve, not discovery).
+
+### Two corrections the measurements forced
+
+- **The first gate hid the short game.** A 55-degree checked wedge made the
+  NEAR team-mates invisible while a far man on the checked side stayed
+  visible, so the matrix played 20m balls to the far side: CDM median 15-19m,
+  completion 65-77%, and the CM played 56 balls to the keeper in one match. Fix:
+  near-field awareness (9m, rising to 15m with perception power) -- you do not
+  need to stare at a man 6m away -- and the checked wedge widened to the
+  whole checked side.
+- **The check was aimed at the touchline, not the pitch.** Pivoting
+  `body + 84..122 deg` put the CENTRE of the checked wedge on the flank and
+  left the striker straight ahead in the blind quadrant. That is the one
+  direction a footballer is never blind in, and it showed: CAM forward share
+  55/64 -> 48/48, CM 32 -> 18 in one match. Re-anchoring the checked wedge to
+  the attacking direction (see layer 2) restored CM to 30-35% and CAM to
+  40-50%.
+
+### The scan budget is real, not a bug (instrumented, seed 500)
+
+597 mid+CB on-ball decisions. Flight time at the receiver: unknown 40.7%
+(the first touch of a possession; treated as inspectable), <0.35s 22.6%,
+0.35-0.55s 15.9%, >=0.55s 20.8%. Under pressure 41.2%. Of the 67% of touches
+without a check, 246 were pressured, 143 came from a pass too short to look
+up from, and only 11 were blocked by the 1.1s cadence. Checked share by role:
+CB 31%, CDM 29%, CM 39%, CAM 31%. A midfielder who scans on a third of his
+touches is not under-modelled -- two thirds of receptions are pressed or
+first-time.
+
+### A/B: 3 seeds x 2 arms, in-process Hartwell City v Thornfield
+
+No exporter, no season writes, `run_match.py` fixture path. `PLOFA_ONBALL_VISION=0`
+is the identity arm. Paired means:
+
+| role | arm | passes | mean | median | comp | fwd | back | >=25m |
+|---|---|---|---|---|---|---|---|---|
+| CDM | off | 91 | 12.6m | 10.2m | 89% | 51% | 37% | 14% |
+| CDM | **on** | 95 | **11.0m** | **7.8m** | 86% | 48% | 38% | 12% |
+| CM  | off | 146 | 12.9m | 10.2m | 88% | 31% | 61% | 12% |
+| CM  | **on** | 154 | 12.5m | 10.0m | **90%** | **33%** | **57%** | 12% |
+| CAM | off | 112 | 11.5m | 8.5m | 84% | 60% | 33% | 10% |
+| CAM | **on** | **134** | **10.4m** | **7.5m** | **85%** | **45%** | **44%** | 10% |
+
+Per-seed forward share / median (CDM, CM, CAM):
+off 500 50%/11.6, 33%/10.8, 55%/9.1 - 501 54%/9.7, 32%/10.3, 64%/8.4 -
+502 49%/9.4, 28%/9.6, 60%/7.9.
+on 500 50%/6.5, 33%/10.0, 46%/7.1 - 501 43%/8.1, 30%/9.8, 40%/7.3 -
+502 51%/8.7, 35%/10.1, 50%/8.0.
+
+The CB guard holds (mean 12.6m, 9.2% >=25m on seed 500). Switches stay in the
+34-57/match band.
+
+**Selector closure, measured (seed 500, `audit3`, 2026-12-12).** After adding
+the passer-recall, naming the valve target, removing the raw-`players` keeper
+distribution fallback and un-freezing the phase engine when the keeper is
+hidden, `chosen_seen` is **False on 0.0% of stamped passes**:
+
+| role | blind passes | valve passes | passer recalls |
+|---|---|---|---|
+| CDM | 0/108 | 3 | 3 |
+| CM | 0/151 | 21 | 6 |
+| CAM | 0/120 | 1 | 8 |
+
+The valve is now a *named* exception (`fallback: "nearest"` +
+`fallback_target`), never an unnamed bypass. The remaining live issue is that
+**13.7% of CM touches see no outfield team-mate at all** and need the valve:
+that is a near-field / check-cadence tuning problem in the vision model, not a
+selector choosing an unseen man.
+
+### Football reading, and the side-effect that matters
+
+The deep midfielder now plays the short build-up game (CDM median 10.2 ->
+7.8m, completion 89 -> 86%) and the CAM gets 20% more of the ball because
+possession circulates instead of being launched. The CAM's forward share falls
+from 60% to 45%. That is the intended loss: an omniscient selector could
+always find the forward option; a real 10 receiving back-to-goal with a
+defender on him lays it off, and the forward ball comes on the touch where he
+checked or received side-on. 45/44 is what a real 10 looks like; 60/33 was the
+eye in the back of the head.
+
+**Scoring moves toward real football.** The three off-arm matches produced
+18 goals (6.0/match) from 99 shots; the three on-arm matches produced 6
+(2.0/match) from 71. (Stored feeds average 3.28 goals, 2.66 xG, 28.8 shots;
+real football is ~2.7 goals and ~26 shots.) Conversion falls from 18% to 8%,
+i.e. the omniscient selector was not just choosing prettier arrows, it was
+manufacturing high-value chances. n=3, so this is a direction, not a gate: a
+shot/xG volume run is still owed before this is called shipped.
+
+### What this does NOT fix, measured
+
+- **Vertical shape.** Pass origins are not pinned (CM x-span 103m, x-sd 20m),
+  so the "fan from one clump" look was not a positioning artifact. What is
+  real: midfield touches are compressed into the middle third (CAM 76-94% of
+  touches, final third 4-24%). A 10 who lives on the halfway line will still
+  draw a deep-playmaker map. That is a positioning/phase problem, not vision.
+- **CAM's clean-but-lower-valued forward options** (17%, see the section
+  below). Rule 1's all-far `far_val` shot veto is fixed under
+  `MID_VERTICALITY` (it now consults only a forward `best_far_fwd`).
+- **Empty-sight touches.** ~14% of CM on-ball touches (seed 500) see no
+  outfield team-mate and use the named nearest-man valve. The carrier can
+  always find *someone*, but the football is a safety lay-off rather than a
+  chosen progression; widening the near-field band or allowing a reduced
+  shoulder check under pressure is the next tuning decision.
+- **The neural brain still has its own eyes.** `NeuralDecisionBrain` is fed
+  `vision_targets`, but `situational_decision -> perception.perceive()` then
+  applies its own fixed forward cone (`PLOFA_CARRIER_FACING=0`). That double
+  filter is conservative but not unified; unifying it needs the retraining
+  corpus, not a wiring change.
+- **Set pieces are still absent from these maps** (0 in the probe), as before.
+
+### Files
+
+- `onball_vision.py` (new): `view_for`, `clear_state`, `enabled`; constants
+  `CLEAR_FOV_SCALE`, `CHECK_FOV_SCALE`, `CHECK_FLANK_RAD`,
+  `NEAR_AWARENESS_*`, `GK_AWARE_M`, `CHECK_MIN_FLIGHT_S`, `CHECK_MIN_GAP_S`,
+  `RANGE_*`.
+- `event_chain.py`: `_carrier_facing`/`_arrival_flight`, the gate before
+  phase/matrix selection, `vision_targets` through every receiver selector
+  (matrix, both wide-combo sites, `_pick_receiver`, policy fallback, soul
+  ATTACKING_PROPHET, GK distribution, through balls), the phase-target
+  visibility veto, the passer-recall, the named nearest-man valve
+  (`fallback`/`fallback_target`), the `gk_anchor` that keeps the phase engine
+  alive when the keeper is outside `GK_AWARE_M`, and the `onball_vision` stamp
+  (+`chosen_seen`).
+- `onball_vision.py`: on failure the gate degrades to the nearest few men
+  inside the near-field band (`fallback: "error"`), never to the whole squad.
+- `ball_vision.py`: `set_held_facing` (available; not used by the gate
+  because the held heading is only fed by the chase path).
+- `tests/test_onball_vision.py` (new): 10 tests - identity when off, clear
+  cone only on a short pass, near-field awareness, the back-to-goal check
+  seeing the striker, pressure forbidding the check, keeper range, range
+  scaling, shoulder alternation, body cone retention, asymmetric flank.
+- Default is now `PLOFA_ONBALL_VISION=1` (2026-12-12). Set it to `0` to get the
+  byte-identical legacy engine for A/B work.
+
+## MIDFIELD PASS MAPS: THE SHORT-BALL / TELEPORT MAP BUG (2026-12-11)
+
+Symptom: attacking-midfield pass maps do not look like football. They show a
+dense clump of 4-7m arrows around one 15m box plus a handful of 40-70m lines
+that look like teleports. Measured on the app feeds (`Jensen Alder` CDM, 53
+arrows: mean 9.9m, median 6.5m, 29 under 8m, 3 over 25m, 0 set pieces), and on
+the season census below. The renderer was cleared first: `passMap()` in
+`components/event_pitch.js` draws exactly the coordinates it is given, so the
+bug is in the DATA.
+
+### The root cause, in three measured layers
+
+1. **The value function was inverted on 2026-10-25.** `strategic_value()` is
+   `lane x (w_progress*progress + w_freedom*freedom + w_depth*depth)`. The
+   anti-striker-ball-magnet rebalance set 0.05 / 0.72 / 0.04 - an 8:1 ratio of
+   "is the receiver unmarked" over "does the ball go forward". In a possession
+   side the unmarked man is almost always BEHIND the ball (the CB/CDM the
+   opponent is happy to leave free), so the highest-valued pass on most
+   midfield touches was a short ball backward.
+
+2. **Rules 2/4/5 tested `progress` and then selected by value.** The cascade
+   computed `close_prog` / a far-lane test to decide the SITUATION was
+   forward, then passed to `max(value)` - the unmarked man behind the ball.
+   Measured over the season's 32k mid passes: 819 passes of 60m+, of which 335
+   were BACKWARD to a centre-back, stamped `counter_through_ball` /
+   `clean_build_up` / `progressive_pass`. This is the 40-70m teleport line.
+
+3. **Rule 8 (RECYCLE) is close-before-far and it is the default.** It returns
+   `best_close if best_close is not None else best_far`, so a far option can
+   never win on value. In a live 3-match decision audit (1,582 mid touches) a
+   clean far option existed on 82-90% of touches yet a sub-15m ball was chosen
+   on 57-72% of them, and rule 8 was the decision on 57-75% of touches.
+
+Layer 2 also explains why the final third looked empty in the 2026-12-08
+clearance work: the ball could not be played INTO the front line, only back.
+
+### The fix (`attacking_matrix.py`, `PLOFA_MID_VERTICALITY=0` restores 2026-12-10)
+
+- Weights 0.05 / 0.72 / 0.04 -> **0.16 / 0.60 / 0.08**. Progression is still
+  the smaller term (the false-nine funnel stays fixed) but a clean 20m ball now
+  competes with a 6m square one. `strategic_value()` reads `MATRIX_WEIGHTS`
+  directly, so the two can no longer drift apart.
+- Rules 2/4/5 select from the option set that satisfies their own trigger
+  (`best_far_fwd` / `best_close_fwd`, `progress >= 0.62` = ~3.6m forward) and
+  gate on THAT option's lane and value, instead of on the max over all far
+  options.
+- Rule 8 gets a bounded forward override: a clean (lane >= 0.55) far option
+  that is 0.12 more progressive and worth >= 85% of the best close ball wins.
+  Tunable: `PLOFA_FWD_LANE` / `PLOFA_FWD_PROGRESS` / `PLOFA_FWD_MARGIN`.
+- Regression test **P8b** (`tests/test_attacking_matrix.py`) pins the bug
+  class: a rule stamped forward must return a receiver AHEAD of the carrier.
+  It fails on 860c6ec (returned a teammate at x=40 for a carrier at x=60,
+  reason `counter_through_ball`).
+
+### A/B (Hartwell City v Thornfield, same seed, one match per arm, no export,
+no season state)
+
+| arm | seed | CDM fwd/mean | CM fwd/mean | CAM fwd/mean | goals |
+|-----|------|--------------|-------------|--------------|-------|
+| pre-fix  | 500 | 36% / 12.5m | 31% / 11.4m | 30% / 9.0m | 0-1 |
+| vertical | 500 | **50% / 11.9m** | 33% / 13.0m | **55% / 11.4m** | 5-2 |
+| pre-fix  | 501 | 42% / 12.6m | 22% / 13.1m | 25% / 11.9m | 1-1 |
+| vertical | 501 | **54% / 12.9m** | 32% / 13.8m | **64% / 12.8m** | 4-0 |
+
+Medians moved with it (seed 500: CDM 8.4->11.6m, CAM 5.7->9.1m). Completion
+86-91% vs 89-94% pre-fix (expected: more forward balls into contact). Team
+switches 44-54/match in both arms. The CB 12.7m / 14% guard from the CB-switch
+work holds (13.7-13.9m, 13-16% >=25m).
+
+### The remaining backward share is GEOMETRY, not selection (measured)
+
+Same instrumented match, wrapping `_build_options` and joining the option set
+to every pass by (carrier, x, y):
+
+| pos | non-fwd passes | a forward option existed | a CLEAN one (lane>=0.55) |
+|-----|----------------|--------------------------|--------------------------|
+| CDM | 46 | 48% | 11% |
+| CM  | 101 | 38% | 7% |
+| CAM | 54 | 57% | 24% |
+
+62% of CM's backward balls had NO forward receiver at all; only 7% had a clean
+one. The chosen non-forward option's mean value is 0.53 (CM), i.e. the
+low-value "nothing on" recycle, not the old 0.72 unmarked-CB ball. So CM's
+32% forward share is the opponent's block, not a bug: do not "fix" it by
+forcing the ball through lane 0. What is left worth attacking is the CAM's
+17% clean-but-lower-valued forward options (and rule 1's shot veto, which
+still consults the ALL-far `far_val`, so an unmarked CB 70m behind can
+suppress a good shot).
+
+### Scoreline side-effect: NOT yet gated
+
+The two tuned matches totalled 7 and 4 goals. The incumbent season feeds
+average 3.28 goals, 2.66 xG, 28.8 shots, with 41% of matches at 4+ goals and
+9% at 6+, so both results sit inside the existing distribution - but n=2. A
+shot/xG volume gate (3 seeds x 2 arms) is the next step before this is
+considered shipped for the app. No fixture or season file was regenerated:
+`Natrican v Rodice` and every stored feed are untouched, and the A/B runs use
+`run_match.py`'s Hartwell/Thornfield path with the exporter off.
+
+### Files
+
+- `attacking_matrix.py`: `MID_VERTICALITY` block (weights + `strategic_value`
+  reading the dict), `FORWARD_RULE_MIN_PROGRESS`, `_fwd_far`/`_fwd_close`
+  selection in rules 2/4/5, `FORWARD_OVERRIDE_*` + rule 8 override.
+- `tests/test_attacking_matrix.py`: P8b.
+- `event_chain.py` checkpoint 33 (structure-chosen far receiver resolved as a
+  lofted ball / switch) came from the CB-switch work and is what turns the new
+  far options into a real flighted pass instead of a ground ball.
+
 ## CLEARANCE VOLUME: CONCENTRATION SOLVED, VOLUME NOT (2026-12-07)
 
 Question: can a player reach Chris Richards' 18 clearances in a game? Three
