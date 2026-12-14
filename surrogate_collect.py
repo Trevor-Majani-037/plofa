@@ -520,11 +520,23 @@ def _situational_blocks(player, x, y, teammates, defenders,
         pass
     try:
         from possession_phases import possession_phase_for
+        from situational_context import plan_tail
+        from player_state import player_team
 
         phase = possession_phase_for(x, y, attacks_right)
         pid = _phase_index(phase)
         out["phase"] = int(pid)
-        out["plan"] = _teacher_forced_plan(pid)
+        # THE PLAN INPUT IS WHAT RUNTIME FEEDS, NOT THE ANSWER (2026-12-14).
+        #
+        # This used to write `_teacher_forced_plan(pid)`: a one-hot of the
+        # engine's own phase with confidence 1.0.  At inference the block is
+        # `TeamPlan.summary()` - a hysteretic, 0.5-0.99 confidence vector that
+        # is all zeros on the first touch of a possession.  Training the plan
+        # head on a certainty the engine never supplies is the exposure gap;
+        # measured in AGENTS.md as an 18.1-pt mean intent shift when the block
+        # is zeroed.  `phase` remains the TARGET (what the head should learn);
+        # only the INPUT is un-forced.
+        out["plan"] = plan_tail(position_engine, player_team(player))
     except Exception:
         pass
     return out

@@ -94,7 +94,7 @@ SITUATION_D = STATE_D + ROLE_D + MEMORY_D + PLAN_D  # 57
 U_D = EMBED_D + SITUATION_D  # 32 + 57 = 89
 Q_D = SITUATION_D  # 57
 
-SCHEMA = "v5_situational"
+SCHEMA = "v6_situational"
 
 INTENT_LABELS = [
     "PROGRESSIVE_PASS", "SAFE_PASS", "THROUGH_BALL", "SWITCH",
@@ -181,7 +181,11 @@ class SituationalBrain:
     No internal state between calls — the recurrent state h is passed in/out.
     """
 
-    SCHEMA = "v5_situational"
+    #: v5 = 47-d (role width 9, the truncated era).  v6 = 57-d (role width 19,
+    #: the full ROLE_D menu).  The width is part of the schema, not a detail:
+    #: the v5 loader silently sliced 10 WING features off, and that is exactly
+    #: how the truncation survived unnoticed.
+    SCHEMA = "v6_situational"
 
     def __init__(
         self,
@@ -501,6 +505,9 @@ class SituationalBrain:
                     "training_method", "bptt_situational"),
                 "role_family": (self.meta or {}).get("role_family"),
                 "role_features": (self.meta or {}).get("role_features"),
+                # Provenance, so a file cannot claim v5 while carrying 57
+                # inputs (or the reverse).
+                "input_size": int(self.w["w_q"].shape[0]),
             },
             "weights": weights,
         }
@@ -522,6 +529,22 @@ class SituationalBrain:
         if brain.w_q is None:
             brain._init_attention_weights()
         brain._init_gru_weights()
+        # THE WIDTH IS PART OF THE CONTRACT (2026-12-14).
+        #
+        # `forward_logits` derives the role width from w_q and silently pads
+        # or slices the live 19-wide block to fit.  That is how the shipped
+        # 47-d brain lost ten WING features without anyone noticing: a slice
+        # does not warn.  Allow only the two widths that correspond to a
+        # declared schema, and fail loudly on anything else.
+        if brain.w_q is not None:
+            situation_in = int(brain.w_q.shape[0])
+            role_width = situation_in - (STATE_D + MEMORY_D + PLAN_D)
+            if role_width not in (9, ROLE_D):
+                raise ValueError(
+                    f"{path}: situation input {situation_in} implies role "
+                    f"width {role_width}; only 9 (v5) or {ROLE_D} (v6) are "
+                    f"valid. Refusing to load a brain that would silently "
+                    f"pad or slice its role block.")
         return brain
 
     def _init_attention_weights(self) -> None:

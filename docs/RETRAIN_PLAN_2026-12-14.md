@@ -475,10 +475,25 @@ Write `tools/ops/audit_corpus_v9.py` (or extend the existing corpus census):
 | intent coverage | every action in each family's `ROLE_INTENTS` appears; `SHOOT` present for AM/ST/WING |
 | plan input | confidence < 1.0 on ≥ 50 % of rows; all-zero plan on first touches |
 | facing spread | `facing_deg` not constant; `checked` true on 15-45 % of touches |
+| singleton loss | touches lost to the `< 2 steps` rule, per family, ≤ 20 % |
 | duplicates | no sequence key collision across chunks |
 
 **Exit:** audit passes, or the collection is extended/fixed. Do not train on a
 corpus that fails this.
+
+> **A second cause of the creator starvation (found 2026-12-14).**
+> `_emit_sequence` returns early when `len(chunk) < 2`
+> (`surrogate_collect.py:~2262`), so **every isolated touch is discarded**. The
+> grouping gap is `SEQUENCE_ORDER_GAP = 20` *global* decisions. A CAM or winger
+> who touches the ball once every ~25 decisions therefore produces only
+> singletons and contributes **zero** training steps — while a centre-back
+> strings touches together and contributes many. The v8 diet (AM 34 steps,
+> WING 101) is partly this rule, not just match volume.
+>
+> For v9, either count the dropped touches per family in the audit and require
+> ≤ 20 %, or let 1-step sequences through (BPTT handles length 1; the GRU starts
+> from zeros). Do not change both this and the collection volume in the same
+> run without recording both numbers.
 
 ---
 

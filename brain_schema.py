@@ -50,6 +50,7 @@ SENSOR_SCHEMAS = (
     "v3_tactics_context", # 24-d + role block (7/8) + tactics-context block (12)
     "v4_offball_cert",    # off-ball 24-d + ball-certainty slot (25-d, press gate)
     "v5_situational",     # 24-d + role (9) + memory (8) + plan (6) = 47-d, attention + GRU + plan head
+    "v6_situational",     # 24-d + role (19) + memory (8) + plan (6) = 57-d, full ROLE_D menu
 )
 NORMALIZATION_VERSIONS = ("v1",)  # input normalization families
 DNA_SCHEMAS = ("v1",)             # DNA attribute families
