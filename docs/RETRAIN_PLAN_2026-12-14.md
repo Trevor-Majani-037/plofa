@@ -17,17 +17,39 @@ matches the world the engine feeds it:
 * its 24-d state was recorded **before** slots 2-3 became goal geometry;
 * its role block is **9 floats**, so every role feature after the ninth is
   computed at runtime and then silently sliced off;
-* its attention tokens were built from a **forward cone over the full squad**,
-  while the live path now builds them from the **on-ball vision gate**;
+* its attention tokens were built before the on-ball vision gate existed;
 * its plan input was **teacher-forced** (one-hot, confidence 1.0) while runtime
   feeds the hysteretic `TeamPlan` (0.5-0.99, all zeros on a first touch);
+* it was collected through a decode bug that hardcoded `attacks_right=True` and
+  scoreline 0-0, so away-team frames are mirrored (the fix's own docstring,
+  `surrogate_collect.py:348-357`, records it);
 * its shot read-outs are a **sidecar** fitted against synthetic states, and its
   plan head has never been measured against the engine phase it is trying to
   predict.
 
-Retraining without fixing those five things would produce another model that is
-correct in the lab and wrong on the pitch. This plan fixes the data path first,
-proves parity with a test, and only then spends compute on weights.
+Retraining without fixing those things would produce another model that is
+correct in the lab and wrong on the pitch.
+
+### 0.1 Minimum path to a first training run (re-assessed 2026-12-14)
+
+An earlier reading of the code overstated the work. The collector and the live
+path share the same `perceive()` call over the same gated list (see D3), so
+there is **no scene parity work blocking a first run**. What genuinely blocks:
+
+| # | change | cost | why it is required |
+|---|---|---|---|
+| 1 | schema bump: `SCHEMA = "v6_situational"` in both places, `SENSOR_SCHEMAS`, `ARCH_BY_KIND[(3,"situational")] = (57,89,32,14)`, load-width assertion | ~30 min | a 57-wide brain today declares itself v5 and the registry expects 47 |
+| 2 | plan input: collector records `situational_context.plan_tail(...)` instead of `_teacher_forced_plan(...)`; keep `phase` as the target | ~1 h | D4 is a real train/serve skew |
+| 3 | collect a fresh, balanced corpus (vision ON) | 2-6 h | the v8 corpus cannot be loaded (`role width 9 != 19`) and is mirrored |
+| 4 | surrogate refit on the fresh raw pairs | 1-2 h | the shipped surrogate was fitted on the mirrored corpus |
+| 5 | distill → `brains_v9/` | 1-3 h | — |
+| 6 | the §6 gates | ~1 day | never skipped |
+
+**That is ~1.5-2 days, not 4-6.** The Phase 1 refactor (§4) is still the right
+engineering — one gate, one scene, recorded tensors — but it is **no longer a
+prerequisite**, and doing it first would delay a measurement that can settle
+the question. The plan keeps the refactor as Phase 1b (post-first-run) and the
+gates as non-negotiable.
 
 **Non-negotiables (carried from the repo's own rules):**
 
@@ -132,14 +154,28 @@ Messi defender-prediction and efficiency blocks, `role_features.py:155-160`)
 are computed on every touch and thrown away. This is not a tuning loss; it is
 10 of 19 inputs missing for the most explosive role.
 
-**D3 — two gates, and the corpus used neither.** Live path:
-`event_chain` gates to `vision_targets` (`onball_vision.view_for_scene`) and
-passes those as `teammates`; `situational_decision` then calls `perceive()`
-again with its own role cone (and, in `legacy` mode, `mind.perceive`'s 2+2
-frame). Collector: `surrogate_collect._snapshot_decide` calls `perceive()` on
-the **full** squad with the **forward** cone (`surrogate_collect.py:423`) and
-builds tokens from that scene (`_situational_blocks`, `:477`). So the training
-scene is a third thing: forward cone, full squad, no carrier facing.
+**D3 — two gates in the live path, but the collector mirrors them.**
+CORRECTED 2026-12-14 after reading the call sites (the earlier version of this
+document said the collector used the full squad; it does not).
+
+* `event_chain` gates to `vision_targets` (`onball_vision.view_for_scene`) and
+  passes them as `teammates` (`event_chain.py:2416-2422`).
+* `situational_decision` calls `perceive()` **again** on that list with the
+  role FOV cone and `facing=None` by default (`situational_decision.py:329-334`),
+  so the net sees the *intersection* of the gate and the cone. That is the
+  "two filters, one pair of eyes" note in `AGENTS.md`.
+* The collector patches `NeuralDecisionBrain.decide`, so `args[2]` is that
+  **same gated list**, and it calls the **same** `perceive()` with the same
+  config, the same `_player_score_diff`, the same `team_possession=True`, and
+  the same `facing=None` (`surrogate_collect.py:405-413`). Tokens, role,
+  memory and the 24-d state therefore match the live ones.
+
+So D3 is **not** a training/serving skew. It is a modelling flaw (two cones)
+that both paths share. The one real divergence: if `PLOFA_CARRIER_FACING` is
+armed, the live path passes that facing and the collector does not.
+
+Consequence: Phase 1 (§4) is **hygiene and a design fix, not a correctness
+gate**. It can be deferred. See §0.1.
 
 **D4 — plan exposure gap.** `_situational_blocks` teacher-forces the plan block
 to `one_hot(engine_phase)` with confidence 1.0 and `has_plan = 1.0`
@@ -224,11 +260,17 @@ only the planning docs.
 
 ---
 
-## 4. Phase 1 — one gate, one scene (the code work; 1-2 days)
+## 4. Phase 1 — one gate, one scene (post-first-run refactor; 1-2 days)
+
+**Sequencing changed 2026-12-14:** this phase is no longer a prerequisite for
+training (see §0.1). Do it after the first v9-A run has been gated, or before
+the *second* retrain. It is still the correct end state — one gate, one scene,
+tensors recorded rather than reconstructed — because the double cone is a
+modelling flaw, and because a collector that copies the live tensors cannot
+drift again.
 
 This phase changes **no weights** and must be provably behaviour-neutral when
-the vision kwarg is absent. That property is what lets it land before the
-corpus work.
+the vision kwarg is absent. That property is what lets it land independently.
 
 ### 1a. A `VisionContext` passed from the chain to the brain
 
