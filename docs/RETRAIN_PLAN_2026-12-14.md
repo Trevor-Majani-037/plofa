@@ -73,6 +73,36 @@ proves parity with a test, and only then spends compute on weights.
   `[0.950667, 0.602794, 0.950667, 0.602794, ...]`).
 * header says `matches_completed: 0` (stale; the data predates that counter)
 
+**The diet by family — this is the reason the creators create nothing:**
+
+| family | sequences | steps | share |
+|---|---:|---:|---:|
+| CB | 430 | 1,696 | 28.1 % |
+| GK | 287 | 1,346 | 22.3 % |
+| CM | 413 | 1,319 | 21.9 % |
+| FB | 269 | 783 | 13.0 % |
+| DM | 146 | 474 | 7.9 % |
+| ST | 81 | 279 | 4.6 % |
+| WING | 47 | 101 | 1.7 % |
+| **AM** | **14** | **34** | **0.6 %** |
+
+Defenders + keeper are **63 %** of the training set; the whole attacking third
+is **6.9 %**. The CAM brain — the role the engine relies on to create — was
+trained on **34 touches**, and the WING brain on 101. No hub behaviour, no
+creation volume, no "feed the best creator" can be learned from that.
+
+The argmax mixes confirm the roles *are* learned, and confirm the thin ones are
+thin: CB `PROTECT_POSSESSION` 41.7 % / `THROUGH_BALL` 26.0 % (n=1,696); LB
+`PROGRESSIVE_PASS` 42.1 % / `CROSS` 16.2 % (n=390); ST `SHOOT` 17.2 % (n=267);
+CAM `SHOOT` 32.4 % (**n=34**). The CB's 26 % `THROUGH_BALL` deserves a look
+before v9 trains on the same distribution.
+
+**The v8 corpus can no longer be loaded.** `situational_distill.load_sequences`
+→ `Sequence.check()` rejects `role width 9 != ROLE_D (19)`. This is a second,
+independent confirmation of D2: the shipping corpus and the shipping loader have
+already drifted apart. A retrain must regenerate the corpus; there is no
+"just re-run distill on v8" escape hatch.
+
 ### 1.3 The on-ball vision result that makes this urgent
 
 From `AGENTS.md` (2026-12-11/12) and the seed-500 audit:
@@ -364,9 +394,12 @@ the new parity test; `PLOFA_ONBALL_VISION=0` hash unchanged; no file under
 * Collection seeds: **700-739** (disjoint from every gate seed).
 * Target: **20-30 matches**, chunked (the collector resumes; never restart a
   crashed chunk — `surrogate_collect.py:1192,2275`).
-* Volume target: **≥ 12,000 steps** (2× v8) and **≥ 600 steps per family**;
-  ST/CF/WING ≥ 1,200 each; every role's signature action (SHOOT for ST/CF,
-  THROUGH_BALL/PROGRESSIVE for AM, CROSS for WING/FB) ≥ 8 real samples.
+* Volume target: **≥ 12,000 steps** (2× v8), **≥ 1,200 steps for every
+  family**, and **≥ 2,000 for AM and WING** (v8 had 34 and 101 — the roles
+  that create are the roles the old corpus starved). No family may be under
+  **8 %** of the total; if it is, the collection is extended, not the bar
+  lowered. Every role's signature action (SHOOT for ST/CF, THROUGH_BALL /
+  PROGRESSIVE for AM, CROSS for WING/FB) ≥ 8 real samples.
 * Write to `brains_trainer/corpus_v9_a.sequences.json` and
   `brains_trainer/corpus_v9_a.raw.json`. Never the v8 files.
 
@@ -393,7 +426,8 @@ Write `tools/ops/audit_corpus_v9.py` (or extend the existing corpus census):
 |---|---|
 | role width | 19 on every sequence |
 | state | slots 2-3 differ from 0-1 on ≥ 95 % of rows (goal geometry present) |
-| steps / family | ≥ 600; ST/CF/WING ≥ 1,200 |
+| steps / family | ≥ 1,200 every family; AM and WING ≥ 2,000; no family < 8 % |
+| creation diet | AM + WING + ST together ≥ 35 % of steps (v8: 6.9 %) |
 | empty token set | ≤ 8 % (v8: 6.9 %; current live CM empty-sight 13.7 %) |
 | men per decision | mean 4-7, max ≤ 16 |
 | intent coverage | every action in each family's `ROLE_INTENTS` appears; `SHOOT` present for AM/ST/WING |
@@ -636,6 +670,126 @@ the 7-seed gate.
 
 ---
 
+## 13. After v9 — the teammate model (v10, not part of the retrain)
+
+**Status: design + baseline, deliberately NOT bundled into v9.** It changes the
+objective the corpus is judged against, so running it in the same window as the
+retrain would make the result unattributable. v9 answers "can the brain read the
+world it is fed"; v10 answers "does the team know who its creator is".
+
+### 13.1 The honest baseline (measured, 2026-12-14, `season_stats.json`)
+
+26/27 season, 126 matches (14 per team), 373 players. Chances created =
+shot assists + goal assists (`chance_creation.py`).
+
+| metric | sim | real reference |
+|---|---:|---|
+| chances created per **team-match** | **7.23** | ~10 (Opta key passes + assists) |
+| best team (Lige-8) per team-match | 13.6 | 13-15 for an elite side |
+| CAM per 90 | 1.14 | 2.5-3.0 for an elite creator |
+| WING per 90 | 0.80 | 1.2-1.8 |
+| **ST per 90** | **0.56** | 1.0-1.5 |
+| **FB per 90** | **0.82** | 0.5-0.9 |
+| league leader | 30 in 1,001 min (2.70/90) | ~1.1-1.3/90 (40-45 a season) |
+| top-1 share of team chances | 11-16 % | 10-15 % |
+| top-3 share | 31-39 % | 30-40 % |
+
+Read that carefully: the **leader is not under-producing per 90** — he is on
+pace for ~73 over 34 games, well above the real record. The failures are
+elsewhere:
+
+1. **Team volume is ~30 % low** (7.23 vs ~10).
+2. **The role order is inverted**: full-backs create as much as wingers, and
+   the striker is 8th of 10 outfield roles.
+3. **No floor for the creator.** The league's best creator (CAM, passing 99,
+   vision 86, overall 91.6) game by game: `0, 5, 2, 0, 3, 7, 6, 0, 1, 1, 2, 0,
+   1, 2`. **Four zeros in fourteen** (29 %), three games of 5+. A 91.6-rated
+   creator with a 99 passing rating should not be able to see 0 chances because
+   the ball never reached him. That is the "nobody knows Bruno is the creator"
+   fingerprint, and it is a *distribution* problem, not a volume problem.
+
+### 13.2 What already exists (do not rebuild it)
+
+`attacking_matrix.py` already contains the exact hook:
+
+* `w_creator` (`MATRIX_WEIGHTS`, line 96) — a receiver-side hub term, applied
+  only in the attacking third, `PLOFA_CREATOR_BIAS`, **default 0.0**.
+* `_creator_weight(tm)` (line 218) — today: receiver's own `mental.vision` DNA
+  × a position factor (`_CREATOR_ROLE_FACTOR`). It is a **scaffold**, and the
+  docstring says so.
+* `_creator_form` (line 228) — if anything writes that attribute on a player,
+  it wins outright. **Nothing writes it today.** That is the missing piece.
+* `creator_probe()` / `reset_creator_probe()` (lines 197-215) — options,
+  biased options, mean/max weight. The measurement harness is already there.
+
+So the job is not "add a hub weight". The job is **give `_creator_form` a real,
+persisted value and gate it**.
+
+### 13.3 The design (bounded, learned, not glazed)
+
+A three-part loop, all outside the neural brain:
+
+1. **Observation.** The season layer already computes per-player chances created
+   (`chance_creation.py` → `season_stats.json`). Add a rolling per-90 over the
+   last N matches (N=6), shrunk toward a role prior
+   (`ROLE_INTENTS`-derived: AM/WING > CM > FB > CB) with a pseudo-count of ~3
+   matches. That is `_creator_form` ∈ [0,1].
+2. **Reputation.** Persist the team's ranking in `season_state.json` (the
+   `players` block already exists), so it survives the match and improves
+   across a season — "the team has learned who creates". In-match, blend 70 %
+   season reputation / 30 % this-match output so a hot game is recognised
+   without whiplash.
+3. **Routing.** `w_creator * f(reputation)` in the matrix's existing
+   attacking-third term, where `f(r) = r^0.7` (diminishing) and the bonus is
+   **capped at 1.6× the receiver's base score**. Only over **seen, unpressed**
+   receivers. A clear shooting chance still vetoes the extra pass.
+
+**Anti-glazing rules (these are the point, not an afterthought):**
+
+* hard cap: no player may receive more than **24 %** of his team's completed
+  passes (measured today: leaders sit at ~16 %);
+* the bonus is **zero outside the attacking third** — build-up is not a
+  popularity contest;
+* reputation **decays** (×0.98 per match) and is rebuilt from output, so it
+  cannot ratchet;
+* a player who is marked out of the game does not get forced the ball: the
+  freedom term still has veto power through the cap.
+
+### 13.4 Gates (run exactly like §6; two processes, 7 seeds)
+
+First, **measure the incumbent**: `PLOFA_CREATOR_BIAS=0` vs `=0.15` vs `=0.25`,
+3 arms, 7 seeds, with `creator_probe()` wired into the match summary. Promote
+only if **all** of:
+
+| metric | pass |
+|---|---|
+| team chances / team-match | 7.2 → **9.0-11.0** |
+| best creator's zero-chance games | 29 % → **≤ 15 %** |
+| best creator chances / 90 | 2.7 → **2.8-3.4** (not 5+) |
+| top-1 share of team chances | 16 % → **19-24 %** |
+| top-1 share of team passes | ≤ **24 %** (the anti-glaze cap) |
+| FB share of team chances | 21 % → **12-16 %** |
+| ST share of team chances | 10 % → **17-22 %** |
+| goals, xG, shots | inside the §6.3 bands, **not lower** |
+
+If the bonus raises chances but the leader's pass share breaks 24 %, the weight
+is too high — lower it, do not remove the cap.
+
+### 13.5 Explicitly out of scope
+
+* **No teammate model inside the neural net in v10.** Feeding "who is the
+  creator" as a tensor feature is v11, and only if the scalar version is gated
+  and measured. A scalar is auditable; a learned reputation vector inside a
+  32-d GRU is not.
+* **No per-pair chemistry as a pass score.** `squad_chemistry.py` already
+  produces multipliers for pass success and composure; stacking a second
+  chemistry term onto receiver choice would double-count it.
+* **Do not touch `manager_perception.perceive_key_player_available`.** It
+  identifies a designated key player for *manager* decisions (marking, game
+  management). It is not a teammate model and must not become one.
+
+---
+
 ## Appendix A — file map (line anchors as of 2026-12-14)
 
 | concern | file | anchor |
@@ -713,3 +867,44 @@ $env:PLOFA_BRAIN_DIR='brains_v9'; .\.venv\Scripts\python.exe -m tests.gate_token
 header of each before running. `real_match_gate.py` is the defensive-brain gate
 and may need a brain-kind argument; use `tests/gate_token_source.py` as the
 copy-paste template for the situational A/B.)*
+
+## Appendix D — how runs and roles actually work today
+
+Written because "are runs generated by the engine or by the players" has a
+precise answer, and guessing it leads to rebuilding something that already
+exists (or to a mechanic that fights the engine).
+
+### D.1 Runs are generated by the engine, per role
+
+* `position_engine.striker_run_targets` (line 3750) — ST/CF only, returns
+  `(blend, tx, ty, mode)` with mode `behind` / `hold` / `box`, applies Law-11
+  offside, and keys its coin on `(team, striker, minute)` so it is reproducible.
+* `position_engine.offball_run_targets` (line 3906) — every non-striker run:
+  wide (including full-back advance), CM, and the CAM pocket roam.
+* Steering weights: `STRIKER_RUN_BLEND = 0.30`, `OFFBALL_RUN_BLEND_WIDE = 0.30`,
+  `OFFBALL_RUN_BLEND_MID = 0.28`, CAM pocket pull used as-is.
+  `STRIKER_RUNS_LIVE` and `OFFBALL_RUNS_LIVE` are both `True`.
+* `run_tracking.py` is a **logger**, not a generator: it classifies 10 Hz
+  segments post hoc into advance / overlap / underlap / far_side / forward /
+  support for analytics.
+* **No player decides to make a run.** The engine moves him along a role
+  target; the carrier sees only geometry (`entity_tokens`), never "he is making
+  a run for me". So "runs are generated by the engine from role + ball
+  geometry, not by player understanding" — and a teammate model would not
+  create runs unless it also fed the run engines.
+
+### D.2 Roles exist, are learned, and are not enforced
+
+* Position → family (`ROLE_FAMILY`), per-family sensor menu (`MENU_NAMES`,
+  `V2_ROLE_D`), intent vocabulary (`ROLE_INTENTS`, `ROLE_ONLY_INTENTS`), plus
+  role behaviour engines wired into `event_chain`/`position_engine`
+  (winger / fullback / midfielder / striker).
+* The v8 argmax mixes (§1.2) prove the vocabulary is learned: CB never picks
+  CROSS or SHOOT, LB picks CROSS 16 %, ST picks SHOOT 17 %.
+* **But the live sampler is unmasked**: `situational_decision` calls
+  `_sample_from_probs(probs, temperature)` over all 10 intents, and
+  `situational_brain.py` imports `ROLE_INTENTS`/`ROLE_ONLY_INTENTS` (lines
+  48-49) without ever using them. Role discipline in the shipped net comes from
+  the corpus, not from a runtime guard. If a v9 brain ever puts mass on an
+  impossible action, nothing stops it. Add the mask as part of Phase 1
+  (§4.1b) if the audit shows any out-of-role argmax on held-out data.
