@@ -312,6 +312,20 @@ have - so the rung-2 gate must carry the share row and the cap is added only
 if that row shows glazing. The 7-seed x 2-arm gate (w = 0.10 first step) is
 still owed; the armed path has never been match-gated.
 
+**Gate result (2026-12-17, 7 seeds x 2 arms, w = 0 vs 0.10,
+`brains_v9/_gate_rung2_w010`): INERT at the first step - do NOT raise w.**
+99 blend-eligible passes, **2 applied (2.0 %)** against the 15-40 % target.
+Completion 85.97 % vs 85.31 %, xG 2.65 vs 2.78, goals 2.00 vs 2.29 (both arms
+under the goal floor), top passer share 15.3 % (cap 24 % - no glazing),
+paired GD 1 better / 2 worse / 4 level. Signature: raw 0.861 vs 0.813,
+role-residual 0.230 vs 0.145 - BOTH under the 0.281 season baseline, and with
+two changed receivers the arm difference is cascade noise, not style. Read
+against the pre-registered rules: < 15 % means "w too low" by one rule, but
+the falsifier says do not raise w when xG does not improve and stability stays
+under the baseline. The two agree on the diagnosis: `_find_target` is rarely
+within 1/(1+w) of the matrix's best option, so the PREFERENCE SOURCE is the
+lever, not the weight - the pointer head (option 2) is next.
+
 **Falsifier:** if completion and xG are flat but signature stability stays
 ~0, the players are not becoming individuals — the average is just moving. Stop
 and diagnose the preference term; do not raise `w`.

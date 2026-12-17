@@ -334,9 +334,14 @@ def run_one(arm: str, seed: int, full: bool = False) -> Dict[str, Any]:
 
     clear_registry()
     clear_minds()
+    positions: Dict[str, str] = {}
     for side in (home, away):
         for p in side["squad"]["starters"]:
             register_mind(p.name, PlayerMind())
+            positions[p.name] = getattr(p, "position", "") or ""
+    for side in (home, away):
+        for p in side["squad"].get("substitutes") or []:
+            positions.setdefault(p.name, getattr(p, "position", "") or "")
     set_cognition(True)
     engage_mind_observer()
 
@@ -345,6 +350,42 @@ def run_one(arm: str, seed: int, full: bool = False) -> Dict[str, Any]:
     probe.uninstall()
 
     events = list(result.timeline)
+    # Pass-level stream for the signature-stability metric (rung 2): the
+    # aggregates below cannot answer "is his receiver choice a stable style",
+    # so every completed pass records who played it, who received it, the
+    # forward displacement in the ATTACKING frame, the end point and the
+    # distance.  Compact (4 floats per pass), and read offline by
+    # tools/diag/_diag_signature_stability.py's binning.
+    passes = []
+    blend = {"n": 0, "applied": 0}
+    for e in events:
+        if _event_name(e) != "PASS":
+            continue
+        # The blend tally covers EVERY pass, completed or not: a changed
+        # receiver on a failed pass still changes the match, and counting
+        # only completions under-reports the difference rate.
+        md = getattr(e, "metadata", None) or {}
+        td = md.get("target_deference") or {}
+        if isinstance(td, dict) and td.get("mode") == "preference_blend":
+            blend["n"] += 1
+            if td.get("applied"):
+                blend["applied"] += 1
+        if not getattr(e, "outcome", False):
+            continue
+        recv = getattr(e, "secondary_player", None)
+        sx, sy = getattr(e, "location_x", None), getattr(e, "location_y", None)
+        ex, ey = getattr(e, "end_x", None), getattr(e, "end_y", None)
+        if not recv or None in (sx, sy, ex, ey):
+            continue
+        dx = float(ex) - float(sx)
+        if getattr(e, "team", "") != HOME:
+            dx = -dx          # the away side attacks left: mirror the frame
+        passes.append([
+            getattr(e, "team", ""), getattr(e, "player", ""), recv,
+            round(dx, 2), round(float(ey), 2),
+            round(float(((float(ex) - float(sx)) ** 2
+                         + (float(ey) - float(sy)) ** 2) ** 0.5), 2),
+        ])
     return {
         "arm": arm,
         "seed": seed,
@@ -363,6 +404,9 @@ def run_one(arm: str, seed: int, full: bool = False) -> Dict[str, Any]:
         "home": _tally(events, HOME),
         "away": _tally(events, AWAY),
         "intents": dict(probe.intents.most_common()),
+        "passes": passes,
+        "blend": blend,
+        "positions": positions,
     }
 
 
@@ -378,21 +422,73 @@ def _child_cmd(arm: str, seed: int, dump: str, full: bool = False) -> List[str]:
     return cmd
 
 
+def _parse_arms(spec: str):
+    """`--arms` accepts `dir` (label = dir) or `label=dir`.
+
+    The second form is what a KNOB A/B needs: two arms that differ only in an
+    environment variable (e.g. PLOFA_RECEIVER_BLEND_W) over the SAME brain
+    directory.  Without a distinct label the two runs would share one dump
+    file name and the second would silently overwrite the first.
+    """
+    labels: List[str] = []
+    dirs: Dict[str, str] = {}
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        label, _, d = part.partition("=")
+        labels.append(label)
+        dirs[label] = d or label
+    return labels, dirs
+
+
+def _parse_arm_env(spec: str) -> Dict[str, Dict[str, str]]:
+    """`label:ENV=VAL;label:ENV=VAL`, or the same thing as JSON.
+
+    The plain form exists because PowerShell strips the double quotes out of a
+    JSON argument passed to a native command (`{\"a\": 1}` arrives as `{a: 1}`)
+    - a gate command that only works from one shell is a trap.
+    """
+    if not spec:
+        return {}
+    spec = spec.strip()
+    if spec.startswith("{"):
+        return json.loads(spec)
+    out: Dict[str, Dict[str, str]] = {}
+    for part in spec.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        label, _, kv = part.partition(":")
+        key, _, val = kv.partition("=")
+        out.setdefault(label.strip(), {})[key.strip()] = val.strip()
+    return out
+
+
 def _run_grid(arms: List[str], seeds: List[int], out_dir: str,
-              jobs: int, full: bool = False) -> Dict[str, List[Dict[str, Any]]]:
+              jobs: int, full: bool = False,
+              arm_dirs: Dict[str, str] = None,
+              arm_env: Dict[str, Dict[str, str]] = None,
+              ) -> Dict[str, List[Dict[str, Any]]]:
     os.makedirs(out_dir, exist_ok=True)
     todo = [(a, s) for s in seeds for a in arms]
     results: Dict[str, List[Dict[str, Any]]] = {a: [] for a in arms}
     running: List[tuple] = []   # (proc, arm, seed, dump_path)
+    arm_dirs = arm_dirs or {}
+    arm_env = arm_env or {}
 
     def _spawn(arm: str, seed: int):
         dump = os.path.join(out_dir, f"_{arm.replace(os.sep, '_')}_{seed}.json")
         env = dict(os.environ)
-        env["PLOFA_BRAIN_DIR"] = arm
+        env["PLOFA_BRAIN_DIR"] = arm_dirs.get(arm, arm)
+        for k, v in arm_env.get(arm, {}).items():
+            env[str(k)] = str(v)
         env["PLOFA_ONBALL_VISION"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         env.pop("PLOFA_PLAYER_LEARNING", None)
-        proc = subprocess.Popen(_child_cmd(arm, seed, dump, full), env=env,
+        proc = subprocess.Popen(_child_cmd(arm_dirs.get(arm, arm), seed, dump,
+                                           full),
+                                env=env,
                                 cwd=os.path.dirname(os.path.dirname(
                                     os.path.dirname(os.path.abspath(__file__)))),
                                 stdout=subprocess.DEVNULL,
@@ -629,7 +725,14 @@ def _load_dumps(out_dir: str, arms: List[str], seeds: List[int]
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--arms", default="brains,brains_v9")
+    ap.add_argument("--arms", default="brains,brains_v9",
+                    help="comma list of brain dirs, or label=dir to run the "
+                         "same dir twice with different env (see --arm-env)")
+    ap.add_argument("--arm-env", default=None,
+                    help="per-arm env for the knob A/B: "
+                         "'label:ENV=VAL;label:ENV=VAL' (or the same as JSON) "
+                         "e.g. 'blend0:PLOFA_RECEIVER_BLEND_W=0.0;"
+                         "blend10:PLOFA_RECEIVER_BLEND_W=0.1'")
     ap.add_argument("--seeds", default=SEED_LIST)
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--out", default="brains_v9/_gate_brain_dir")
@@ -652,7 +755,8 @@ def main() -> int:
         print(f"{a.arm} seed {a.seed}: {row['home_goals']}-{row['away_goals']}")
         return 0
 
-    arms = [x.strip() for x in a.arms.split(",") if x.strip()]
+    arms, arm_dirs = _parse_arms(a.arms)
+    arm_env = _parse_arm_env(a.arm_env)
     seeds = [int(x) for x in a.seeds.split(",") if x.strip()]
 
     if a.report_only:
@@ -661,7 +765,8 @@ def main() -> int:
     else:
         print(f"brain dirs {arms}  seeds {seeds}  jobs {a.jobs}  "
               f"harness {'full' if a.full else 'bare'}\n")
-        results = _run_grid(arms, seeds, a.out, a.jobs, full=a.full)
+        results = _run_grid(arms, seeds, a.out, a.jobs, full=a.full,
+                            arm_dirs=arm_dirs, arm_env=arm_env)
 
     summaries = {arm: _arm_summary(arm, results[arm]) for arm in arms}
     with open(os.path.join(a.out, "_summary.json"), "w", encoding="utf-8") as fh:

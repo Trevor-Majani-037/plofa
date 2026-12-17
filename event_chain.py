@@ -1621,8 +1621,6 @@ class PossessionChain(BaseChain):
           Those options are scored outside the candidate list, so `scores`
           cannot compare them honestly either.
         """
-        if not cls.POLICY_TARGET_DEFERENCE:
-            return False, None
         if forced_source != "matrix" or matrix_decision is None:
             return False, None
         if active_decision is None or active_decision.target is None:
@@ -1677,6 +1675,9 @@ class PossessionChain(BaseChain):
                 "applied": applied,
                 "attacking_frame_x": round(float(ax), 1),
             }
+
+        if not cls.POLICY_TARGET_DEFERENCE:
+            return False, None
 
         margin = float(cls.POLICY_TARGET_DEFERENCE_MARGIN)
         if mtx_val <= 0.0:
