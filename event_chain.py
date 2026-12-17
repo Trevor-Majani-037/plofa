@@ -1672,6 +1672,12 @@ class PossessionChain(BaseChain):
                 "base": round(float(scores.get(pol_name, 0.0)), 4),
                 "blended": round(float(blended.get(pol_name, 0.0)), 4),
                 "best_other": round(float(best_other), 4),
+                # The w this very pass would have needed to change the
+                # receiver: base * (1 + w) > best_other.  Recorded so the
+                # distribution of "how far was the preference from winning"
+                # exists before anyone raises w or builds a bigger head.
+                "needed_w": (round(float(best_other) / float(scores[pol_name]) - 1.0, 4)
+                             if scores.get(pol_name, 0.0) > 0.0 else None),
                 "applied": applied,
                 "attacking_frame_x": round(float(ax), 1),
             }

@@ -357,7 +357,7 @@ def run_one(arm: str, seed: int, full: bool = False) -> Dict[str, Any]:
     # distance.  Compact (4 floats per pass), and read offline by
     # tools/diag/_diag_signature_stability.py's binning.
     passes = []
-    blend = {"n": 0, "applied": 0}
+    blend = {"n": 0, "applied": 0, "needed_w": []}
     for e in events:
         if _event_name(e) != "PASS":
             continue
@@ -370,6 +370,8 @@ def run_one(arm: str, seed: int, full: bool = False) -> Dict[str, Any]:
             blend["n"] += 1
             if td.get("applied"):
                 blend["applied"] += 1
+            if td.get("needed_w") is not None:
+                blend["needed_w"].append(td["needed_w"])
         if not getattr(e, "outcome", False):
             continue
         recv = getattr(e, "secondary_player", None)

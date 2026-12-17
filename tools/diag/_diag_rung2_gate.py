@@ -118,6 +118,16 @@ def main() -> int:
         print(f"\n== {arm}: {n} matches, {len(profiles)} players scored")
         print(f"   blend eligible {blend_n}  applied {blend_app}"
               f"  ({100.0 * blend_app / max(1, blend_n):.1f} % change rate)")
+        needed = sorted(x for r in rows.values()
+                        for x in (r.get("blend") or {}).get("needed_w") or [])
+        if needed:
+            arr = np.array(needed)
+            print(f"   needed w: p10 {np.percentile(arr, 10):.2f}"
+                  f"  p50 {np.median(arr):.2f}  p90 {np.percentile(arr, 90):.2f}"
+                  f"  (cap 1.6)")
+            for w in (0.1, 0.3, 0.6, 1.0, 1.6):
+                print(f"     would win at w = {w:.1f}: "
+                      f"{100.0 * (arr <= w).mean():5.1f} % of eligible passes")
         print(f"   completion     {100.0 * p_ok / max(1, p_all):.2f} %"
               f"   xG/match {xg:.2f}   goals/match {goals:.2f}")
         print(f"   top passer share (both teams) {100.0 * top_share:.1f} %"
