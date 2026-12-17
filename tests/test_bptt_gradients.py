@@ -29,8 +29,8 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from situational_brain import (  # noqa: E402
-    EMBED_D, HIDDEN_D, MEMORY_D, OUTPUT_SIZE, PLAN_D, PLAN_OUT_D, STATE_D,
-    TOKEN_D, SituationalBrain,
+    EMBED_D, HIDDEN_D, MEMORY_D, OUTPUT_SIZE, PLAN_D, PLAN_OUT_D, ROLE_D,
+    STATE_D, TOKEN_D, SituationalBrain,
 )
 
 
@@ -178,7 +178,11 @@ def test_the_shipped_brain_accepts_its_own_gradient():
         pytest.skip("shipped ST brain not present")
     brain = SituationalBrain.load(path)
     rw = int(brain.w_q.shape[0]) - STATE_D - MEMORY_D - PLAN_D
-    assert rw == 9, f"expected the shipped 9-wide role block, got {rw}"
+    # The shipped set was 9-wide (v5) until 2026-12-17, when the v9 57-d set
+    # (role width 19, v6) was promoted.  This test is about the REAL shipped
+    # brain backpropagating, not about which width it happens to be - pin the
+    # contract (a declared width) rather than one historical value.
+    assert rw in (9, ROLE_D), f"unexpected shipped role width {rw}"
 
     T = 4
     tokens = np.zeros((T, 6, TOKEN_D))

@@ -1,12 +1,12 @@
 {
   "architecture": "situational",
-  "sensor_schema": "v5_situational",
+  "sensor_schema": "v6_situational",
   "training_method": "bptt_situational",
   "generations": 80,
   "population": 32,
   "states": 300,
   "seed": 123,
-  "surrogate": "brains/surrogate_pos_v8_situational.json",
+  "surrogate": "brains/surrogate_pos_v9_situational.json",
   "role_families": [
     "GK",
     "CB",
@@ -31,7 +31,10 @@
     "CF": "brains/CF.json"
   },
   "hidden_size": 32,
-  "input_size": 47,
-  "params_per_position": 14000,
-  "timestamp": "2026-10-23T14:54:34.448149"
+  "input_size": 57,
+  "u_d": 89,
+  "params_per_position": 16430,
+  "epochs": 180,
+  "corpus": "brains_trainer/corpus_v9_a.sequences.json",
+  "timestamp": "2026-12-17T13:24:00"
 }

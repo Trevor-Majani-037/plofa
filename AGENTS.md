@@ -1,3 +1,55 @@
+## v9 BRAINS PROMOTED (2026-12-17) - A USER-DIRECTED OVERRIDE, NOT A GATE PASS
+
+The v9b set (39-match corpus, fixed teacher, 180 epochs, 57-d situational) is now
+the production `brains/` position set, by the owner's explicit decision. The
+§6.3 real-match gate had REFUSED it; this section records the refusal, the
+override and what it does and does not buy. Do not read this as "v9 passed".
+
+### The gate it did not pass (12 seeds, `--full`, one process per match)
+
+| metric (both teams/match) | incumbent v8 | challenger v9b | verdict |
+|---|---|---|---|
+| goals | 3.25 | **2.25** | FAIL - 0.05 under the 2.3 floor |
+| shots | 23.2 | 22.2 | PASS (22-32) |
+| xG | 2.50 | **2.93** | PASS (in band, >= incumbent) |
+| conversion | 14.2 % | 10.4 % | challenger in band; incumbent above |
+| pass completion | 85.4 % | 84.8 % | PASS (84-90) |
+| empty-sight | 7.29 % | 7.68 % | PASS (<= 8) |
+| goals conceded (12) | 36 | **20** | PASS (<= incumbent) |
+| paired GD | - | 8 better / 2 worse / 2 level, net +6 | FAIL - "none worse" |
+| record (same squads) | 0W-1D-11L | 2W-1D-9L | better |
+
+Wiring PASSED in every run (men 5.2-5.4 of 4.5-6.0, zero-token 3-4 % <= 8,
+blind receiver 0). Spread ratios (shots 1.11, xG 0.87, conversion 0.32, goals
+0.18) are all < 1.5 - the challenger is tighter than the incumbent, not wilder.
+
+### Why the owner promoted anyway
+
+The two failures are narrow: 0.05 goals under a floor sourced from stored
+feeds (3.28) and a 2.0-goal vision probe, and two seeds worse in a stochastic
+game. Everything aggregate points the other way - more wins, more goals for,
+far fewer against, higher xG, realistic conversion - and the incumbent itself
+sits ABOVE the conversion band at 14.2 %. The gate's job was to prevent a
+silent upgrade; the owner knows the evidence and chose the watched experiment.
+Rollback is one line.
+
+### What is NOT claimed
+
+* Not that v9 is better than v8. The goal column says otherwise and only a
+  season tells.
+* No shot heads were promoted (`brains_v9/shot_heads/_report.json`: 0 of 11
+  written) - the brain's SHOOT verb is vetoed by geometry in both arms.
+* 8 of the 19 WING role features (slots 9,10,13-18) are inert both in the
+  corpus and live under default perception, because
+  `perception._PerceivedEngine` exposes no `.states`; do not credit them.
+
+### Rollback
+
+    git checkout HEAD~1 -- brains/            # or the commit before the promotion
+    PLOFA_BRAIN_DIR=brains_v8_backup_2026-12-17 .venv/Scripts/python.exe ...
+
+No fixture or season file was regenerated for this promotion.
+
 ## CONTINUOUS LEARNING: THE HABIT LAYER (2026-12-15)
 
 Ask: humans learn in training AND while they play; a player who learns faster

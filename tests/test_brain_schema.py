@@ -172,7 +172,8 @@ for rel in ("brains",):
         try:
             data = json.load(open(p))
             meta = validate_schema(data)
-            allowed = ("v1_24d", "v2_role_features", "v5_situational")
+            allowed = ("v1_24d", "v2_role_features", "v5_situational",
+                       "v6_situational")
             if meta.sensor_schema not in allowed:
                 errs.append(f"{rel}/{fn}: bad schema {meta.sensor_schema}")
                 ng += 1
@@ -182,7 +183,7 @@ for rel in ("brains",):
             errs.append(f"{rel}/{fn}: {e}")
             ng += 1
 check(f"brains/ dir: all on-ball files validate "
-      f"(v1_24d, v2_role_features or v5_situational) "
+      f"(v1_24d, v2_role_features, v5_situational or v6_situational) "
       f"({g} ok, {ng} bad{('; ' + errs[0]) if errs else ''})", ng == 0 and g >= 11)
 
 g2, ng2, errs2 = 0, 0, []
