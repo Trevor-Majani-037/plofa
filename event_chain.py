@@ -1571,6 +1571,15 @@ class PossessionChain(BaseChain):
     # `target_deference.gap_frac` distribution and set this from data.
     POLICY_TARGET_DEFERENCE_MARGIN: float = 0.05
 
+    # ── RUNG 2: the bounded preference blend (2026-12-17) ─────────────
+    # When > 0, the near-tie rule above is REPLACED by the plan's blend
+    #     score(r) = base(r) * (1 + w * [r == policy target])   (capped)
+    # in the attacking third, never under pressure.  0.0 is the identity
+    # arm: the branch is never entered and the RNG stream is untouched.
+    # `PLOFA_RECEIVER_BLEND_W` is read once at import, like every other
+    # engine knob.
+    RECEIVER_BLEND_W: float = float(os.environ.get("PLOFA_RECEIVER_BLEND_W", "0.0") or 0.0)
+
     @classmethod
     def _policy_target_deference(
         cls,
@@ -1579,6 +1588,9 @@ class PossessionChain(BaseChain):
         matrix_decision,
         active_decision,
         players,
+        x: Optional[float] = None,
+        attacks_right: bool = True,
+        under_pressure: bool = False,
     ):
         """Does the on-ball policy get to overrule the matrix's receiver?
 
@@ -1626,6 +1638,45 @@ class PossessionChain(BaseChain):
         mtx_val = float(getattr(matrix_decision, "value", 0.0) or 0.0)
         if pol_val is None:
             return False, None
+
+        # ── RUNG 2: the bounded preference BLEND (2026-12-17) ─────────
+        # docs/HUMAN_LAYER_PLAN_2026-12-14.md rung 2: when armed, replace the
+        # near-tie deference with the plan's formula, so the individual's
+        # opinion moves the receiver by a MEASURED step (w) instead of a
+        # binary override.  Same exclusions as the near-tie rule above, plus
+        # the plan's own two: attacking third only (build-up is not a
+        # popularity contest) and never under pressure.  The 24 % team-pass
+        # share cap is NOT implemented here -- it needs a match-level pass
+        # tally this seam does not have, so the rung-2 gate must carry the
+        # share row, and the cap is added only if that row shows glazing.
+        w = float(getattr(cls, "RECEIVER_BLEND_W", 0.0) or 0.0)
+        if w > 0.0:
+            from attacking_matrix import ATTACKING_THIRD_X, blend_scores
+            ax = None if x is None else (float(x) if attacks_right
+                                        else 105.0 - float(x))
+            if ax is None or ax < ATTACKING_THIRD_X or under_pressure:
+                return False, None
+            mtx_name = getattr(getattr(matrix_decision, "target", None),
+                               "name", "")
+            blended = blend_scores(scores, pol_name, w)
+            best_other = max((v for k, v in blended.items() if k != pol_name),
+                             default=0.0)
+            applied = bool(
+                blended[pol_name] > best_other
+                and pol_name != mtx_name
+                and any(p.name == pol_name for p in players)
+            )
+            return applied, {
+                "mode": "preference_blend",
+                "w": w,
+                "policy_target": pol_name,
+                "matrix_target": mtx_name,
+                "base": round(float(scores.get(pol_name, 0.0)), 4),
+                "blended": round(float(blended.get(pol_name, 0.0)), 4),
+                "best_other": round(float(best_other), 4),
+                "applied": applied,
+                "attacking_frame_x": round(float(ax), 1),
+            }
 
         margin = float(cls.POLICY_TARGET_DEFERENCE_MARGIN)
         if mtx_val <= 0.0:
@@ -2549,6 +2600,8 @@ class PossessionChain(BaseChain):
             _defer, deference_meta = cls._policy_target_deference(
                 forced_source, forced_receiver, matrix_decision,
                 active_decision, vision_targets,
+                x=x, attacks_right=attacks_right,
+                under_pressure=under_pressure,
             )
             if _defer:
                 forced_receiver = active_decision.target

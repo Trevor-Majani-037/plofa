@@ -298,6 +298,20 @@ must therefore use the role-residual correlation, not the raw one**; the raw
 number is a sanity check only. The rating dimension is not used (the stored
 feeds carry no rating in the profile; 3 of the plan's 4 dims).
 
+**2a IMPLEMENTED (2026-12-17), UNGATED.** `attacking_matrix.blend_scores` is
+the formula as a pure function (identity at `w <= 0`, hard cap 1.6, never
+mutates the caller's dict). `PossessionChain._policy_target_deference` runs it
+when `RECEIVER_BLEND_W` (`PLOFA_RECEIVER_BLEND_W`, default **0.0** = the
+identity arm) is armed, inheriting the near-tie rule's exclusions (phase
+directive, wide combination, keeper release, policy target not scored) plus
+the two specified here (attacking third only - `ATTACKING_THIRD_X = 70` in the
+attacking frame; never under pressure). Pinned by 7 new tests in
+`tests/test_policy_deference.py` (28 total green). **The 24 % team-pass share
+cap is NOT implemented** - it needs a match-level pass tally the seam does not
+have - so the rung-2 gate must carry the share row and the cap is added only
+if that row shows glazing. The 7-seed x 2-arm gate (w = 0.10 first step) is
+still owed; the armed path has never been match-gated.
+
 **Falsifier:** if completion and xG are flat but signature stability stays
 ~0, the players are not becoming individuals — the average is just moving. Stop
 and diagnose the preference term; do not raise `w`.

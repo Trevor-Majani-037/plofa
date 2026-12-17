@@ -714,6 +714,37 @@ class _Option:
     is_switch: bool = False
 
 
+#: Hard cap on the rung-2 preference multiplier (the v10 cap, reused).
+PREFERENCE_CAP = 1.6
+#: The attacking third boundary, in the attacking frame (105 m pitch).
+ATTACKING_THIRD_X = 70.0
+
+
+def blend_scores(
+    scores: Dict[str, float],
+    pref_name: Optional[str],
+    w: float,
+    cap: float = PREFERENCE_CAP,
+) -> Dict[str, float]:
+    """The rung-2 bounded blend, in the matrix's own units.
+
+        score(r) = base(r) * (1 + w * [r == pref_name])
+
+    The preferred receiver's multiplier is hard-capped at ``cap`` so a large
+    ``w`` cannot make one man a black hole.  ``w <= 0``, no preference, or a
+    preference the matrix never scored returns an untouched COPY - the
+    identity arm is exact, and the caller's dict is never mutated.
+
+    Pure: no RNG, no engine state.  See docs/HUMAN_LAYER_PLAN_2026-12-14.md,
+    rung 2 (``score(receiver) = matrix_score(receiver) * (1 + w * pref)``).
+    """
+    out = dict(scores)
+    if w <= 0.0 or not pref_name or pref_name not in out:
+        return out
+    out[pref_name] = float(out[pref_name]) * min(1.0 + float(w), float(cap))
+    return out
+
+
 class AttackingMatrix:
     """
     Per-touch decision engine. Pure: reads PositionEngine state, writes nothing.

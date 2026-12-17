@@ -109,8 +109,11 @@ def _active(target_name, intent=PlayerIntent.PROGRESSIVE_PASS):
 
 
 def _rule(monkeypatch, *, on=True, source="matrix", receiver="M",
-          matrix=None, active=None, players=None):
+          matrix=None, active=None, players=None, blend_w=None, x=None,
+          attacks_right=True, under_pressure=False):
     monkeypatch.setattr(PossessionChain, "POLICY_TARGET_DEFERENCE", on)
+    if blend_w is not None:
+        monkeypatch.setattr(PossessionChain, "RECEIVER_BLEND_W", blend_w)
     players = players if players is not None else [_P("M"), _P("P"), _P("Q")]
     return PossessionChain._policy_target_deference(
         source,
@@ -118,6 +121,9 @@ def _rule(monkeypatch, *, on=True, source="matrix", receiver="M",
         matrix,
         active,
         players,
+        x=x,
+        attacks_right=attacks_right,
+        under_pressure=under_pressure,
     )
 
 
@@ -613,3 +619,86 @@ def test_the_off_path_changes_no_decision_only_the_payload(monkeypatch):
                 "policy", "policy_deference", "heuristic", "soul", "unknown",
             ), f"undocumented authority {a.metadata['target_authority']!r}"
     assert passes_seen > 0, "the arm produced no passes, so nothing was checked"
+
+
+# ── RUNG 2: the bounded preference blend ─────────────────────────────────
+# docs/HUMAN_LAYER_PLAN_2026-12-14.md rung 2.  The blend replaces the
+# near-tie rule when armed; w = 0 must be the identity arm.
+
+def test_blend_scores_is_pure_and_identity_at_zero():
+    from attacking_matrix import PREFERENCE_CAP, blend_scores
+    base = {"M": 0.5, "P": 0.4, "Q": 0.1}
+    assert blend_scores(base, "P", 0.0) == base
+    # identity returns a COPY: the caller's dict must never be mutated
+    out = blend_scores(base, "P", 0.3)
+    assert base == {"M": 0.5, "P": 0.4, "Q": 0.1}
+    assert abs(out["P"] - 0.4 * 1.3) < 1e-12
+    assert out["M"] == 0.5 and out["Q"] == 0.1
+    # the hard cap
+    capped = blend_scores(base, "P", 99.0)
+    assert abs(capped["P"] - 0.4 * PREFERENCE_CAP) < 1e-12
+    # an unknown preference changes nothing
+    assert blend_scores(base, "ZZ", 0.3) == base
+
+
+def test_blend_lifts_a_lower_scored_policy_target(monkeypatch):
+    matrix = _decision("M", {"M": 0.50, "P": 0.40, "Q": 0.10}, 0.50)
+    applied, meta = _rule(monkeypatch, matrix=matrix, active=_active("P"),
+                          blend_w=0.3, x=80.0)
+    assert applied is True
+    assert meta["mode"] == "preference_blend"
+    assert meta["matrix_target"] == "M" and meta["policy_target"] == "P"
+    assert meta["blended"] > meta["best_other"]
+
+
+def test_blend_keeps_the_matrix_when_the_preference_stays_below(monkeypatch):
+    matrix = _decision("M", {"M": 0.50, "P": 0.10, "Q": 0.05}, 0.50)
+    applied, meta = _rule(monkeypatch, matrix=matrix, active=_active("P"),
+                          blend_w=0.3, x=80.0)
+    assert applied is False
+    assert meta["mode"] == "preference_blend"
+
+
+def test_blend_is_refused_outside_the_attacking_third(monkeypatch):
+    matrix = _decision("M", {"M": 0.50, "P": 0.40, "Q": 0.10}, 0.50)
+    # x = 40 is the middle third of a 105 m pitch
+    applied, meta = _rule(monkeypatch, matrix=matrix, active=_active("P"),
+                          blend_w=0.3, x=40.0)
+    assert (applied, meta) == (False, None)
+    # the same position mirrored: away side attacks left, so 105 - 65 = 40
+    applied, meta = _rule(monkeypatch, matrix=matrix, active=_active("P"),
+                          blend_w=0.3, x=65.0, attacks_right=False)
+    assert (applied, meta) == (False, None)
+    # but 35 in the mirrored frame is 70: attacking third, allowed
+    applied, meta = _rule(monkeypatch, matrix=matrix, active=_active("P"),
+                          blend_w=0.3, x=35.0, attacks_right=False)
+    assert meta is not None and meta["attacking_frame_x"] == 70.0
+
+
+def test_blend_is_refused_under_pressure(monkeypatch):
+    matrix = _decision("M", {"M": 0.50, "P": 0.40, "Q": 0.10}, 0.50)
+    applied, meta = _rule(monkeypatch, matrix=matrix, active=_active("P"),
+                          blend_w=0.3, x=80.0, under_pressure=True)
+    assert (applied, meta) == (False, None)
+
+
+def test_blend_needs_a_scored_policy_target(monkeypatch):
+    matrix = _decision("M", {"M": 0.50, "Q": 0.10}, 0.50)
+    applied, meta = _rule(monkeypatch, matrix=matrix, active=_active("P"),
+                          blend_w=0.3, x=80.0)
+    assert (applied, meta) == (False, None)
+
+
+def test_blend_inherits_the_keeper_release_exclusion(monkeypatch):
+    matrix = _decision("M", {"M": 0.50, "P": 0.40}, 0.50,
+                       reason="back_to_keeper_safe")
+    applied, meta = _rule(monkeypatch, matrix=matrix, active=_active("P"),
+                          blend_w=0.3, x=80.0)
+    assert (applied, meta) == (False, None)
+
+
+def test_blend_requires_the_matrix_to_be_the_authority(monkeypatch):
+    matrix = _decision("M", {"M": 0.50, "P": 0.40}, 0.50)
+    applied, meta = _rule(monkeypatch, source="phase", matrix=matrix,
+                          active=_active("P"), blend_w=0.3, x=80.0)
+    assert (applied, meta) == (False, None)
