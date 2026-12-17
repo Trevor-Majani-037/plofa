@@ -304,6 +304,29 @@ class _PerceivedEngine:
             raise AttributeError("legacy: perceived engine has no neural_states")
         return self._engine.neural_states
 
+    @property
+    def states(self):
+        """The actors' spatial states - OFF by default (2026-12-17).
+
+        ``role_features._wing_block`` reads ``pe.states`` for the
+        defender-prediction slots (marker approach speed / commitment) and
+        the velocity-based WING features.  This proxy never exposed it, so
+        8 of the 19 WING slots are ZERO both in the collected corpus and in
+        live play: the shipped WING brains were trained with those inputs
+        constant, and their weights never received a gradient from them.
+        Feeding real values now would change behaviour with untrained
+        weights - so this is armed only for the NEXT corpus collection:
+
+            PLOFA_PERCEIVED_STATES=1   collect -> retrain -> gate
+
+        Unset (default) raises exactly as before, and `_wing_block`'s
+        try/except keeps the slots at zero - byte-identical play.
+        """
+        import os
+        if os.environ.get("PLOFA_PERCEIVED_STATES") != "1":
+            raise AttributeError("perceived engine has no states")
+        return getattr(self._engine, "states", {})
+
     def get_position(self, name: str):
         if name in self._overrides:
             return self._overrides[name]
