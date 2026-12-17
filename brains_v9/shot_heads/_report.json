@@ -1,0 +1,544 @@
+{
+  "GK": {
+    "position": "GK",
+    "role_family": "GK",
+    "tier": "REFUSED",
+    "verdict": "REFUSED \u2014 role family GK has no SHOOT in its vocabulary (allowed: ['AM', 'ST', 'WING']). A shot head for this role would be teaching it an action it cannot perform.",
+    "elapsed_s": 0.0
+  },
+  "CB": {
+    "position": "CB",
+    "role_family": "CB",
+    "tier": "REFUSED",
+    "verdict": "REFUSED \u2014 role family CB has no SHOOT in its vocabulary (allowed: ['AM', 'ST', 'WING']). A shot head for this role would be teaching it an action it cannot perform.",
+    "elapsed_s": 0.0
+  },
+  "LB": {
+    "position": "LB",
+    "role_family": "FB",
+    "tier": "REFUSED",
+    "verdict": "REFUSED \u2014 role family FB has no SHOOT in its vocabulary (allowed: ['AM', 'ST', 'WING']). A shot head for this role would be teaching it an action it cannot perform.",
+    "elapsed_s": 0.0
+  },
+  "RB": {
+    "position": "RB",
+    "role_family": "FB",
+    "tier": "REFUSED",
+    "verdict": "REFUSED \u2014 role family FB has no SHOOT in its vocabulary (allowed: ['AM', 'ST', 'WING']). A shot head for this role would be teaching it an action it cannot perform.",
+    "elapsed_s": 0.0
+  },
+  "CDM": {
+    "position": "CDM",
+    "role_family": "DM",
+    "tier": "REFUSED",
+    "verdict": "REFUSED \u2014 role family DM has no SHOOT in its vocabulary (allowed: ['AM', 'ST', 'WING']). A shot head for this role would be teaching it an action it cannot perform.",
+    "elapsed_s": 0.0
+  },
+  "CM": {
+    "position": "CM",
+    "role_family": "CM",
+    "tier": "REFUSED",
+    "verdict": "REFUSED \u2014 role family CM has no SHOOT in its vocabulary (allowed: ['AM', 'ST', 'WING']). A shot head for this role would be teaching it an action it cannot perform.",
+    "elapsed_s": 0.0
+  },
+  "CAM": {
+    "position": "CAM",
+    "role_family": "AM",
+    "states": 2000,
+    "sequences": 400,
+    "seed": 4242,
+    "scoring_frac": 0.5,
+    "shootable_frac": 0.042,
+    "probe_auc_reset": 0.912,
+    "probe_auc_carried": 0.9161,
+    "baseline_shot_rate": 0.2143,
+    "baseline_auc": 0.3842,
+    "trials": [
+      {
+        "beta": 0.5,
+        "auc": 0.5531,
+        "spearman": 0.4522,
+        "clean": 0.9489,
+        "shot_rate": 0.3333,
+        "overrule": 0.133,
+        "silenced": 0.105
+      },
+      {
+        "beta": 1.0,
+        "auc": 0.8027,
+        "spearman": 0.7187,
+        "clean": 0.86,
+        "shot_rate": 0.5,
+        "overrule": 0.383,
+        "silenced": 0.308
+      },
+      {
+        "beta": 1.5,
+        "auc": 0.8752,
+        "spearman": 0.7534,
+        "clean": 0.7933,
+        "shot_rate": 0.7857,
+        "overrule": 0.51,
+        "silenced": 0.392
+      },
+      {
+        "beta": 2.0,
+        "auc": 0.8906,
+        "spearman": 0.7587,
+        "clean": 0.7822,
+        "shot_rate": 0.881,
+        "overrule": 0.546,
+        "silenced": 0.419
+      },
+      {
+        "beta": 3.0,
+        "auc": 0.8969,
+        "spearman": 0.7329,
+        "clean": 0.7778,
+        "shot_rate": 0.9286,
+        "overrule": 0.566,
+        "silenced": 0.435
+      },
+      {
+        "beta": 4.0,
+        "auc": 0.8924,
+        "spearman": 0.7153,
+        "clean": 0.7733,
+        "shot_rate": 0.9286,
+        "overrule": 0.577,
+        "silenced": 0.444
+      },
+      {
+        "beta": 6.0,
+        "auc": 0.8924,
+        "spearman": 0.6955,
+        "clean": 0.7711,
+        "shot_rate": 0.9286,
+        "overrule": 0.582,
+        "silenced": 0.448
+      },
+      {
+        "beta": 8.0,
+        "auc": 0.8948,
+        "spearman": 0.6754,
+        "clean": 0.7711,
+        "shot_rate": 0.9524,
+        "overrule": 0.584,
+        "silenced": 0.449
+      }
+    ],
+    "chosen": null,
+    "criteria": {
+      "min_auc": 0.85,
+      "min_clean": 0.9,
+      "min_shot_rate": 0.6,
+      "max_overrule": 0.15,
+      "max_silenced": 0.1,
+      "provisional_auc": 0.8,
+      "provisional_shot_rate": 0.4
+    },
+    "tier": "REFUSED",
+    "verdict": "REFUSED \u2014 this brain does not encode shot viability well enough to act on. Nothing is shipped, and the bar is not lowered.",
+    "elapsed_s": 2.2
+  },
+  "LW": {
+    "position": "LW",
+    "role_family": "WING",
+    "states": 2000,
+    "sequences": 400,
+    "seed": 4242,
+    "scoring_frac": 0.5,
+    "shootable_frac": 0.042,
+    "probe_auc_reset": 0.9655,
+    "probe_auc_carried": 0.973,
+    "baseline_shot_rate": 0.0,
+    "baseline_auc": 0.0719,
+    "trials": [
+      {
+        "beta": 0.5,
+        "auc": 0.6396,
+        "spearman": 0.4248,
+        "clean": 1.0,
+        "shot_rate": 0.0,
+        "overrule": 0.12,
+        "silenced": 0.12
+      },
+      {
+        "beta": 1.0,
+        "auc": 0.9349,
+        "spearman": 0.6933,
+        "clean": 0.9988,
+        "shot_rate": 0.0,
+        "overrule": 0.121,
+        "silenced": 0.12
+      },
+      {
+        "beta": 1.5,
+        "auc": 0.9572,
+        "spearman": 0.7719,
+        "clean": 0.9881,
+        "shot_rate": 0.119,
+        "overrule": 0.135,
+        "silenced": 0.12
+      },
+      {
+        "beta": 2.0,
+        "auc": 0.964,
+        "spearman": 0.7846,
+        "clean": 0.9737,
+        "shot_rate": 0.5,
+        "overrule": 0.163,
+        "silenced": 0.12
+      },
+      {
+        "beta": 3.0,
+        "auc": 0.9584,
+        "spearman": 0.7483,
+        "clean": 0.9284,
+        "shot_rate": 0.8333,
+        "overrule": 0.215,
+        "silenced": 0.12
+      },
+      {
+        "beta": 4.0,
+        "auc": 0.9532,
+        "spearman": 0.716,
+        "clean": 0.9045,
+        "shot_rate": 0.9286,
+        "overrule": 0.239,
+        "silenced": 0.12
+      },
+      {
+        "beta": 6.0,
+        "auc": 0.935,
+        "spearman": 0.6698,
+        "clean": 0.8699,
+        "shot_rate": 0.9524,
+        "overrule": 0.269,
+        "silenced": 0.12
+      },
+      {
+        "beta": 8.0,
+        "auc": 0.9275,
+        "spearman": 0.6415,
+        "clean": 0.8556,
+        "shot_rate": 0.9762,
+        "overrule": 0.282,
+        "silenced": 0.12
+      }
+    ],
+    "chosen": null,
+    "criteria": {
+      "min_auc": 0.85,
+      "min_clean": 0.9,
+      "min_shot_rate": 0.6,
+      "max_overrule": 0.15,
+      "max_silenced": 0.1,
+      "provisional_auc": 0.8,
+      "provisional_shot_rate": 0.4
+    },
+    "tier": "REFUSED",
+    "verdict": "REFUSED \u2014 this brain does not encode shot viability well enough to act on. Nothing is shipped, and the bar is not lowered.",
+    "elapsed_s": 2.6
+  },
+  "RW": {
+    "position": "RW",
+    "role_family": "WING",
+    "states": 2000,
+    "sequences": 400,
+    "seed": 4242,
+    "scoring_frac": 0.5,
+    "shootable_frac": 0.042,
+    "probe_auc_reset": 0.9655,
+    "probe_auc_carried": 0.973,
+    "baseline_shot_rate": 0.0,
+    "baseline_auc": 0.0719,
+    "trials": [
+      {
+        "beta": 0.5,
+        "auc": 0.6396,
+        "spearman": 0.4248,
+        "clean": 1.0,
+        "shot_rate": 0.0,
+        "overrule": 0.12,
+        "silenced": 0.12
+      },
+      {
+        "beta": 1.0,
+        "auc": 0.9349,
+        "spearman": 0.6933,
+        "clean": 0.9988,
+        "shot_rate": 0.0,
+        "overrule": 0.121,
+        "silenced": 0.12
+      },
+      {
+        "beta": 1.5,
+        "auc": 0.9572,
+        "spearman": 0.7719,
+        "clean": 0.9881,
+        "shot_rate": 0.119,
+        "overrule": 0.135,
+        "silenced": 0.12
+      },
+      {
+        "beta": 2.0,
+        "auc": 0.964,
+        "spearman": 0.7846,
+        "clean": 0.9737,
+        "shot_rate": 0.5,
+        "overrule": 0.163,
+        "silenced": 0.12
+      },
+      {
+        "beta": 3.0,
+        "auc": 0.9584,
+        "spearman": 0.7483,
+        "clean": 0.9284,
+        "shot_rate": 0.8333,
+        "overrule": 0.215,
+        "silenced": 0.12
+      },
+      {
+        "beta": 4.0,
+        "auc": 0.9532,
+        "spearman": 0.716,
+        "clean": 0.9045,
+        "shot_rate": 0.9286,
+        "overrule": 0.239,
+        "silenced": 0.12
+      },
+      {
+        "beta": 6.0,
+        "auc": 0.935,
+        "spearman": 0.6698,
+        "clean": 0.8699,
+        "shot_rate": 0.9524,
+        "overrule": 0.269,
+        "silenced": 0.12
+      },
+      {
+        "beta": 8.0,
+        "auc": 0.9275,
+        "spearman": 0.6415,
+        "clean": 0.8556,
+        "shot_rate": 0.9762,
+        "overrule": 0.282,
+        "silenced": 0.12
+      }
+    ],
+    "chosen": null,
+    "criteria": {
+      "min_auc": 0.85,
+      "min_clean": 0.9,
+      "min_shot_rate": 0.6,
+      "max_overrule": 0.15,
+      "max_silenced": 0.1,
+      "provisional_auc": 0.8,
+      "provisional_shot_rate": 0.4
+    },
+    "tier": "REFUSED",
+    "verdict": "REFUSED \u2014 this brain does not encode shot viability well enough to act on. Nothing is shipped, and the bar is not lowered.",
+    "elapsed_s": 2.7
+  },
+  "ST": {
+    "position": "ST",
+    "role_family": "ST",
+    "states": 2000,
+    "sequences": 400,
+    "seed": 4242,
+    "scoring_frac": 0.5,
+    "shootable_frac": 0.042,
+    "probe_auc_reset": 0.9562,
+    "probe_auc_carried": 0.9533,
+    "baseline_shot_rate": 1.0,
+    "baseline_auc": 0.4827,
+    "trials": [
+      {
+        "beta": 0.5,
+        "auc": 0.9446,
+        "spearman": 0.3787,
+        "clean": 0.9759,
+        "shot_rate": 1.0,
+        "overrule": 0.356,
+        "silenced": 0.35
+      },
+      {
+        "beta": 1.0,
+        "auc": 0.9505,
+        "spearman": 0.4113,
+        "clean": 0.9679,
+        "shot_rate": 1.0,
+        "overrule": 0.502,
+        "silenced": 0.494
+      },
+      {
+        "beta": 1.5,
+        "auc": 0.9525,
+        "spearman": 0.3882,
+        "clean": 0.9639,
+        "shot_rate": 1.0,
+        "overrule": 0.52,
+        "silenced": 0.511
+      },
+      {
+        "beta": 2.0,
+        "auc": 0.953,
+        "spearman": 0.3682,
+        "clean": 0.9639,
+        "shot_rate": 1.0,
+        "overrule": 0.533,
+        "silenced": 0.524
+      },
+      {
+        "beta": 3.0,
+        "auc": 0.9552,
+        "spearman": 0.3492,
+        "clean": 0.9598,
+        "shot_rate": 1.0,
+        "overrule": 0.54,
+        "silenced": 0.53
+      },
+      {
+        "beta": 4.0,
+        "auc": 0.9563,
+        "spearman": 0.3407,
+        "clean": 0.9598,
+        "shot_rate": 1.0,
+        "overrule": 0.544,
+        "silenced": 0.534
+      },
+      {
+        "beta": 6.0,
+        "auc": 0.9506,
+        "spearman": 0.3194,
+        "clean": 0.9558,
+        "shot_rate": 1.0,
+        "overrule": 0.546,
+        "silenced": 0.535
+      },
+      {
+        "beta": 8.0,
+        "auc": 0.9431,
+        "spearman": 0.3013,
+        "clean": 0.9558,
+        "shot_rate": 1.0,
+        "overrule": 0.547,
+        "silenced": 0.536
+      }
+    ],
+    "chosen": null,
+    "criteria": {
+      "min_auc": 0.85,
+      "min_clean": 0.9,
+      "min_shot_rate": 0.6,
+      "max_overrule": 0.15,
+      "max_silenced": 0.1,
+      "provisional_auc": 0.8,
+      "provisional_shot_rate": 0.4
+    },
+    "tier": "REFUSED",
+    "verdict": "REFUSED \u2014 this brain does not encode shot viability well enough to act on. Nothing is shipped, and the bar is not lowered.",
+    "elapsed_s": 2.6
+  },
+  "CF": {
+    "position": "CF",
+    "role_family": "ST",
+    "states": 2000,
+    "sequences": 400,
+    "seed": 4242,
+    "scoring_frac": 0.5,
+    "shootable_frac": 0.042,
+    "probe_auc_reset": 0.9562,
+    "probe_auc_carried": 0.9533,
+    "baseline_shot_rate": 1.0,
+    "baseline_auc": 0.4827,
+    "trials": [
+      {
+        "beta": 0.5,
+        "auc": 0.9446,
+        "spearman": 0.3787,
+        "clean": 0.9759,
+        "shot_rate": 1.0,
+        "overrule": 0.356,
+        "silenced": 0.35
+      },
+      {
+        "beta": 1.0,
+        "auc": 0.9505,
+        "spearman": 0.4113,
+        "clean": 0.9679,
+        "shot_rate": 1.0,
+        "overrule": 0.502,
+        "silenced": 0.494
+      },
+      {
+        "beta": 1.5,
+        "auc": 0.9525,
+        "spearman": 0.3882,
+        "clean": 0.9639,
+        "shot_rate": 1.0,
+        "overrule": 0.52,
+        "silenced": 0.511
+      },
+      {
+        "beta": 2.0,
+        "auc": 0.953,
+        "spearman": 0.3682,
+        "clean": 0.9639,
+        "shot_rate": 1.0,
+        "overrule": 0.533,
+        "silenced": 0.524
+      },
+      {
+        "beta": 3.0,
+        "auc": 0.9552,
+        "spearman": 0.3492,
+        "clean": 0.9598,
+        "shot_rate": 1.0,
+        "overrule": 0.54,
+        "silenced": 0.53
+      },
+      {
+        "beta": 4.0,
+        "auc": 0.9563,
+        "spearman": 0.3407,
+        "clean": 0.9598,
+        "shot_rate": 1.0,
+        "overrule": 0.544,
+        "silenced": 0.534
+      },
+      {
+        "beta": 6.0,
+        "auc": 0.9506,
+        "spearman": 0.3194,
+        "clean": 0.9558,
+        "shot_rate": 1.0,
+        "overrule": 0.546,
+        "silenced": 0.535
+      },
+      {
+        "beta": 8.0,
+        "auc": 0.9431,
+        "spearman": 0.3013,
+        "clean": 0.9558,
+        "shot_rate": 1.0,
+        "overrule": 0.547,
+        "silenced": 0.536
+      }
+    ],
+    "chosen": null,
+    "criteria": {
+      "min_auc": 0.85,
+      "min_clean": 0.9,
+      "min_shot_rate": 0.6,
+      "max_overrule": 0.15,
+      "max_silenced": 0.1,
+      "provisional_auc": 0.8,
+      "provisional_shot_rate": 0.4
+    },
+    "tier": "REFUSED",
+    "verdict": "REFUSED \u2014 this brain does not encode shot viability well enough to act on. Nothing is shipped, and the bar is not lowered.",
+    "elapsed_s": 2.4
+  }
+}

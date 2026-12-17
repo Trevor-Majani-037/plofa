@@ -154,6 +154,16 @@ class DecisionRecord:
     # 89.  Stored on the record because the reward is computed at PAIRING time,
     # long after the decision, when the live game state is gone.
     score_diff: int = 0
+    # ── ATTACKING DIRECTION (2026-12-14) ───────────────────────
+    # The sensors' slot 0 is the ABSOLUTE ball x (`x / 105`), not the
+    # team-relative one: for the away side the final third is x <= 35, not
+    # x >= 70.  The situational blocks (phase, role tail, tokens) are
+    # already built direction-aware from this flag, so the corpus must
+    # carry it too or an audit cannot tell which end is "forward" for a
+    # given row.  (The 2026-12-14 audit read slot 0 as direction-agnostic
+    # and reported 79.8 % agreement with phase; with the flag recorded the
+    # agreement is exact.)
+    attacks_right: bool = True
 
 
 _COLLECTOR: List[DecisionRecord] = []
@@ -450,6 +460,7 @@ def _snapshot_decide(player, *args, **kwargs):
         intent=d.intent,
         team=_team_of(player, position_engine),
         score_diff=score_diff,
+        attacks_right=bool(attacks_right),
         **_situational_blocks(player, x, y,
                              scene.get("teammates", teammates),
                              scene.get("defenders", defenders),
@@ -659,6 +670,36 @@ _CONSEQUENCE_EVENTS = frozenset({
 
 #: Everything the causal join is allowed to claim as "the action".
 _UNCLAIMABLE_EVENTS = _NON_ACTION_EVENTS | _CONSEQUENCE_EVENTS
+
+#: Intents whose value may ONLY be measured on the event the intent names.
+#:
+#: WHY (measured 2026-12-16, tools/diag/_diag_teacher_pairing.py): the causal
+#: join credits a decision with the first action event of its own chain,
+#: whatever that event is.  The engine overrides the brain's verb on most
+#: decisions, so the pair's event type frequently does NOT match the intent:
+#:
+#:     THROUGH_BALL intents -> 52 % PASS, 28 % PROGRESSIVE_PASS, 18 % CARRY,
+#:                             0.9 % THROUGH_BALL
+#:
+#: ``expected_success(state, THROUGH_BALL)`` is therefore not "the value of a
+#: through ball" — it is the reward of the pass the engine played anyway.
+#: Because THROUGH_BALL sets the same delivery class as PROGRESSIVE_PASS
+#: (is_prog=True) and only sometimes fires the through-ball block, the TB
+#: verb collects the progressive-pass reward AND the through-ball risk, and
+#: the table made it the argmax for CB / DM / CM (CB TB 30 % of states, mean
+#: +0.0062 vs +0.0013 for other intents).  The distilled v9 student followed
+#: that teacher into 27 % TB intents and 13.7 through balls a match (v8: 1.7),
+#: losing 5.4 points of pass completion (gate 6.3 refused).
+#:
+#: Fix: a THROUGH_BALL decision is evidence about THROUGH_BALL only when the
+#: event really is a THROUGH_BALL.  Dropping the overridden pairs moves the
+#: teacher's TB share to 7 % for CB and out of the top four everywhere else,
+#: while every other intent keeps its full table (SHOOT / CROSS / DRIBBLE
+#: have too few faithful events to fit on — see the diagnostic).
+FAITHFUL_ONLY_INTENTS = frozenset({"THROUGH_BALL"})
+
+#: The event type each intent names, for the faithful-pairing rule above.
+_FAITHFUL_EVENT = {"THROUGH_BALL": "THROUGH_BALL"}
 
 
 def _make_chain_wrapper(func):
@@ -1104,12 +1145,37 @@ TEMPLATE_CF = [
     ("CDM", "CDM"), ("CM1", "CM"), ("CM2", "CM"),
     ("LW", "LW"), ("CF", "CF"), ("RW", "RW"),
 ]
-# Rotation order so CAM and CF appear, and ST is on the pitch 2/3 of the time.
-_COLLECTION_TEMPLATES = [TEMPLATE_BASE, TEMPLATE_CAM, TEMPLATE_CF]
+# ATTACKER-RICH TEMPLATE (2026-12-14).  The engine's touch diet is
+# defender-heavy: on the first v9 chunk (4 matches, BASE/CAM/CF rotation)
+# attackers were 5.2 % of steps (CB 36 %, GK 16 %) and even after the
+# singleton-drop fix the raw decisions were 9.8 % attacking (AM 1.0 %,
+# WING 3.3 %, ST 5.6 %).  Measured one-match diagnostics (tools/diag/
+# _diag_v9_template.py, seed 700, neural policy):
+#   BASE/CAM/CF : attacking 8.2-14.4 %
+#   CAM (heur.) : attacking 18.1 %, ST 9.2, WING 6.7, AM 2.1
+#   ATT (neural): attacking 20.3 %, ST 9.0, WING 8.0, AM 3.3, CM 5.2
+# Five DISTINCT attacking positions (no CM, one CDM): distinct because
+# FormationEngine only spreads CB and CM, so a second CAM/CF would stack
+# two players on the same home spot.  Every state is still a real match
+# state for the role; this only changes how often that role is on the pitch.
+TEMPLATE_ATT = [
+    ("GK", "GK"), ("CB1", "CB"), ("CB2", "CB"), ("LB", "LB"), ("RB", "RB"),
+    ("CDM", "CDM"), ("CAM", "CAM"), ("LW", "LW"), ("RW", "RW"),
+    ("ST", "ST"), ("CF", "CF"),
+]
+# Rotation: ATT (5 attackers, no CM) and CAM (4 attackers + CM) alternate,
+# so every match has a CAM on the pitch (AM was absent from 2/3 of the old
+# rotation) and the CM/DM family still gets real volume from the CAM matches
+# and the CM substitute.  Expected mix (from the two diagnostics):
+# CB 31.5 %, FB 18.0 %, GK 14.0 %, CM 9.5 %, DM 9.5 %, ST 7.4 %,
+# WING 6.4 %, AM 3.6 % -> attacking roles ~17.4 % (v8: 6.9 %).
+_COLLECTION_TEMPLATES = [TEMPLATE_ATT, TEMPLATE_CAM]
 
 
 def _template_name(template: List[tuple]) -> str:
     pos = [p for _, p in template]
+    if "CAM" in pos and "CF" in pos:
+        return "ATT"
     if "CAM" in pos:
         return "CAM"
     if "CF" in pos:
@@ -1574,12 +1640,25 @@ class FitnessSurrogate:
                 minimal)
 
     def fit(self, data: List[Tuple[np.ndarray, PlayerIntent, float, str, str]],
-            min_samples: int = 3) -> "FitnessSurrogate":
-        """Build per-position tables from (sensors, intent, success, action, position)."""
+            min_samples: int = 3,
+            faithful_only: Optional[frozenset] = None) -> "FitnessSurrogate":
+        """Build per-position tables from (sensors, intent, success, action, position).
+
+        ``faithful_only`` is the set of intent names whose pair is only
+        evidence when the claimed event is the action the intent names (see
+        ``FAITHFUL_ONLY_INTENTS``); ``None`` uses that default.
+        """
         self.stakes_mode_at_fit = stakes_mode()
+        if faithful_only is None:
+            faithful_only = FAITHFUL_ONLY_INTENTS
         # group samples by position, with "" as the global aggregate
         grouped: Dict[str, List[Tuple[np.ndarray, PlayerIntent, float]]] = {}
         for sensors, intent, success, _action, position in data:
+            ik_name = intent.value if hasattr(intent, "value") else str(intent)
+            if ik_name in faithful_only:
+                want = _FAITHFUL_EVENT.get(ik_name)
+                if want is not None and str(_action) != want:
+                    continue
             grouped.setdefault(position, []).append((sensors, intent, success))
             grouped.setdefault("", []).append((sensors, intent, success))  # global
             _fam = _role_family(position)
@@ -2105,6 +2184,10 @@ def build_surrogate(
     if verbose:
         print(f"Surrogate: {surrogate.report()}")
     if save_path:
+        if _is_production_surrogate(save_path):
+            raise ValueError(
+                f"refusing to overwrite the shipped surrogate {save_path}; "
+                f"write a candidate to brains_v9/ instead")
         surrogate.save(save_path)
         if verbose:
             print(f"Saved surrogate to {save_path}")
@@ -2243,7 +2326,18 @@ def build_situational_sequences(records: List[DecisionRecord]
 
 def _emit_sequence(out: List[Dict[str, Any]], chunk: List[DecisionRecord],
                    player: str) -> None:
-    if len(chunk) < 2:
+    # A 1-STEP SEQUENCE IS KEPT (2026-12-14).
+    #
+    # This used to `return` whenever len(chunk) < 2, discarding every
+    # isolated touch.  Measured on the 2026-12-14 v9 collection: the drop
+    # cost 76 % of WING touches (17/72 kept), 55 % of AM (10/22), 47 % of
+    # ST (65/123) against 6 % of CB — because a defender strings touches
+    # together while a creator's touches are spaced by ~25 global decisions,
+    # beyond SEQUENCE_ORDER_GAP.  The GRU starts from zeros and the BPTT
+    # loop is `for t in range(T)`, so T = 1 trains exactly one step with a
+    # zero hidden state: the same computation the first touch of a longer
+    # sequence gets.
+    if not chunk:
         return
     steps = []
     prev_order = None
@@ -2267,6 +2361,7 @@ def _emit_sequence(out: List[Dict[str, Any]], chunk: List[DecisionRecord],
             "phase": int(r.phase),
             "minute": round(float(r.minute), 2),
             "gap": gap,
+            "attacks_right": bool(getattr(r, "attacks_right", True)),
         })
     out.append({
         "player": player,
@@ -2349,6 +2444,27 @@ def completed_matches(path: str) -> int:
         return 0
 
 
+def _is_production_surrogate(path: str) -> bool:
+    """True when ``path`` names the SHIPPED table under ``brains/``.
+
+    A candidate belongs in ``brains_v9/`` (or any other directory); the
+    promotion step is a deliberate overwrite, never an argparse default.
+    ``PLOFA_BRAIN_DIR`` is honoured so a self-contained experiment that points
+    the whole engine at its own directory is not blocked.
+    """
+    if not path:
+        return False
+    prod_dir = os.environ.get("PLOFA_BRAIN_DIR", "brains")
+    try:
+        p = os.path.normcase(os.path.abspath(path))
+        d = os.path.normcase(os.path.abspath(prod_dir))
+    except Exception:
+        return False
+    # Only the surrogate itself is guarded: a corpus/report may live anywhere.
+    return (os.path.dirname(p) == d
+            and os.path.basename(p).lower().startswith("surrogate"))
+
+
 if __name__ == "__main__":
     import argparse
     p = argparse.ArgumentParser(description="Build a fitness surrogate from real matches.")
@@ -2358,6 +2474,10 @@ if __name__ == "__main__":
                         "objective).  Recorded as stakes_applied=false.")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", type=str, default="brains/surrogate.json")
+    p.add_argument("--allow-production-write", action="store_true",
+                   help="permit --out to overwrite the SHIPPED surrogate in "
+                        "brains/.  Only after a real-match gate has passed; "
+                        "candidates belong in brains_v9/.")
     p.add_argument("--styles", type=str, default=None,
                    help="Comma-separated opponent styles to sweep "
                         "(e.g. fluid_counter,attacking,tiki_taka).")
@@ -2394,6 +2514,20 @@ if __name__ == "__main__":
                         "exploration rate in the final third and weights the "
                         "explored action by the phase.")
     args = p.parse_args()
+
+    # PRODUCTION GUARD (2026-12-15).  `--out` defaults to the SHIPPED
+    # surrogate, so a collection started without it silently overwrote
+    # `brains/surrogate.json` with a table fitted on the new corpus — exactly
+    # the "never write into brains/ before a real-match gate" rule, broken by
+    # an argparse default rather than by a decision.  Checked here, before any
+    # match is simulated, so a wrong `--out` costs zero minutes.
+    if _is_production_surrogate(args.out) and not args.allow_production_write:
+        raise SystemExit(
+            f"REFUSING to overwrite the shipped surrogate: {args.out}\n"
+            f"  A candidate belongs elsewhere, e.g.\n"
+            f"    --out brains_v9/surrogate_pos_v9_situational.json\n"
+            f"  Promote by hand after a real-match gate has passed, or pass\n"
+            f"  --allow-production-write to override.")
 
     # The scoreline-scaled reward is ON for collection unless explicitly
     # disabled.  See `set_stakes` — the choice is recorded in the surrogate

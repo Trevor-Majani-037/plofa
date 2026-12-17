@@ -402,6 +402,31 @@ def _cognition_observe(event) -> None:
         return
 
 
+# ─────────────────────────────────────────────────────────────
+# HABIT-LAYER TAP (per-player continuous learning, 2026-12-15)
+# ─────────────────────────────────────────────────────────────
+# The plasticity layer (``player_learning``) stages a decision at the
+# decision seam and learns when the action event it caused is absorbed.
+# The tap is a no-op unless the layer is armed (PLOFA_PLAYER_LEARNING=1)
+# and a decision is pending, so the default path is untouched.
+_PLAYER_LEARNING_OBSERVE = None
+
+
+def _player_learning_tap(event) -> None:
+    global _PLAYER_LEARNING_OBSERVE
+    if _PLAYER_LEARNING_OBSERVE is None:
+        try:
+            from player_learning import observe_event as _observe
+            _PLAYER_LEARNING_OBSERVE = _observe
+        except Exception:
+            _PLAYER_LEARNING_OBSERVE = False
+    if _PLAYER_LEARNING_OBSERVE:
+        try:
+            _PLAYER_LEARNING_OBSERVE(event)
+        except Exception:
+            return
+
+
 # ─────────────────────────────────────────────
 # DEFENSIVE-ACTION CONTROLLER (DefensiveActionBrain)
 # ─────────────────────────────────────────────
@@ -4791,6 +4816,13 @@ class MatchEngine:
         Returns a MatchResult containing all events and derived stats.
         Substitution logic and stamina tracking run in parallel.
         """
+        # A staged decision never survives a match boundary: the pending
+        # buffer in player_learning belongs to one match only.
+        try:
+            from player_learning import reset_pending as _pl_reset
+            _pl_reset()
+        except Exception:
+            pass
         self._initialize_simulation()
 
         def _run_minute(minute: int):
@@ -7188,6 +7220,9 @@ class MatchEngine:
             # Cognition tap: feed the event into the involved players' minds
             # (no-op unless engage_mind_observer() has been called).
             _cognition_observe(event)
+            # Habit-layer tap: the action event updates the learner of the
+            # player whose staged decision caused it (no-op when not armed).
+            _player_learning_tap(event)
 
             # ── STAMINA DRAIN ──────────────────────────────────────
             # Checkpoint 15: pressing-profile fatigue tax. PRESS events

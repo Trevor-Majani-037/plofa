@@ -1673,6 +1673,125 @@ class PossessionChain(BaseChain):
         }
         return applied, meta
 
+    # ── TARGET COUNTERFACTUAL — RECORDING ONLY (2026-12-14) ──────────────
+    @classmethod
+    def _target_counterfactual(
+        cls,
+        receiver,
+        receiver_authority: str,
+        matrix_decision,
+        active_decision,
+        vision_targets,
+    ) -> Optional[Dict[str, Any]]:
+        """What the on-ball policy would have done, in the matrix's own units.
+
+        WHY THIS EXISTS
+        ---------------
+        `_find_target` runs on EVERY touch and its answer is carried out as
+        `PlayerDecision.target`; the structure then names the receiver and the
+        policy's pick is discarded (measured ownership on a live match: matrix
+        1178 / phase 296 / wide-combo 225 / heuristic 13 / policy 1). The
+        counterfactual is therefore already computed — it is only not
+        RECORDED, so "is the player's own opinion any good?" has never been
+        answerable from a match.
+
+        `POLICY_TARGET_DEFERENCE` above answers a NARROWER question: it records
+        a comparison only when the matrix is near-indifferent, and only on the
+        `matrix` authority branch. This records the comparison on every
+        ordinary pass, whatever named the receiver, so the full distribution of
+        `policy_target_rank` exists offline before any authority is handed over
+        (`docs/HUMAN_LAYER_PLAN_2026-12-14.md`, rung 1).
+
+        CONTRACT
+        --------
+        * RECORDING ONLY. Draws no random number, mutates nothing, and the pass
+          event is identical whether this returns a dict or None. A recording
+          that can change the football is not a recording.
+        * Never raises. A missing matrix, a missing policy target or a
+          malformed score map yields a partial dict, or None. An instrument
+          that can break a pass is worse than no instrument.
+        * ABSENCE IS RECORDED, NOT SKIPPED. MEASURED 2026-12-14 (seed 777):
+          `_find_target` returns None on 608 of 818 open-play passes (74%) —
+          it is a geometric lookup with no answer when the intent is not a
+          pass (CARRY/DRIBBLE/PROTECT_POSSESSION/SHOOT/CROSS) or when the
+          geometry has no candidate (`_best_forward` needs a man >=4m ahead,
+          `_wide_teammate` a man >=22m wider). Dropping those events would
+          report the policy as having an opinion on 100% of passes when it has
+          one on 26%. So the dict is always stamped, `policy_target` is None,
+          and `policy_no_target` says which reason.
+        * Scores are the matrix's OWN units. `None` means "the matrix never
+          scored this man" and must not be collapsed into 0.0 ("scored him at
+          zero"), which is why the two are kept distinct here.
+        * `policy_target_rank` is competition ranking (1-based; ties share a
+          rank). It is the headline number: the share of passes on which the
+          player's own pick was the matrix's best, second, or nowhere.
+
+        COVERAGE: stamped at the open-play pass site only. Through balls and
+        crosses are zone deliveries with their own authority, and dead-ball
+        chains (goal kick, throw-in) never reach this site — the verification
+        run measures the covered share.
+        """
+        try:
+            if active_decision is None:
+                return None
+            intent = str(getattr(getattr(active_decision, "intent", None),
+                                 "value", "") or "")
+            pol_name = str(getattr(getattr(active_decision, "target", None),
+                                   "name", "") or "")
+            chosen = str(getattr(receiver, "name", "") or "")
+            scores = dict(getattr(matrix_decision, "scores", None) or {})
+            pol_score = scores.get(pol_name) if pol_name else None
+            rank = None
+            if pol_score is not None:
+                try:
+                    rank = 1 + sum(
+                        1 for v in scores.values()
+                        if float(v) > float(pol_score)
+                    )
+                except Exception:
+                    rank = None
+            mtx_value = getattr(matrix_decision, "value", None)
+            try:
+                mtx_value = float(mtx_value) if mtx_value is not None else None
+            except Exception:
+                mtx_value = None
+            gap_frac = None
+            if pol_score is not None and mtx_value:
+                try:
+                    gap_frac = (mtx_value - float(pol_score)) / mtx_value
+                except Exception:
+                    gap_frac = None
+            if pol_name:
+                no_target = ""
+            elif intent in ("CARRY", "DRIBBLE", "PROTECT_POSSESSION",
+                            "SHOOT", "CROSS"):
+                no_target = "intent_not_a_pass"
+            else:
+                no_target = "no_candidate"
+            return {
+                "policy_intent": intent,
+                "policy_target": pol_name or None,
+                "policy_no_target": no_target,
+                "policy_target_score": (round(float(pol_score), 4)
+                                        if pol_score is not None else None),
+                "policy_target_rank": rank,
+                "policy_target_seen": (pol_name in {
+                    p.name for p in (vision_targets or ())}
+                    if pol_name else None),
+                "matrix_target": str(getattr(
+                    getattr(matrix_decision, "target", None), "name", "") or ""),
+                "matrix_value": (round(mtx_value, 4)
+                                 if mtx_value is not None else None),
+                "policy_gap_frac": (round(gap_frac, 4)
+                                    if gap_frac is not None else None),
+                "scored_candidates": len(scores),
+                "chosen": chosen,
+                "authority": str(receiver_authority or "unknown"),
+                "policy_agrees": bool(chosen and pol_name == chosen),
+            }
+        except Exception:
+            return None
+
     @classmethod
     def generate(
         cls,
@@ -3384,6 +3503,18 @@ class PossessionChain(BaseChain):
                             pass_blocker = _blk
                             pass_block_lane = _lane
 
+                # ── THE COUNTERFACTUAL, RECORDED (2026-12-14) ─────────
+                # The policy's own receiver was already computed this touch
+                # (`_find_target`) and is about to be discarded in favour of
+                # the structure's pick. Stamp what it wanted, what the matrix
+                # thought of that man, and where he ranked — so the deference
+                # question becomes a distribution over a season instead of the
+                # 1178-vs-1 anecdote in `tests/test_policy_deference.py`.
+                # Recording only: see `_target_counterfactual`.
+                target_counterfactual = cls._target_counterfactual(
+                    receiver, receiver_authority, matrix_decision,
+                    active_decision, vision_targets,
+                )
                 result.add(cls.make_event(
                     minute, etype, attacking_team, last_player.name,
                     phase, game_state,
@@ -3401,6 +3532,8 @@ class PossessionChain(BaseChain):
                         # passes and no exported field said so.
                         "decision_authority": "player_policy",
                         "target_authority": receiver_authority or "unknown",
+                        **({"target_counterfactual": target_counterfactual}
+                           if target_counterfactual else {}),
                         **({"target_deference": deference_meta}
                            if deference_meta else {}),
                         **({"shot_gate": shot_gate_meta} if shot_gate_meta else {}),

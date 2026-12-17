@@ -1,3 +1,222 @@
+## CONTINUOUS LEARNING: THE HABIT LAYER (2026-12-15)
+
+Ask: humans learn in training AND while they play; a player who learns faster
+should be visible as one; and what he learned in one system should still be
+his in the next one. The shared brains are the SYSTEM's football, distilled
+and frozen. This layer is the INDIVIDUAL's: a bounded per-player adapter on
+top of the frozen brain, so two players in the same brain family can diverge.
+
+### Three timescales, deliberately separate
+
+| timescale | mechanism | what changes | cadence |
+|---|---|---|---|
+| training (offline) | corpus + `situational_distill.py` | the shared brain: the system's football | retrain cycle (v9, v10) |
+| in-match (online) | `player_learning.py` | the player's own preference `theta_p` | every decision, from its outcome |
+| between matches | consolidate + persist | the career record | end of each matchday |
+
+The seam (`situational_decision.py`, after the shot head, before the softmax):
+
+    logits' = logits + gain * (theta_p @ phi(state))
+
+`theta_p` is (10 intents x 13 features), zero at birth. `phi` is an intercept
+plus 12 slots of the 24-d sensor state (`FEATURE_SLOTS`: final third, own
+half, under pressure, nearest defender, space ahead, crossing zone, near goal,
+central lane, best forward openness, score diff, minute, fatigue). It never
+contains the opponent, the club or the formation — that is why the habit
+travels.
+
+### The update (REINFORCE with a baseline)
+
+    A     = clip((r - baseline) / adv_scale, -1, +1)
+    grad  = (e_chosen - probs) outer phi
+    theta += eta * A * gain * grad
+    theta *= decay            # 0.999 per update (forgetting)
+    ||theta|| <= max_norm     # 2.0 (trust region)
+
+`r` is `threat_reward.threat_return` of the action event the decision caused,
+scaled by `stakes_pair` (gain/loss split). `adv_scale` is a running mean of
+|r| (the same idea as the surrogate's per-position scale), so an update is O(1)
+whether the role's rewards are 0.01 or 0.9.
+
+### Learning speed is a trait, deterministic from DNA
+
+`learning_rate_for(dna) = 0.01 * age_factor * mental_factor`:
+age 1.0 at <=21, 0.5 at 33, floor 0.25 at 45+; mental factor 0.4..1.6 from
+mean(decisions, anticipation, concentration) around the population 60.
+Measured on a `TEMPLATE_ATT` squad at base 0.01: CAM 0.0116 (21y, attention
+63.7) … ST 0.0053 (33y, 54.3), a **2.21x** spread; attention separates players
+of the same age (CDM 32y/65.7 -> 0.0064 vs GK 32y/62.5 -> 0.0062).
+No RNG, no regeneration: a player always has the same learning speed.
+The base eta was **0.03 until 2026-12-15**, when the saturation probe showed
+that setting finished 90% of a player's adapter by decision 225 (match 4-7) and
+then sat on the trust region. See "eta is a career, not a match" below.
+
+### Eta is calibrated for a career, not a match (`_diag_learning_saturation.py`)
+
+Production learner, 1200 decisions = a regular starter's on-ball touches in a
+season, 3 seeds, decay ON:
+
+| eta | decay | \|theta\| @1200 | % of trust region | 90% of final at | half-life |
+|---|---|---|---|---|---|
+| 0.03 | 0.999 (old) | 1.982 | 99% | **225 decisions** | 693 |
+| 0.02 | 0.995 | 1.434 | 72% | 375 | 138 |
+| **0.01** | **0.998 (new)** | 1.574 | 79% | **825** | 346 |
+| 0.01 | 0.995 | 0.809 | 40% | 550 | 138 |
+
+The old point was a one-time rewrite; a "career" of learning was a fiction and
+any A/B there measured the projection. The new point is still growing at
+decision 825, keeps 20% of the trust region in reserve, and lets an unreinforced
+habit survive ~350 decisions (8-10 matches). `PLOFA_LEARNING_ETA_SCALE`
+multiplies every eta without changing the trait's shape (0 = identity arm).
+
+### Consolidation — measured, and mostly demoted (2026-12-15)
+
+A match is a day. The day's decisions sit in a bounded buffer
+(`RECENT_CAPACITY = 96`); between matches `consolidate_all()` rehearses the
+decisive ones (`|advantage| >= 0.5`) at half rate, one pass, then DROPS the
+buffer. Rehearsal and the live update share `PlayerLearner._apply`, **including
+per-transition forgetting** — charging decay once per pass let a rehearsed night
+escape the forgetting a live night pays (a real bug, found by probe, now pinned).
+
+`_diag_consolidation.py`, 600 v9 states, 300 decisions, 5 seeds, production eta:
+
+| arm | greedy E[r] |
+|---|---|
+| A no rehearsal | 0.319 |
+| B decisive rehearsal (shipped) | 0.339 |
+| C same eta budget, fresh experience | 0.353 |
+| D same count, random draw | 0.330 |
+
+Rehearsal is worth **96% of fresh experience** at equal eta budget (0/5 seeds
+for B; replay's gradient is stale by construction, so this is correct). The
+decisive-selection rule adds **+0.010, 3/5 seeds** — small, free, kept, not
+credited. "A lesson settles overnight" is NOT supported beyond that; the
+mechanism survives because it is the only way to learn between matches.
+
+Two probe traps, now guarded: at the old eta every rehearsing arm read 0.452
+because all sat on the trust region (measuring the projection), and the first
+"equal budget" control gave C twice the learning rate. Both are documented in
+the probe.
+
+### Identity: an armed layer that cannot learn changes NOTHING (measured 2026-12-16)
+
+`_diag_learning_identity.py` runs one seed four times: OFF, OFF again, armed
+with eta 0, armed with production eta. **One process per arm** — and that
+turned out to matter.
+
+Measured, seed 777:
+
+| arm | events | fingerprint | staged / learned |
+|---|---|---|---|
+| OFF | 2,284 | `d3fa75bce4874470` | 0 / 0 |
+| OFF-REPEAT | 2,284 | `d3fa75bce4874470` | 0 / 0 |
+| ARMED-ETA0 | 2,284 | `d3fa75bce4874470` | **639 / 639** |
+| ARMED | 2,175 | `af0e50c409fea160` | 649 / 649 |
+
+**PASS on both controls**: two disarmed runs are identical, and the armed
+zero-eta layer — which really does stage and "learn" 639 decisions — produces
+the same 2,284 events, byte for byte. Production eta diverges at event 770,
+which is the layer doing its job. Every A/B against `PLOFA_PLAYER_LEARNING=0`
+now measures learning, not the RNG stream.
+
+Two things had to be fixed to see this, and both are the lesson:
+
+1. **The fingerprint was blind.** It read `MatchEvent.primary_player` (the
+   attribute is `player`, so every event compared an empty string) and omitted
+   `second`, the one field `make_event` draws from the shared RNG — the canary
+   for a shifted stream.
+2. **The harness was not the instrument.** The first version ran all four arms
+   in ONE process and even OFF-vs-OFF-REPEAT diverged at event 33 of 2,284. That
+   is a warm-process defect, not the layer — and it invalidated the earlier
+   claim that "the float64 logit copy caused the divergence at event 33": the
+   same event is where two cold/warm runs of the ENGINE part company. The zero
+   bias early return (return the original array, not a float64 copy) is still
+   correct on its own terms; it was never proven to be the cause.
+
+**Rule:** a second match in one process is not reproducible today;
+`tests/test_determinism.py` records that in-process replay WAS byte-identical on
+2026-10-04, so something added since then broke it. Any A/B — brains, layers,
+knobs — must run **one process per match**. `tools/diag/_diag_determinism.py`
+bisects it (cold processes vs one warm process).
+
+### Persistence and transfer
+
+`SeasonState.learning` (name-keyed, like the cognition store) carries
+`theta`, the trait, the baseline and the context mean. Both runners hydrate
+at kickoff, rehearse + harvest at full time: `auto_run_match.py` and
+`season_manager.LeagueRunner.run_matchday`. A name that reappears under a new
+club MOVES its learner instead of duplicating it — the habit belongs to the
+man, not the badge.
+
+### Measured so far
+
+Bandit probe (`tools/diag/_diag_learning_curve.py`): 600 real state vectors
+from the v9 corpus, a hand-built true preference, Gaussian noise 0.05, 3 seeds.
+
+| eta | w0-100 | w900-1000 | final greedy E[r] | steps to 80% of best |
+|---|---|---|---|---|
+| 0.000 | 0.213 | 0.204 | 0.226 | never (flat) |
+| 0.005 | 0.226 | 0.282 | 0.401 | >1500 |
+| 0.015 | 0.226 | 0.383 | 0.520 | 906 |
+| 0.030 | 0.228 | 0.381 | 0.520 | 491 |
+| 0.060 | 0.246 | 0.391 | 0.519 | 135 |
+| 0.120 | 0.282 | 0.389 | 0.515 | 107 |
+
+Saturation at the trust-region ceiling (~0.52) for every eta >= 0.015; larger
+eta only arrives sooner. **That ceiling is an artifact of `decay = 1.0`** in the
+curve probe (forgetting switched off); production decay makes the ceiling a
+balance, not a wall — see the saturation table above. This is a CONTROLLED
+task, not a match: it proves the update and the trait behave, it does not prove
+a better footballer.
+
+Match-level numbers are owed (the probes below). The one thing to check first
+is that `|theta|` does not reach the trust region inside a single match — if
+it does, `eta` is a one-game rewrite rather than a career, and the trait is
+cosmetic.
+
+### Probes
+
+* `tools/diag/_diag_learning_match.py` — one armed match: staging counters
+  (staged/learned/expired/mismatched), per-player `n`, `|theta|`, `eta`, the
+  rehearsed count and the top habits.
+* `tools/diag/_diag_learning_identity.py` — same seed four times (OFF, OFF
+  again, armed eta 0, armed production); the first two must match the armed-eta0
+  arm event-for-event, and OFF-vs-OFF proves the harness is seeded. This is the
+  probe that found the float64 logit copy.
+* `tools/diag/_diag_learning_saturation.py` — `|theta|(t)` and E[r](t) for
+  1200 decisions at several eta/decay pairs; reports when learning stops.
+  Separate mode (`--decays`) prints the eta x decay grid.
+* `tools/diag/_diag_consolidation.py` — four arms (none / decisive / equal eta
+  budget / random selection) on the controlled task.
+* `tools/diag/_diag_learning_speed.py` — N persisted fixtures: each player's
+  `|theta|` curve and `corr(eta, |theta|)` (who learns faster).
+* `tools/diag/_diag_learning_transfer.py` — system A (ATT) then system B (CAM)
+  twice, fresh vs carried: per-player intent TV distance and whether the
+  A-favoured intent is chosen more often with the habit.
+* `PLOFA_LEARNING_TRACE=1` records every staged decision (team, player,
+  intent, minute, probabilities) for A/B work; off by default.
+
+### What is NOT claimed
+
+* No real-match gate yet (7 seeds, armed vs off, on the standing gates).
+* Consolidation is unit-measured, not match-measured.
+* Transfer has a probe, not a result.
+* The credit horizon is ONE action. A habit that only pays off two passes
+  later is under-credited; n-step returns are the next mechanism, not a knob.
+* Learning is only wired into the situational path (Percy/Zachery custom
+  brains do not learn yet).
+
+### Files
+
+`player_learning.py` (the layer), `situational_decision.py` (bias + stage),
+`match_engine.py` (`_player_learning_tap`, `reset_pending`),
+`season_manager.py` (`SeasonState.learning`, runner boundary),
+`auto_run_match.py` (matchday boundary), `tests/test_player_learning.py`
+(36 tests), `docs/CONTINUOUS_LEARNING_2026-12-15.md` (the full design).
+
+**OFF by default**: `PLOFA_PLAYER_LEARNING=1` arms it; unset means no learner
+is created and the decision path is byte-identical. `brains/` is never touched.
+
 ## ON-BALL VISION: THE RECEIVER WAS OMNISCIENT (2026-12-11)
 
 Symptom: even after the verticality fix the midfield maps still contained

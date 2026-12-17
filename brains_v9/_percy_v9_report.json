@@ -1,0 +1,206 @@
+{
+  "sequences": 2204,
+  "steps": 3130,
+  "epochs": 180,
+  "seed": 123,
+  "learning_rate": 0.01,
+  "plan_loss_w": 0.35,
+  "loss_first": 2.766655319819136,
+  "loss_last": 1.1659427763349142,
+  "agreement_first": 0.10766773162939297,
+  "agreement": 0.6987220447284345,
+  "intent_bias": {
+    "WING": {
+      "DRIBBLE": 0.2,
+      "CARRY": 0.2,
+      "PROGRESSIVE_PASS": 0.1,
+      "THROUGH_BALL": 0.2,
+      "SHOOT": -0.4
+    },
+    "AM": {
+      "DRIBBLE": 0.2,
+      "CARRY": 0.2,
+      "PROGRESSIVE_PASS": 0.1,
+      "THROUGH_BALL": 0.2,
+      "SHOOT": -0.4
+    },
+    "ST": {
+      "DRIBBLE": 0.2,
+      "CARRY": 0.2,
+      "PROGRESSIVE_PASS": 0.1,
+      "THROUGH_BALL": 0.2,
+      "SHOOT": -0.4
+    }
+  },
+  "teacher_positions": {},
+  "vocab_extras": {
+    "WING": [
+      "THROUGH_BALL"
+    ]
+  },
+  "train": {
+    "AM": {
+      "position": "CAM",
+      "sequences": 500,
+      "steps": 749,
+      "agreement": 0.7102803738317757,
+      "mix": {
+        "CARRY": 0.0013,
+        "PROGRESSIVE_PASS": 0.4406,
+        "RECYCLE": 0.012,
+        "SHOOT": 0.1469,
+        "THROUGH_BALL": 0.3992
+      },
+      "target_mix": {
+        "CARRY": 0.1696,
+        "PROGRESSIVE_PASS": 0.3284,
+        "PROTECT_POSSESSION": 0.0027,
+        "RECYCLE": 0.0748,
+        "SHOOT": 0.1642,
+        "SWITCH": 0.0027,
+        "THROUGH_BALL": 0.2577
+      },
+      "census_flags": [
+        "CAM: PROGRESSIVE_PASS at 44%"
+      ]
+    },
+    "ST": {
+      "position": "ST",
+      "sequences": 857,
+      "steps": 1287,
+      "agreement": 0.6985236985236986,
+      "mix": {
+        "CARRY": 0.0334,
+        "PROGRESSIVE_PASS": 0.4002,
+        "PROTECT_POSSESSION": 0.0995,
+        "RECYCLE": 0.0995,
+        "SAFE_PASS": 0.1686,
+        "SHOOT": 0.0124,
+        "THROUGH_BALL": 0.1865
+      },
+      "target_mix": {
+        "CARRY": 0.1018,
+        "PROGRESSIVE_PASS": 0.2991,
+        "PROTECT_POSSESSION": 0.0909,
+        "RECYCLE": 0.1103,
+        "SAFE_PASS": 0.1841,
+        "SHOOT": 0.0311,
+        "THROUGH_BALL": 0.1826
+      },
+      "census_flags": [
+        "ST: PROGRESSIVE_PASS at 40%"
+      ]
+    },
+    "WING": {
+      "position": "LW",
+      "sequences": 847,
+      "steps": 1094,
+      "agreement": 0.6992687385740403,
+      "mix": {
+        "CARRY": 0.2057,
+        "CROSS": 0.021,
+        "DRIBBLE": 0.2678,
+        "PROGRESSIVE_PASS": 0.0375,
+        "RECYCLE": 0.0037,
+        "SHOOT": 0.0923,
+        "THROUGH_BALL": 0.372
+      },
+      "target_mix": {
+        "CARRY": 0.2185,
+        "CROSS": 0.0759,
+        "DRIBBLE": 0.245,
+        "PROGRESSIVE_PASS": 0.0219,
+        "PROTECT_POSSESSION": 0.0558,
+        "RECYCLE": 0.0384,
+        "SAFE_PASS": 0.0009,
+        "SHOOT": 0.1033,
+        "THROUGH_BALL": 0.2404
+      },
+      "census_flags": []
+    }
+  },
+  "eval": {
+    "AM": {
+      "position": "CAM",
+      "sequences": 124,
+      "steps": 183,
+      "agreement": 0.6721311475409836,
+      "mix": {
+        "CARRY": 0.0055,
+        "PROGRESSIVE_PASS": 0.4645,
+        "RECYCLE": 0.0219,
+        "SHOOT": 0.1202,
+        "THROUGH_BALL": 0.388
+      },
+      "target_mix": {
+        "CARRY": 0.1639,
+        "PROGRESSIVE_PASS": 0.3607,
+        "RECYCLE": 0.071,
+        "SHOOT": 0.1421,
+        "SWITCH": 0.0109,
+        "THROUGH_BALL": 0.2514
+      },
+      "census_flags": [
+        "CAM: PROGRESSIVE_PASS at 46%"
+      ]
+    },
+    "ST": {
+      "position": "ST",
+      "sequences": 214,
+      "steps": 361,
+      "agreement": 0.5678670360110804,
+      "mix": {
+        "CARRY": 0.0388,
+        "PROGRESSIVE_PASS": 0.4626,
+        "PROTECT_POSSESSION": 0.0859,
+        "RECYCLE": 0.0914,
+        "SAFE_PASS": 0.1357,
+        "SHOOT": 0.0083,
+        "THROUGH_BALL": 0.1773
+      },
+      "target_mix": {
+        "CARRY": 0.1191,
+        "PROGRESSIVE_PASS": 0.2936,
+        "PROTECT_POSSESSION": 0.0831,
+        "RECYCLE": 0.097,
+        "SAFE_PASS": 0.2133,
+        "SHOOT": 0.0388,
+        "THROUGH_BALL": 0.1551
+      },
+      "census_flags": [
+        "ST: PROGRESSIVE_PASS at 46%"
+      ]
+    },
+    "WING": {
+      "position": "LW",
+      "sequences": 211,
+      "steps": 266,
+      "agreement": 0.5827067669172933,
+      "mix": {
+        "CARRY": 0.1955,
+        "CROSS": 0.0038,
+        "DRIBBLE": 0.2481,
+        "PROGRESSIVE_PASS": 0.0602,
+        "RECYCLE": 0.0075,
+        "SHOOT": 0.0526,
+        "THROUGH_BALL": 0.4323
+      },
+      "target_mix": {
+        "CARRY": 0.2932,
+        "CROSS": 0.0451,
+        "DRIBBLE": 0.1729,
+        "PROGRESSIVE_PASS": 0.0301,
+        "PROTECT_POSSESSION": 0.0714,
+        "RECYCLE": 0.0301,
+        "SHOOT": 0.0789,
+        "THROUGH_BALL": 0.2782
+      },
+      "census_flags": [
+        "LW: THROUGH_BALL at 43%"
+      ]
+    }
+  },
+  "position": "WING+AM+ST",
+  "corpus": "corpus_v9_a.sequences.json",
+  "surrogate": "surrogate_pos_v9_situational.json"
+}

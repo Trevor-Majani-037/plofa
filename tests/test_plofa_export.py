@@ -570,3 +570,49 @@ def test_the_deference_aggregate_is_absent_when_the_experiment_is_off():
                 md={"target_authority": "matrix"})])
     assert "target_deference" not in d["index"]
     assert "target_authority" in d["events"][0]["decision"]
+
+
+# ── target_counterfactual: rung 1 of the human-layer plan (2026-12-14) ─────
+
+def test_target_counterfactual_reaches_the_event_and_the_index():
+    """The player's own receiver pick must survive into the exported feed and
+    the index, or the deference question stays the 1178-vs-1 anecdote."""
+    md = {"target_authority": "matrix",
+          "target_counterfactual": {
+              "policy_intent": "PROGRESSIVE_PASS",
+              "policy_target": "B",
+              "policy_no_target": "",
+              "policy_target_score": 6.0,
+              "policy_target_rank": 2,
+              "policy_target_seen": True,
+              "matrix_target": "C",
+              "matrix_value": 9.0,
+              "policy_gap_frac": 0.3333,
+              "scored_candidates": 3,
+              "chosen": "C",
+              "authority": "matrix",
+              "policy_agrees": False,
+          }}
+    d = exp([ev(EventType.PASS, x=50, y=34, ex=55, ey=34, md=md)])
+    assert d["events"][0]["decision"]["target_counterfactual"]["policy_target"] == "B"
+    agg = d["index"]["target_counterfactual"]
+    assert agg["n"] == 1
+    assert agg["n_with_target"] == 1
+    assert agg["rank"] == {"2": 1}
+    assert agg["n_agrees"] == 0
+
+
+def test_target_counterfactual_records_absence_not_a_dropped_event():
+    md = {"target_authority": "matrix",
+          "target_counterfactual": {
+              "policy_intent": "PROTECT_POSSESSION",
+              "policy_target": None,
+              "policy_no_target": "intent_not_a_pass",
+              "policy_target_rank": None,
+              "policy_agrees": False,
+          }}
+    d = exp([ev(EventType.PASS, x=50, y=34, ex=55, ey=34, md=md)])
+    agg = d["index"]["target_counterfactual"]
+    assert agg["n"] == 1
+    assert agg["n_with_target"] == 0
+    assert agg["n_no_target"] == {"intent_not_a_pass": 1}

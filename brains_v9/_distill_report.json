@@ -1,0 +1,382 @@
+{
+  "reports": {
+    "GK": {
+      "position": "GK",
+      "sequences": 962,
+      "steps": 2848,
+      "epochs": 180,
+      "seed": 123,
+      "target_temperature": 0.0,
+      "loss_first": 3.2430413239963385,
+      "loss_last": 0.5843118777369026,
+      "agreement_first": 0.03651685393258427,
+      "agreement": 0.8725421348314607,
+      "mix": {
+        "PROTECT_POSSESSION": 0.5046,
+        "RECYCLE": 0.1433,
+        "SAFE_PASS": 0.2953,
+        "SWITCH": 0.0569
+      },
+      "mix_heldout": {
+        "PROTECT_POSSESSION": 0.4774,
+        "RECYCLE": 0.1669,
+        "SAFE_PASS": 0.3105,
+        "SWITCH": 0.0452
+      },
+      "train_sequences": 962,
+      "eval_sequences": 240,
+      "family": "GK",
+      "census_flags": [
+        "GK: only 4 intents",
+        "GK: PROTECT_POSSESSION at 48%"
+      ]
+    },
+    "CB": {
+      "position": "CB",
+      "sequences": 1573,
+      "steps": 5922,
+      "epochs": 180,
+      "seed": 123,
+      "target_temperature": 0.0,
+      "loss_first": 2.7069558783985053,
+      "loss_last": 0.8635683165347634,
+      "agreement_first": 0.11735900033772374,
+      "agreement": 0.7619047619047619,
+      "mix": {
+        "PROGRESSIVE_PASS": 0.4632,
+        "PROTECT_POSSESSION": 0.0272,
+        "RECYCLE": 0.1248,
+        "SAFE_PASS": 0.3379,
+        "THROUGH_BALL": 0.0469
+      },
+      "mix_heldout": {
+        "PROGRESSIVE_PASS": 0.4621,
+        "PROTECT_POSSESSION": 0.028,
+        "RECYCLE": 0.1709,
+        "SAFE_PASS": 0.298,
+        "THROUGH_BALL": 0.041
+      },
+      "train_sequences": 1573,
+      "eval_sequences": 393,
+      "family": "CB",
+      "census_flags": [
+        "CB: PROGRESSIVE_PASS at 46%"
+      ]
+    },
+    "LB": {
+      "position": "LB",
+      "sequences": 1628,
+      "steps": 2930,
+      "epochs": 180,
+      "seed": 123,
+      "target_temperature": 0.0,
+      "loss_first": 3.198767325035757,
+      "loss_last": 1.1572241337806553,
+      "agreement_first": 0.04334470989761092,
+      "agreement": 0.7201365187713311,
+      "mix": {
+        "CROSS": 0.399,
+        "PROGRESSIVE_PASS": 0.0522,
+        "PROTECT_POSSESSION": 0.1556,
+        "RECYCLE": 0.1266,
+        "SAFE_PASS": 0.2164,
+        "SWITCH": 0.0502
+      },
+      "mix_heldout": {
+        "CROSS": 0.439,
+        "PROGRESSIVE_PASS": 0.0508,
+        "PROTECT_POSSESSION": 0.1454,
+        "RECYCLE": 0.0947,
+        "SAFE_PASS": 0.2154,
+        "SWITCH": 0.0549
+      },
+      "train_sequences": 1628,
+      "eval_sequences": 407,
+      "family": "FB",
+      "census_flags": [
+        "LB: CROSS at 44%"
+      ]
+    },
+    "RB": {
+      "position": "LB",
+      "sequences": 1628,
+      "steps": 2930,
+      "epochs": 180,
+      "seed": 123,
+      "target_temperature": 0.0,
+      "loss_first": 3.198767325035757,
+      "loss_last": 1.1572241337806553,
+      "agreement_first": 0.04334470989761092,
+      "agreement": 0.7201365187713311,
+      "mix": {
+        "CROSS": 0.399,
+        "PROGRESSIVE_PASS": 0.0522,
+        "PROTECT_POSSESSION": 0.1556,
+        "RECYCLE": 0.1266,
+        "SAFE_PASS": 0.2164,
+        "SWITCH": 0.0502
+      },
+      "mix_heldout": {
+        "CROSS": 0.439,
+        "PROGRESSIVE_PASS": 0.0508,
+        "PROTECT_POSSESSION": 0.1454,
+        "RECYCLE": 0.0947,
+        "SAFE_PASS": 0.2154,
+        "SWITCH": 0.0549
+      },
+      "train_sequences": 1628,
+      "eval_sequences": 407,
+      "family": "FB",
+      "census_flags": [
+        "LB: CROSS at 44%"
+      ]
+    },
+    "CDM": {
+      "position": "CDM",
+      "sequences": 690,
+      "steps": 1417,
+      "epochs": 180,
+      "seed": 123,
+      "target_temperature": 0.0,
+      "loss_first": 2.8924915610140975,
+      "loss_last": 0.6390461607693405,
+      "agreement_first": 0.18772053634438957,
+      "agreement": 0.9026111503175723,
+      "mix": {
+        "CARRY": 0.1729,
+        "DRIBBLE": 0.2272,
+        "PROGRESSIVE_PASS": 0.1122,
+        "PROTECT_POSSESSION": 0.1186,
+        "RECYCLE": 0.1037,
+        "SAFE_PASS": 0.1059,
+        "SWITCH": 0.0812,
+        "THROUGH_BALL": 0.0783
+      },
+      "mix_heldout": {
+        "CARRY": 0.1746,
+        "DRIBBLE": 0.2308,
+        "PROGRESSIVE_PASS": 0.1006,
+        "PROTECT_POSSESSION": 0.1065,
+        "RECYCLE": 0.1302,
+        "SAFE_PASS": 0.1243,
+        "SWITCH": 0.0799,
+        "THROUGH_BALL": 0.0533
+      },
+      "train_sequences": 690,
+      "eval_sequences": 172,
+      "family": "DM",
+      "census_flags": []
+    },
+    "CM": {
+      "position": "CM",
+      "sequences": 796,
+      "steps": 1783,
+      "epochs": 180,
+      "seed": 123,
+      "target_temperature": 0.0,
+      "loss_first": 2.798064337890128,
+      "loss_last": 0.9850181665105238,
+      "agreement_first": 0.09927089175546831,
+      "agreement": 0.7857543466068424,
+      "mix": {
+        "CARRY": 0.0331,
+        "PROGRESSIVE_PASS": 0.6158,
+        "PROTECT_POSSESSION": 0.1234,
+        "RECYCLE": 0.1699,
+        "SAFE_PASS": 0.032,
+        "SWITCH": 0.0258
+      },
+      "mix_heldout": {
+        "CARRY": 0.0272,
+        "PROGRESSIVE_PASS": 0.633,
+        "PROTECT_POSSESSION": 0.1243,
+        "RECYCLE": 0.1476,
+        "SAFE_PASS": 0.0388,
+        "SWITCH": 0.0291
+      },
+      "train_sequences": 796,
+      "eval_sequences": 199,
+      "family": "CM",
+      "census_flags": [
+        "CM: PROGRESSIVE_PASS at 63%"
+      ]
+    },
+    "CAM": {
+      "position": "CAM",
+      "sequences": 500,
+      "steps": 749,
+      "epochs": 180,
+      "seed": 123,
+      "target_temperature": 0.0,
+      "loss_first": 3.170698545318666,
+      "loss_last": 0.7283848165532009,
+      "agreement_first": 0.04806408544726302,
+      "agreement": 0.87716955941255,
+      "mix": {
+        "PROGRESSIVE_PASS": 0.1949,
+        "PROTECT_POSSESSION": 0.0708,
+        "RECYCLE": 0.1068,
+        "SAFE_PASS": 0.0027,
+        "SHOOT": 0.466,
+        "SWITCH": 0.1589
+      },
+      "mix_heldout": {
+        "PROGRESSIVE_PASS": 0.2131,
+        "PROTECT_POSSESSION": 0.0601,
+        "RECYCLE": 0.0546,
+        "SHOOT": 0.5027,
+        "SWITCH": 0.1694
+      },
+      "train_sequences": 500,
+      "eval_sequences": 124,
+      "family": "AM",
+      "census_flags": [
+        "CAM: SHOOT at 50%"
+      ]
+    },
+    "LW": {
+      "position": "LW",
+      "sequences": 847,
+      "steps": 1094,
+      "epochs": 180,
+      "seed": 123,
+      "target_temperature": 0.0,
+      "loss_first": 3.1716832285788388,
+      "loss_last": 0.8997767772525731,
+      "agreement_first": 0.015539305301645339,
+      "agreement": 0.8455210237659964,
+      "mix": {
+        "CARRY": 0.085,
+        "CROSS": 0.0667,
+        "PROGRESSIVE_PASS": 0.0146,
+        "PROTECT_POSSESSION": 0.0155,
+        "SAFE_PASS": 0.1974,
+        "SHOOT": 0.6207
+      },
+      "mix_heldout": {
+        "CARRY": 0.0865,
+        "CROSS": 0.0376,
+        "PROGRESSIVE_PASS": 0.0075,
+        "PROTECT_POSSESSION": 0.0226,
+        "SAFE_PASS": 0.2105,
+        "SHOOT": 0.6353
+      },
+      "train_sequences": 847,
+      "eval_sequences": 211,
+      "family": "WING",
+      "census_flags": [
+        "LW: SHOOT at 64%"
+      ]
+    },
+    "RW": {
+      "position": "LW",
+      "sequences": 847,
+      "steps": 1094,
+      "epochs": 180,
+      "seed": 123,
+      "target_temperature": 0.0,
+      "loss_first": 3.1716832285788388,
+      "loss_last": 0.8997767772525731,
+      "agreement_first": 0.015539305301645339,
+      "agreement": 0.8455210237659964,
+      "mix": {
+        "CARRY": 0.085,
+        "CROSS": 0.0667,
+        "PROGRESSIVE_PASS": 0.0146,
+        "PROTECT_POSSESSION": 0.0155,
+        "SAFE_PASS": 0.1974,
+        "SHOOT": 0.6207
+      },
+      "mix_heldout": {
+        "CARRY": 0.0865,
+        "CROSS": 0.0376,
+        "PROGRESSIVE_PASS": 0.0075,
+        "PROTECT_POSSESSION": 0.0226,
+        "SAFE_PASS": 0.2105,
+        "SHOOT": 0.6353
+      },
+      "train_sequences": 847,
+      "eval_sequences": 211,
+      "family": "WING",
+      "census_flags": [
+        "LW: SHOOT at 64%"
+      ]
+    },
+    "ST": {
+      "position": "ST",
+      "sequences": 857,
+      "steps": 1287,
+      "epochs": 180,
+      "seed": 123,
+      "target_temperature": 0.0,
+      "loss_first": 2.9287044934068,
+      "loss_last": 0.9313362430507439,
+      "agreement_first": 0.05283605283605284,
+      "agreement": 0.7816627816627817,
+      "mix": {
+        "CARRY": 0.0101,
+        "PROGRESSIVE_PASS": 0.1072,
+        "PROTECT_POSSESSION": 0.1352,
+        "RECYCLE": 0.23,
+        "SAFE_PASS": 0.31,
+        "SHOOT": 0.2075
+      },
+      "mix_heldout": {
+        "CARRY": 0.0083,
+        "PROGRESSIVE_PASS": 0.1579,
+        "PROTECT_POSSESSION": 0.1302,
+        "RECYCLE": 0.1634,
+        "SAFE_PASS": 0.338,
+        "SHOOT": 0.2022
+      },
+      "train_sequences": 857,
+      "eval_sequences": 214,
+      "family": "ST",
+      "census_flags": []
+    },
+    "CF": {
+      "position": "ST",
+      "sequences": 857,
+      "steps": 1287,
+      "epochs": 180,
+      "seed": 123,
+      "target_temperature": 0.0,
+      "loss_first": 2.9287044934068,
+      "loss_last": 0.9313362430507439,
+      "agreement_first": 0.05283605283605284,
+      "agreement": 0.7816627816627817,
+      "mix": {
+        "CARRY": 0.0101,
+        "PROGRESSIVE_PASS": 0.1072,
+        "PROTECT_POSSESSION": 0.1352,
+        "RECYCLE": 0.23,
+        "SAFE_PASS": 0.31,
+        "SHOOT": 0.2075
+      },
+      "mix_heldout": {
+        "CARRY": 0.0083,
+        "PROGRESSIVE_PASS": 0.1579,
+        "PROTECT_POSSESSION": 0.1302,
+        "RECYCLE": 0.1634,
+        "SAFE_PASS": 0.338,
+        "SHOOT": 0.2022
+      },
+      "train_sequences": 857,
+      "eval_sequences": 214,
+      "family": "ST",
+      "census_flags": []
+    }
+  },
+  "flags": [
+    "GK: GK: only 4 intents",
+    "GK: GK: PROTECT_POSSESSION at 48%",
+    "CB: CB: PROGRESSIVE_PASS at 46%",
+    "LB: LB: CROSS at 44%",
+    "RB: LB: CROSS at 44%",
+    "CM: CM: PROGRESSIVE_PASS at 63%",
+    "CAM: CAM: SHOOT at 50%",
+    "LW: LW: SHOOT at 64%",
+    "RW: LW: SHOOT at 64%"
+  ],
+  "out_dir": "brains_v9"
+}

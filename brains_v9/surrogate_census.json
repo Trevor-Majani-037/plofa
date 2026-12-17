@@ -1,0 +1,247 @@
+{
+  "corpus": "brains_trainer/corpus_v9_a.sequences.json",
+  "profile": "full",
+  "rows": [
+    {
+      "check": "corpus loads",
+      "value": "9813 sequences, 22526 steps",
+      "target": "loadable",
+      "verdict": "PASS"
+    },
+    {
+      "check": "role width",
+      "value": "[19]",
+      "target": "{19}",
+      "verdict": "PASS"
+    },
+    {
+      "check": "state width",
+      "value": "[24]",
+      "target": "{24}",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family GK",
+      "value": "3489 steps (15.5%)",
+      "target": ">= 350 steps",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family GK share",
+      "value": "3489 steps (15.5%)",
+      "target": ">= 3.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family CB",
+      "value": "7385 steps (32.8%)",
+      "target": ">= 350 steps",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family CB share",
+      "value": "7385 steps (32.8%)",
+      "target": ">= 3.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family FB",
+      "value": "3659 steps (16.2%)",
+      "target": ">= 350 steps",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family FB share",
+      "value": "3659 steps (16.2%)",
+      "target": ">= 3.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family DM",
+      "value": "1755 steps (7.8%)",
+      "target": ">= 350 steps",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family DM share",
+      "value": "1755 steps (7.8%)",
+      "target": ">= 3.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family CM",
+      "value": "2298 steps (10.2%)",
+      "target": ">= 350 steps",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family CM share",
+      "value": "2298 steps (10.2%)",
+      "target": ">= 3.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family AM",
+      "value": "932 steps (4.1%)",
+      "target": ">= 350 steps",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family AM share",
+      "value": "932 steps (4.1%)",
+      "target": ">= 3.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family WING",
+      "value": "1360 steps (6.0%)",
+      "target": ">= 350 steps",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family WING share",
+      "value": "1360 steps (6.0%)",
+      "target": ">= 3.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family ST",
+      "value": "1648 steps (7.3%)",
+      "target": ">= 350 steps",
+      "verdict": "PASS"
+    },
+    {
+      "check": "family ST share",
+      "value": "1648 steps (7.3%)",
+      "target": ">= 3.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "AM + WING steps",
+      "value": "2292",
+      "target": ">= 1000 steps",
+      "verdict": "PASS"
+    },
+    {
+      "check": "attacking roles (AM+WING+ST)",
+      "value": "3940 steps (17.5%)",
+      "target": ">= 15.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "slot-0 agrees with phase",
+      "value": "100.0%",
+      "target": "> 90% to be trusted",
+      "verdict": "INFO"
+    },
+    {
+      "check": "final third (phase upper bound)",
+      "value": "26.4%",
+      "target": "phases 2+3",
+      "verdict": "INFO"
+    },
+    {
+      "check": "final third (BOX only)",
+      "value": "16.0%",
+      "target": "phase 3",
+      "verdict": "INFO"
+    },
+    {
+      "check": "final third (x >= 70 m, direction-aware)",
+      "value": "17.9%",
+      "target": "ball x",
+      "verdict": "INFO"
+    },
+    {
+      "check": "final third",
+      "value": "17.9% (ball x)",
+      "target": ">= 15.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "plan rows are not constant",
+      "value": "1060 unique",
+      "target": ">= 2",
+      "verdict": "PASS"
+    },
+    {
+      "check": "plan confidence varies",
+      "value": "min 0.000, 100.0% below 1.0",
+      "target": "< 1.0 somewhere",
+      "verdict": "PASS"
+    },
+    {
+      "check": "plan all-zero rows",
+      "value": "1.5%",
+      "target": "first touch of a possession",
+      "verdict": "INFO"
+    },
+    {
+      "check": "goal geometry in slots 2-3",
+      "value": "100.0%",
+      "target": ">= 50.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "duplicate sequence starts",
+      "value": "12",
+      "target": "0 (would double-count)",
+      "verdict": "WARN"
+    },
+    {
+      "check": "coverage GK",
+      "value": "3489/3489 (100.0%)",
+      "target": ">= 80.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "coverage CB",
+      "value": "7385/7385 (100.0%)",
+      "target": ">= 80.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "coverage FB",
+      "value": "3659/3659 (100.0%)",
+      "target": ">= 80.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "coverage DM",
+      "value": "1755/1755 (100.0%)",
+      "target": ">= 80.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "coverage CM",
+      "value": "2298/2298 (100.0%)",
+      "target": ">= 80.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "coverage AM",
+      "value": "932/932 (100.0%)",
+      "target": ">= 80.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "coverage WING",
+      "value": "1360/1360 (100.0%)",
+      "target": ">= 80.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "coverage ST",
+      "value": "1648/1648 (100.0%)",
+      "target": ">= 80.0%",
+      "verdict": "PASS"
+    },
+    {
+      "check": "coverage is approximate",
+      "value": "raw pairs = rewarded decisions",
+      "target": "same order of magnitude",
+      "verdict": "INFO"
+    }
+  ],
+  "failed": false
+}

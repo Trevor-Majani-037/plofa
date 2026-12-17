@@ -1,0 +1,85 @@
+{
+  "sequences": 847,
+  "steps": 1094,
+  "epochs": 180,
+  "seed": 123,
+  "learning_rate": 0.01,
+  "plan_loss_w": 0.35,
+  "loss_first": 2.8496948460482208,
+  "loss_last": 0.5993997736760719,
+  "agreement_first": 0.21389396709323583,
+  "agreement": 0.9634369287020109,
+  "intent_bias": {
+    "WING": {
+      "DRIBBLE": 0.004,
+      "CROSS": 0.004,
+      "PROGRESSIVE_PASS": 0.002,
+      "SHOOT": -0.004
+    }
+  },
+  "teacher_positions": {
+    "WING": "WING"
+  },
+  "vocab_extras": {},
+  "train": {
+    "WING": {
+      "position": "LW",
+      "sequences": 847,
+      "steps": 1094,
+      "agreement": 0.9570383912248629,
+      "mix": {
+        "CARRY": 0.2139,
+        "CROSS": 0.1773,
+        "DRIBBLE": 0.309,
+        "PROGRESSIVE_PASS": 0.0311,
+        "RECYCLE": 0.0494,
+        "SAFE_PASS": 0.1079,
+        "SHOOT": 0.1115
+      },
+      "target_mix": {
+        "CARRY": 0.2066,
+        "CROSS": 0.1645,
+        "DRIBBLE": 0.3035,
+        "PROGRESSIVE_PASS": 0.0356,
+        "PROTECT_POSSESSION": 0.0064,
+        "RECYCLE": 0.0539,
+        "SAFE_PASS": 0.106,
+        "SHOOT": 0.1179,
+        "SWITCH": 0.0055
+      },
+      "census_flags": []
+    }
+  },
+  "eval": {
+    "WING": {
+      "position": "LW",
+      "sequences": 211,
+      "steps": 266,
+      "agreement": 0.8909774436090225,
+      "mix": {
+        "CARRY": 0.1692,
+        "CROSS": 0.2143,
+        "DRIBBLE": 0.3722,
+        "PROGRESSIVE_PASS": 0.0188,
+        "RECYCLE": 0.0263,
+        "SAFE_PASS": 0.1203,
+        "SHOOT": 0.0789
+      },
+      "target_mix": {
+        "CARRY": 0.1579,
+        "CROSS": 0.188,
+        "DRIBBLE": 0.3534,
+        "PROGRESSIVE_PASS": 0.0301,
+        "PROTECT_POSSESSION": 0.0038,
+        "RECYCLE": 0.0376,
+        "SAFE_PASS": 0.1316,
+        "SHOOT": 0.0865,
+        "SWITCH": 0.0113
+      },
+      "census_flags": []
+    }
+  },
+  "position": "WING",
+  "corpus": "corpus_v9_a.sequences.json",
+  "surrogate": "surrogate.json"
+}

@@ -1,0 +1,372 @@
+{
+  "GK": {
+    "position": "GK",
+    "steps": 462,
+    "teacher": {
+      "DRIBBLE": 0.08874458874458875,
+      "PROTECT_POSSESSION": 0.38961038961038963,
+      "RECYCLE": 0.07792207792207792,
+      "SAFE_PASS": 0.3116883116883117,
+      "SWITCH": 0.10606060606060606,
+      "THROUGH_BALL": 0.025974025974025976
+    },
+    "v8": {
+      "path": "brains\\GK.json",
+      "input_size": 47,
+      "mix": {
+        "CARRY": 0.1341991341991342,
+        "RECYCLE": 0.8658008658008658
+      },
+      "agree": 0.07575757575757576,
+      "plan": 0.9415584415584416,
+      "flags": [
+        "GK: only 2 intents",
+        "GK: RECYCLE at 87%"
+      ]
+    },
+    "v9": {
+      "path": "brains_v9\\GK.json",
+      "input_size": 57,
+      "mix": {
+        "DRIBBLE": 0.11904761904761904,
+        "PROTECT_POSSESSION": 0.4675324675324675,
+        "RECYCLE": 0.012987012987012988,
+        "SAFE_PASS": 0.3333333333333333,
+        "SWITCH": 0.06277056277056277,
+        "THROUGH_BALL": 0.004329004329004329
+      },
+      "agree": 0.7705627705627706,
+      "plan": 0.9307359307359307,
+      "flags": [
+        "GK: PROTECT_POSSESSION at 47%"
+      ]
+    },
+    "tv": 0.987012987012987
+  },
+  "CB": {
+    "position": "CB",
+    "steps": 1062,
+    "teacher": {
+      "DRIBBLE": 0.21657250470809794,
+      "PROGRESSIVE_PASS": 0.16760828625235405,
+      "PROTECT_POSSESSION": 0.026365348399246705,
+      "RECYCLE": 0.2749529190207156,
+      "SAFE_PASS": 0.02448210922787194,
+      "SWITCH": 0.0018832391713747645,
+      "THROUGH_BALL": 0.288135593220339
+    },
+    "v8": {
+      "path": "brains\\CB.json",
+      "input_size": 47,
+      "mix": {
+        "PROGRESSIVE_PASS": 0.22033898305084745,
+        "PROTECT_POSSESSION": 0.3644067796610169,
+        "RECYCLE": 0.01977401129943503,
+        "SAFE_PASS": 0.05649717514124294,
+        "SWITCH": 0.1318267419962335,
+        "THROUGH_BALL": 0.2071563088512241
+      },
+      "agree": 0.1337099811676083,
+      "plan": 0.5225988700564972,
+      "flags": []
+    },
+    "v9": {
+      "path": "brains_v9\\CB.json",
+      "input_size": 57,
+      "mix": {
+        "DRIBBLE": 0.19962335216572505,
+        "PROGRESSIVE_PASS": 0.18361581920903955,
+        "RECYCLE": 0.3352165725047081,
+        "THROUGH_BALL": 0.2815442561205273
+      },
+      "agree": 0.71939736346516,
+      "plan": 0.788135593220339,
+      "flags": [
+        "CB: only 4 intents"
+      ]
+    },
+    "tv": 0.5894538606403013
+  },
+  "FB": {
+    "position": "LB",
+    "steps": 470,
+    "teacher": {
+      "CROSS": 0.1425531914893617,
+      "DRIBBLE": 0.19787234042553192,
+      "PROGRESSIVE_PASS": 0.13617021276595745,
+      "PROTECT_POSSESSION": 0.09574468085106383,
+      "RECYCLE": 0.10851063829787234,
+      "SAFE_PASS": 0.1148936170212766,
+      "SWITCH": 0.1851063829787234,
+      "THROUGH_BALL": 0.019148936170212766
+    },
+    "v8": {
+      "path": "brains\\LB.json",
+      "input_size": 47,
+      "mix": {
+        "CARRY": 0.08085106382978724,
+        "CROSS": 0.24468085106382978,
+        "PROGRESSIVE_PASS": 0.30638297872340425,
+        "RECYCLE": 0.23404255319148937,
+        "SAFE_PASS": 0.08936170212765958,
+        "SWITCH": 0.002127659574468085,
+        "THROUGH_BALL": 0.0425531914893617
+      },
+      "agree": 0.08723404255319149,
+      "plan": 0.3191489361702128,
+      "flags": []
+    },
+    "v9": {
+      "path": "brains_v9\\LB.json",
+      "input_size": 57,
+      "mix": {
+        "CROSS": 0.11702127659574468,
+        "DRIBBLE": 0.22127659574468084,
+        "PROGRESSIVE_PASS": 0.20638297872340425,
+        "PROTECT_POSSESSION": 0.07234042553191489,
+        "RECYCLE": 0.08085106382978724,
+        "SAFE_PASS": 0.1,
+        "SWITCH": 0.20212765957446807
+      },
+      "agree": 0.6957446808510638,
+      "plan": 0.548936170212766,
+      "flags": []
+    },
+    "tv": 0.5042553191489362
+  },
+  "DM": {
+    "position": "CDM",
+    "steps": 240,
+    "teacher": {
+      "CARRY": 0.17083333333333334,
+      "DRIBBLE": 0.175,
+      "PROGRESSIVE_PASS": 0.05,
+      "PROTECT_POSSESSION": 0.1125,
+      "SAFE_PASS": 0.058333333333333334,
+      "SWITCH": 0.0875,
+      "THROUGH_BALL": 0.3458333333333333
+    },
+    "v8": {
+      "path": "brains\\CDM.json",
+      "input_size": 47,
+      "mix": {
+        "CARRY": 0.04583333333333333,
+        "PROGRESSIVE_PASS": 0.30416666666666664,
+        "RECYCLE": 0.0625,
+        "SAFE_PASS": 0.5083333333333333,
+        "SWITCH": 0.025,
+        "THROUGH_BALL": 0.05416666666666667
+      },
+      "agree": 0.07916666666666666,
+      "plan": 0.36666666666666664,
+      "flags": [
+        "CDM: SAFE_PASS at 51%"
+      ]
+    },
+    "v9": {
+      "path": "brains_v9\\CDM.json",
+      "input_size": 57,
+      "mix": {
+        "CARRY": 0.20833333333333334,
+        "DRIBBLE": 0.22916666666666666,
+        "PROGRESSIVE_PASS": 0.0625,
+        "PROTECT_POSSESSION": 0.1375,
+        "SAFE_PASS": 0.020833333333333332,
+        "THROUGH_BALL": 0.3416666666666667
+      },
+      "agree": 0.6458333333333334,
+      "plan": 0.7083333333333334,
+      "flags": []
+    },
+    "tv": 0.8166666666666667
+  },
+  "CM": {
+    "position": "CM",
+    "steps": 323,
+    "teacher": {
+      "CARRY": 0.09287925696594428,
+      "DRIBBLE": 0.04643962848297214,
+      "PROGRESSIVE_PASS": 0.1393188854489164,
+      "PROTECT_POSSESSION": 0.1238390092879257,
+      "RECYCLE": 0.10835913312693499,
+      "SAFE_PASS": 0.06191950464396285,
+      "SWITCH": 0.21052631578947367,
+      "THROUGH_BALL": 0.21671826625386997
+    },
+    "v8": {
+      "path": "brains\\CM.json",
+      "input_size": 47,
+      "mix": {
+        "CARRY": 0.13003095975232198,
+        "PROGRESSIVE_PASS": 0.07739938080495357,
+        "PROTECT_POSSESSION": 0.08668730650154799,
+        "RECYCLE": 0.33746130030959753,
+        "SAFE_PASS": 0.11455108359133127,
+        "SWITCH": 0.17337461300309598,
+        "THROUGH_BALL": 0.0804953560371517
+      },
+      "agree": 0.07739938080495357,
+      "plan": 0.43343653250773995,
+      "flags": []
+    },
+    "v9": {
+      "path": "brains_v9\\CM.json",
+      "input_size": 57,
+      "mix": {
+        "CARRY": 0.13312693498452013,
+        "DRIBBLE": 0.02786377708978328,
+        "PROGRESSIVE_PASS": 0.06501547987616099,
+        "PROTECT_POSSESSION": 0.09287925696594428,
+        "RECYCLE": 0.14241486068111456,
+        "SAFE_PASS": 0.018575851393188854,
+        "SWITCH": 0.19195046439628483,
+        "THROUGH_BALL": 0.3281733746130031
+      },
+      "agree": 0.49226006191950467,
+      "plan": 0.7430340557275542,
+      "flags": []
+    },
+    "tv": 0.30340557275541796
+  },
+  "AM": {
+    "position": "CAM",
+    "steps": 120,
+    "teacher": {
+      "DRIBBLE": 0.21666666666666667,
+      "PROGRESSIVE_PASS": 0.15,
+      "RECYCLE": 0.1,
+      "SAFE_PASS": 0.18333333333333332,
+      "SHOOT": 0.24166666666666667,
+      "SWITCH": 0.025,
+      "THROUGH_BALL": 0.08333333333333333
+    },
+    "v8": {
+      "path": "brains\\CAM.json",
+      "input_size": 47,
+      "mix": {
+        "PROGRESSIVE_PASS": 0.09166666666666666,
+        "PROTECT_POSSESSION": 0.2833333333333333,
+        "RECYCLE": 0.11666666666666667,
+        "SAFE_PASS": 0.008333333333333333,
+        "SHOOT": 0.45,
+        "SWITCH": 0.05
+      },
+      "agree": 0.19166666666666668,
+      "plan": 0.36666666666666664,
+      "flags": [
+        "CAM: SHOOT at 45%"
+      ]
+    },
+    "v9": {
+      "path": "brains_v9\\CAM.json",
+      "input_size": 57,
+      "mix": {
+        "DRIBBLE": 0.2833333333333333,
+        "PROGRESSIVE_PASS": 0.15,
+        "RECYCLE": 0.06666666666666667,
+        "SAFE_PASS": 0.16666666666666666,
+        "SHOOT": 0.26666666666666666,
+        "THROUGH_BALL": 0.06666666666666667
+      },
+      "agree": 0.775,
+      "plan": 0.7833333333333333,
+      "flags": []
+    },
+    "tv": 0.5666666666666667
+  },
+  "WING": {
+    "position": "LW",
+    "steps": 173,
+    "teacher": {
+      "CARRY": 0.13872832369942195,
+      "CROSS": 0.08092485549132948,
+      "DRIBBLE": 0.09248554913294797,
+      "PROTECT_POSSESSION": 0.14450867052023122,
+      "RECYCLE": 0.07514450867052024,
+      "SAFE_PASS": 0.09248554913294797,
+      "SHOOT": 0.32947976878612717,
+      "SWITCH": 0.046242774566473986
+    },
+    "v8": {
+      "path": "brains\\LW.json",
+      "input_size": 47,
+      "mix": {
+        "CARRY": 0.34104046242774566,
+        "CROSS": 0.2023121387283237,
+        "DRIBBLE": 0.057803468208092484,
+        "PROGRESSIVE_PASS": 0.09826589595375723,
+        "PROTECT_POSSESSION": 0.04046242774566474,
+        "RECYCLE": 0.24277456647398843,
+        "SAFE_PASS": 0.005780346820809248,
+        "SWITCH": 0.011560693641618497
+      },
+      "agree": 0.10404624277456648,
+      "plan": 0.3236994219653179,
+      "flags": []
+    },
+    "v9": {
+      "path": "brains_v9\\LW.json",
+      "input_size": 57,
+      "mix": {
+        "CARRY": 0.12138728323699421,
+        "CROSS": 0.057803468208092484,
+        "DRIBBLE": 0.05202312138728324,
+        "PROTECT_POSSESSION": 0.08092485549132948,
+        "SAFE_PASS": 0.14450867052023122,
+        "SHOOT": 0.5433526011560693
+      },
+      "agree": 0.45664739884393063,
+      "plan": 0.5317919075144508,
+      "flags": [
+        "LW: SHOOT at 54%"
+      ]
+    },
+    "tv": 0.7225433526011561
+  },
+  "ST": {
+    "position": "CF",
+    "steps": 239,
+    "teacher": {
+      "DRIBBLE": 0.008368200836820083,
+      "PROGRESSIVE_PASS": 0.06276150627615062,
+      "PROTECT_POSSESSION": 0.029288702928870293,
+      "RECYCLE": 0.18828451882845187,
+      "SAFE_PASS": 0.2384937238493724,
+      "SHOOT": 0.4100418410041841,
+      "THROUGH_BALL": 0.06276150627615062
+    },
+    "v8": {
+      "path": "brains\\CF.json",
+      "input_size": 47,
+      "mix": {
+        "CARRY": 0.058577405857740586,
+        "PROGRESSIVE_PASS": 0.27615062761506276,
+        "PROTECT_POSSESSION": 0.11715481171548117,
+        "RECYCLE": 0.058577405857740586,
+        "SHOOT": 0.28870292887029286,
+        "SWITCH": 0.200836820083682
+      },
+      "agree": 0.17573221757322174,
+      "plan": 0.40585774058577406,
+      "flags": []
+    },
+    "v9": {
+      "path": "brains_v9\\CF.json",
+      "input_size": 57,
+      "mix": {
+        "PROGRESSIVE_PASS": 0.04184100418410042,
+        "PROTECT_POSSESSION": 0.02092050209205021,
+        "RECYCLE": 0.07531380753138076,
+        "SAFE_PASS": 0.22594142259414227,
+        "SHOOT": 0.6150627615062761,
+        "THROUGH_BALL": 0.02092050209205021
+      },
+      "agree": 0.5857740585774058,
+      "plan": 0.6903765690376569,
+      "flags": [
+        "CF: SHOOT at 62%"
+      ]
+    },
+    "tv": 0.5899581589958159
+  }
+}

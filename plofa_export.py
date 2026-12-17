@@ -244,6 +244,13 @@ def _decision(md: Dict[str, Any]) -> Dict[str, Any]:
             k: (round(v, 4) if isinstance(v, float) else v)
             for k, v in defer.items() if v is not None
         }
+    cf = md.get("target_counterfactual")
+    if isinstance(cf, dict) and cf:
+        # Rung 1 of docs/HUMAN_LAYER_PLAN_2026-12-14.md: what the player's own
+        # logic wanted for a receiver, what the matrix thought of that man,
+        # and where he ranked. Recording only — see
+        # event_chain._target_counterfactual.
+        d["target_counterfactual"] = cf
     brain = md.get("active_brain")
     if isinstance(brain, dict):
         for k in ("action", "intent", "confidence", "reason",
@@ -554,6 +561,11 @@ def _index(events) -> Dict[str, Any]:
     gaps: list[float] = []
     silent_gaps: list[float] = []
     comparable_gaps: list[float] = []
+    cf_n = 0
+    cf_with_target = 0
+    cf_reasons: Counter = Counter()
+    cf_ranks: Counter = Counter()
+    cf_agree = 0
     fired = applied = 0
     n_silent = n_comparable = 0
     for e in events:
@@ -585,6 +597,17 @@ def _index(events) -> Dict[str, Any]:
                 else:
                     comparable_gaps.append(float(g))
                 gaps.append(float(g))
+        cf = d.get("target_counterfactual")
+        if isinstance(cf, dict):
+            cf_n += 1
+            if cf.get("policy_target"):
+                cf_with_target += 1
+            else:
+                cf_reasons[cf.get("policy_no_target") or "unknown"] += 1
+            r = cf.get("policy_target_rank")
+            cf_ranks["unscored" if r is None else str(r)] += 1
+            if cf.get("policy_agrees"):
+                cf_agree += 1
     out: Dict[str, Any] = {
         "n_events": len(events),
         "by_type": dict(c.most_common()),
@@ -626,6 +649,17 @@ def _index(events) -> Dict[str, Any]:
             "gap_frac_p10": round(gaps[int(0.1 * (n - 1))], 4),
             "gap_frac_p50": round(gaps[n // 2], 4),
             "gap_frac_p90": round(gaps[int(0.9 * (n - 1))], 4),
+        }
+    if cf_n:
+        # Rung 1 of docs/HUMAN_LAYER_PLAN_2026-12-14.md. Absence is a fact:
+        # `n_no_target` says how often the policy had no receiver at all, so
+        # the rank distribution cannot be read as if it covered every pass.
+        out["target_counterfactual"] = {
+            "n": cf_n,
+            "n_with_target": cf_with_target,
+            "n_no_target": dict(cf_reasons.most_common()),
+            "rank": dict(cf_ranks.most_common()),
+            "n_agrees": cf_agree,
         }
     return out
 

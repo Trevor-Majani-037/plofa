@@ -55,6 +55,11 @@ from exporter import PLOFAExporter
 from referee_pool import RefereeManager
 
 
+#: Continuous learning (per-player habit layer).  OFF by default; the seam
+#: itself also checks the variable, so this only avoids the bookkeeping.
+PLAYER_LEARNING = os.environ.get("PLOFA_PLAYER_LEARNING", "") == "1"
+
+
 # ─────────────────────────────────────────────
 # FIXTURES
 # ─────────────────────────────────────────────
@@ -288,6 +293,11 @@ class SeasonState:
         # temperament, perception config).  The TOLAND mind layer carries
         # across matchdays so a player's scars accumulate over the season.
         self.cognition: Dict[str, Dict[str, Any]] = {}
+        # Learning store: player name -> player_learning.PlayerLearner state
+        # (theta, eta trait, baseline).  The habit layer carries across
+        # matchdays and seasons: what a player learned in one match is on the
+        # pitch in the next one, and survives a transfer.
+        self.learning: Dict[str, Dict[str, Any]] = {}
         # Club philosophy overrides (Checkpoint 30): club -> override dict
         # {"archetype": str, "magnitude": float, "adherence": float}.
         # The archetype library is the default; THIS file lets a specific
@@ -313,6 +323,7 @@ class SeasonState:
             self.chemistry = data.get("chemistry", {})
             self.standings = data.get("standings", {})
             self.cognition = data.get("cognition", {})
+            self.learning = data.get("learning", {})
             self.philosophies = data.get("philosophies", {})
             self.fixture_ledger = data.get("fixture_ledger", {})
         except (json.JSONDecodeError, OSError) as e:
@@ -331,6 +342,7 @@ class SeasonState:
             self.chemistry = {}
             self.standings = {}
             self.cognition = {}
+            self.learning = {}
             self.philosophies = {}
             self.fixture_ledger = {}
 
@@ -344,6 +356,7 @@ class SeasonState:
         data = {"season": self.season, "players": self.players,
                 "chemistry": self.chemistry, "standings": self.standings,
                 "cognition": self.cognition, "philosophies": self.philosophies,
+                "learning": self.learning,
                 "fixture_ledger": self.fixture_ledger}
         tmp_path = f"{self.path}.tmp"
         with open(tmp_path, "w", encoding="utf-8") as f:
@@ -470,6 +483,23 @@ class SeasonState:
     def set_player_cognition(self, name: str, state: Dict[str, Any]) -> None:
         """Persist a player's mind state after a match."""
         self.cognition[name] = state
+
+    # ── Learning (per-player habit layer persistence) ──
+    def get_player_learning(self, name: str) -> Optional[Dict[str, Any]]:
+        """A player's persisted habit layer (theta + trait), or None."""
+        return self.learning.get(name)
+
+    def set_player_learning(self, name: str, state: Dict[str, Any]) -> None:
+        """Persist one player's habit layer after a match."""
+        self.learning[str(name)] = state
+
+    def set_player_learners(self, rows: Dict[str, Dict[str, Any]]) -> None:
+        """Persist a whole name-keyed learner snapshot (a matchday's cohort).
+
+        Merge semantics: a player who did not play today keeps his record.
+        """
+        for name, row in rows.items():
+            self.learning[str(name)] = row
 
     def standings_info(self) -> Dict[str, Dict[str, Any]]:
         """Compact {team: {position, points, form}} for the attendance layer."""
@@ -1154,6 +1184,21 @@ class LeagueRunner:
                 set_cognition(True)
                 engage_mind_observer()
 
+            # Continuous learning (habit layer): hydrate every player's
+            # adapter from the season store so last matchday's learning is on
+            # the pitch, and clear the registry first so a fixture never
+            # inherits another fixture's squad.  OFF unless
+            # PLOFA_PLAYER_LEARNING=1.
+            learning_on = False
+            if PLAYER_LEARNING:
+                import player_learning as _player_learning
+                learning_on = _player_learning.armed()
+                if learning_on:
+                    _player_learning.clear_learners()
+                    _player_learning.reset_stats()
+                    _player_learning.import_learners(
+                        self.state.learning, merge=False)
+
             result = engine.simulate()
             print(result.summary())
 
@@ -1168,6 +1213,20 @@ class LeagueRunner:
                 disengage_mind_observer()
                 clear_minds()
                 set_cognition(False)
+
+            # Continuous learning: rehearse the fixture's decisive moments,
+            # then merge the snapshot into the season store (a player who did
+            # not play keeps his record).  The caller's save() writes it.
+            if learning_on:
+                import player_learning as _player_learning
+                rehearsed = _player_learning.consolidate_all()
+                self.state.set_player_learners(
+                    _player_learning.export_learners())
+                st = _player_learning.stats()
+                print(f"  🧠 habit layer: staged {st['staged']}, "
+                      f"learned {st['learned']}, "
+                      f"rehearsed {sum(rehearsed.values())}, "
+                      f"expired {st['expired']}")
 
             save_live_manager(home_brain_mgr, home)
             save_live_manager(away_brain_mgr, away)

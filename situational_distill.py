@@ -69,6 +69,23 @@ from situational_brain import (
 #: How much the plan head counts for, relative to the intent head.
 PLAN_LOSS_W = 0.35
 
+#: Temperature of the teacher's SOFT target, in the units ``expected_success``
+#: returns (the table is already divided by the position's reward scale).
+#:
+#: WHY A SOFT TARGET WAS TRIED AND THEN REJECTED (screen, 2026-12-16,
+#: tools/diag/_diag_soft_target_screen.py): the teacher's value vector is
+#: nearly indifferent on most states — the top-1/top-2 margin is under 0.05
+#: scaled units on 36-54 % of held-out steps.  A softmax over the values was
+#: expected to stop the student over-shooting.  It did the opposite: the soft
+#: target's marginal is dominated by the same top class (WING mean target
+#: SHOOT 23 % at T=0.1), the student underfits and outputs something close to
+#: that marginal, and its argmax concentrates on it even harder (WING SHOOT
+#: 54 % hard -> 85 % at T=0.1, ST 62 % -> 75 %, CM SWITCH 19 % -> 54 %).
+#: So the default stays 0.0 (the hard objective) and the fix lives in the
+#: teacher's EVIDENCE, not in its temperature: see the no-evidence rule
+#: below and FAITHFUL_ONLY_INTENTS in surrogate_collect.
+TARGET_TEMPERATURE = 0.1
+
 
 def _vocabulary(position: str) -> List[PlayerIntent]:
     # Handle both position names (RW, LW, CB, etc.) and family names (WING, FB, etc.)
@@ -83,26 +100,101 @@ def _log_softmax(logits: np.ndarray) -> np.ndarray:
     return z - np.log(np.exp(z).sum(axis=1, keepdims=True))
 
 
+def _has_evidence(surrogate: Any, row: np.ndarray, intent: PlayerIntent,
+                  position: str) -> bool:
+    """Does the surrogate hold ANY real sample for this intent here?
+
+    ``FitnessSurrogate`` returns ``prior`` (0.0) when the pooled lookup is
+    empty; ``_pooled_value`` returning None is the only way to tell "the
+    value is genuinely 0" from "there is no value".  A stub surrogate (tests,
+    legacy tables) has no ladder: trust its value.
+    """
+    pooled = getattr(surrogate, "_pooled_value", None)
+    bucket = getattr(surrogate, "bucket_keys", None)
+    if pooled is None or bucket is None:
+        return True
+    ik = intent.value if hasattr(intent, "value") else str(intent)
+    try:
+        return pooled(bucket(row[:24]), ik, position) is not None
+    except Exception:
+        return True
+
+
+def _teacher_values(surrogate: Any, row: np.ndarray, position: str,
+                    vocab: List[PlayerIntent]) -> np.ndarray:
+    """The teacher's value vector over ``vocab``, with the no-evidence rule.
+
+    Observed intents keep their value; unobserved intents take the mean of
+    the observed ones (the situation's own neutral) instead of 0.0, which
+    would otherwise outrank every negative observed value.
+    """
+    vals = np.array([
+        float(surrogate.expected_success(row[:24], intent, position))
+        for intent in vocab], dtype=np.float64)
+    ev = np.array([
+        _has_evidence(surrogate, row, intent, position) for intent in vocab],
+        dtype=bool)
+    if ev.any() and not ev.all():
+        vals[~ev] = float(vals[ev].mean())
+    elif not ev.any():
+        vals[:] = 0.0
+    return vals
+
+
 def intent_targets(surrogate: Any, state: np.ndarray, position: str) -> np.ndarray:
     """The table's preferred intent for each state, as an index.
 
     Identical in spirit to ``brain_distill._targets`` — the SAME objective,
-    so the census comparison remains apples-to-apples.
+    so the census comparison remains apples-to-apples.  Uses the
+    no-evidence rule (``_teacher_values``): an intent the table has never
+    seen in the situation cannot win by default.
     """
     vocab = _vocabulary(position)
     if not vocab:
         raise ValueError(f"no role vocabulary for position {position!r}")
     out = np.zeros(len(state), dtype=np.int64)
+    names = [p.value for p in PlayerIntent]
     for i, row in enumerate(state):
-        best = None
-        best_v = None
-        for intent in vocab:
-            v = float(surrogate.expected_success(row[:24], intent, position))
-            if best_v is None or v > best_v:
-                best, best_v = intent, v
-        if best is None:
-            continue
-        out[i] = [p.value for p in PlayerIntent].index(best.value)
+        vals = _teacher_values(surrogate, row, position, vocab)
+        out[i] = names.index(vocab[int(vals.argmax())].value)
+    return out
+
+
+def intent_target_distribution(
+    surrogate: Any,
+    state: np.ndarray,
+    position: str,
+    temperature: float = TARGET_TEMPERATURE,
+) -> np.ndarray:
+    """The teacher's preference as a DISTRIBUTION over PlayerIntent indices.
+
+    ``softmax(v / temperature)`` over the role vocabulary, where ``v`` is the
+    no-evidence-corrected ``expected_success`` vector ``intent_targets`` takes
+    the argmax of.  Rows sum to 1 over the vocabulary; intents outside it keep
+    zero mass (the role may not perform them).  ``temperature <= 0`` falls back
+    to the one-hot argmax.
+    """
+    vocab = _vocabulary(position)
+    if not vocab:
+        raise ValueError(f"no role vocabulary for position {position!r}")
+    labels = [p.value for p in PlayerIntent]
+    idx = {name: i for i, name in enumerate(labels)}
+    n = len(state)
+    out = np.zeros((n, len(PlayerIntent)), dtype=np.float64)
+    if temperature <= 0.0:
+        hard = intent_targets(surrogate, state, position)
+        out[np.arange(n), hard] = 1.0
+        return out
+    for i, row in enumerate(state):
+        vals = np.full(len(PlayerIntent), -np.inf, dtype=np.float64)
+        tv = _teacher_values(surrogate, row, position, vocab)
+        for j, intent in enumerate(vocab):
+            vals[idx[intent.value]] = tv[j]
+        finite = np.isfinite(vals)
+        z = (vals[finite] - vals[finite].max()) / float(temperature)
+        p = np.exp(z)
+        p /= p.sum()
+        out[i, finite] = p
     return out
 
 
@@ -110,7 +202,8 @@ class Sequence:
     """One player's run of touches — the unit BPTT trains over."""
 
     __slots__ = ("tokens", "token_mask", "state", "role", "memory", "plan",
-                 "intent", "phase", "position", "player", "team", "gap")
+                 "intent", "phase", "position", "player", "team", "gap",
+                 "target")
 
     def __init__(self, tokens, token_mask, state, role, memory, plan,
                  intent, phase, position, player="", team="", gap=None):
@@ -122,6 +215,7 @@ class Sequence:
         self.plan = np.asarray(plan, dtype=np.float64)
         self.intent = np.asarray(intent, dtype=np.int64)
         self.phase = np.asarray(phase, dtype=np.int64)
+        self.target = None
         self.position = position
         self.player = player
         self.team = team
@@ -212,11 +306,16 @@ def distill_situational(
     brain: Optional[SituationalBrain] = None,
     hidden_size: int = 32,
     input_size: int = 57,
+    target_temperature: float = 0.0,
 ) -> Tuple[SituationalBrain, Dict[str, Any]]:
     """Fit one position's situational brain by BPTT over its sequences.
 
     Returns the brain and a report (the loss curve, the agreement with
     the table, and the intent mix of the result).
+
+    ``target_temperature > 0`` trains against the teacher's soft distribution
+    (``intent_target_distribution``) instead of its argmax one-hot; 0.0 is the
+    original hard-target objective.
     """
     if not sequences:
         raise ValueError("no sequences to train on")
@@ -232,8 +331,16 @@ def distill_situational(
 
     # The intent targets come from the SURROGATE, not from the corpus, so
     # the corpus does not have to carry them.
+    soft = float(target_temperature) > 0.0
     for seq in sequences:
-        seq.intent = intent_targets(surrogate, seq.state, position)
+        if soft:
+            dist = intent_target_distribution(
+                surrogate, seq.state, position, target_temperature)
+            seq.target = dist
+            seq.intent = dist.argmax(axis=1)
+        else:
+            seq.target = None
+            seq.intent = intent_targets(surrogate, seq.state, position)
     n_steps = sum(len(s) for s in sequences)
 
     loss_curve = []
@@ -250,7 +357,10 @@ def distill_situational(
                 seq.memory, seq.plan, np.zeros(HIDDEN_D))
             logp = _log_softmax(logits)
             plan_logp = _log_softmax(plan_logits)
-            nll = -(logp[np.arange(T), seq.intent])
+            if soft:
+                nll = -(seq.target * logp).sum(axis=1)
+            else:
+                nll = -(logp[np.arange(T), seq.intent])
             # THE PLAN TARGET MUST BE A REAL CLASS.  A step whose phase
             # is unknown (-1) is SKIPPED from the plan term, not folded
             # into the last class: `plan_logp[..., -1]` would be a
@@ -269,7 +379,10 @@ def distill_situational(
             agree_n += T
 
             dlogits = probs.copy()
-            dlogits[np.arange(T), seq.intent] -= 1.0
+            if soft:
+                dlogits -= seq.target
+            else:
+                dlogits[np.arange(T), seq.intent] -= 1.0
             dlogits /= T
             dplan = np.zeros((T, PLAN_OUT_D), dtype=np.float64)
             if plan_mask.any():
@@ -315,11 +428,250 @@ def distill_situational(
         "steps": n_steps,
         "epochs": epochs,
         "seed": seed,
+        "target_temperature": float(target_temperature),
         "loss_first": loss_curve[0] if loss_curve else None,
         "loss_last": loss_curve[-1] if loss_curve else None,
         "agreement_first": agree_curve[0] if agree_curve else None,
         "agreement": agree_curve[-1] if agree_curve else None,
         "mix": {k: round(v / total, 4) for k, v in sorted(mix.items())},
+    }
+    return brain, report
+
+
+# ─────────────────────────────────────────────────────────────
+# IDENTITY DISTILLATION — per-family targets + explicit identity bias
+# ─────────────────────────────────────────────────────────────
+#
+# The special players (Percy = Messi creator, Zachery = Neymar dribbler)
+# need two things the shared trainer does not do:
+#   1. ONE brain that holds SEVERAL role families (Percy: WING + AM + ST),
+#      so each sequence must be scored against the teacher with its own
+#      family's canonical position and vocabulary.
+#   2. An explicit IDENTITY BIAS added to the teacher's value vector before
+#      the argmax (Messi: dribble/carry/progressive/through tilt, shoot
+#      suppressed; Neymar: dribble/carry first).
+# Nothing else changes: hard cross-entropy over the 10 intents, the same
+# plan loss, Adam and the same 1/T sequence gradient scaling.
+
+def _identity_vocab(
+    family: str,
+    vocab_extras: Optional[Dict[str, Sequence[str]]] = None,
+) -> Tuple[str, List[PlayerIntent]]:
+    """Canonical teacher position + vocabulary for one role family.
+
+    ``vocab_extras`` lets an identity add an action the role's baseline
+    vocabulary omits (e.g. THROUGH_BALL for WING, which the table has no
+    WING evidence for; the identity bias then makes it competitive).
+    """
+    fam = _role_family(family) or family
+    canonical = canonical_position(fam)
+    vocab = list(_vocabulary(canonical))
+    for name in (vocab_extras or {}).get(fam, ()):
+        intent = name if isinstance(name, PlayerIntent) else PlayerIntent[name]
+        if intent not in vocab:
+            vocab.append(intent)
+    return canonical, vocab
+
+
+def identity_targets(
+    surrogate: Any,
+    sequences: List[Sequence],
+    intent_bias: Optional[Dict[str, Dict[str, float]]] = None,
+    vocab_extras: Optional[Dict[str, Sequence[str]]] = None,
+    teacher_positions: Optional[Dict[str, str]] = None,
+) -> List[Sequence]:
+    """Assign hard teacher targets to each sequence from its own family.
+
+    The bias is applied AFTER ``_teacher_values`` (so the no-evidence rule
+    still anchors unobserved intents at the situation's neutral mean);
+    keys of ``intent_bias`` are role-family names (``WING``/``AM``/``ST``),
+    values are ``{intent name: added teacher value}``.
+
+    ``teacher_positions`` overrides the teacher's position key per family
+    (default: the family's canonical position, e.g. WING -> LW).  Zachery's
+    57-d lift passes ``{"WING": "WING"}`` to reproduce the old recipe's
+    family-table teacher exactly.
+    """
+    labels = [p.value for p in PlayerIntent]
+    cache: Dict[str, Tuple[str, List[PlayerIntent], np.ndarray]] = {}
+    for seq in sequences:
+        fam = _role_family(seq.position) or seq.position
+        if fam not in cache:
+            canonical, vocab = _identity_vocab(fam, vocab_extras)
+            tpos = (teacher_positions or {}).get(fam, canonical)
+            bias_map = (intent_bias or {}).get(fam, {})
+            bias = np.array([float(bias_map.get(i.value, 0.0)) for i in vocab],
+                            dtype=np.float64)
+            cache[fam] = (tpos, vocab, bias)
+        tpos, vocab, bias = cache[fam]
+        out = np.zeros(len(seq), dtype=np.int64)
+        for i, row in enumerate(seq.state):
+            vals = _teacher_values(surrogate, row, tpos, vocab) + bias
+            out[i] = labels.index(vocab[int(vals.argmax())].value)
+        seq.intent = out
+        seq.target = None
+    return sequences
+
+
+def evaluate_identity(brain: Any, sequences: List[Sequence]) -> Dict[str, Any]:
+    """Per-family agreement, predicted mix, target mix and census flags."""
+    labels = [p.value for p in PlayerIntent]
+    by_fam: Dict[str, List[Sequence]] = {}
+    for seq in sequences:
+        fam = _role_family(seq.position) or seq.position
+        by_fam.setdefault(fam, []).append(seq)
+    out: Dict[str, Any] = {}
+    for fam, seqs in sorted(by_fam.items()):
+        canonical, _vocab = _identity_vocab(fam)
+        pred_counts: Dict[str, int] = {}
+        target_counts: Dict[str, int] = {}
+        hits = 0
+        n = 0
+        for seq in seqs:
+            logits, _pl, _h, _c = brain.forward_sequence(
+                seq.tokens, seq.token_mask, seq.state, seq.role,
+                seq.memory, seq.plan, np.zeros(HIDDEN_D))
+            pred = logits.argmax(axis=1)
+            for idx, tgt in zip(pred, seq.intent):
+                pname = labels[int(idx)]
+                tname = labels[int(tgt)]
+                pred_counts[pname] = pred_counts.get(pname, 0) + 1
+                target_counts[tname] = target_counts.get(tname, 0) + 1
+                if int(idx) == int(tgt):
+                    hits += 1
+                n += 1
+        mix = {k: round(val / max(1, n), 4)
+               for k, val in sorted(pred_counts.items())}
+        target_mix = {k: round(val / max(1, n), 4)
+                      for k, val in sorted(target_counts.items())}
+        out[fam] = {
+            "position": canonical,
+            "sequences": len(seqs),
+            "steps": n,
+            "agreement": (hits / n) if n else None,
+            "mix": mix,
+            "target_mix": target_mix,
+            "census_flags": census_flags(canonical, mix),
+        }
+    return out
+
+
+def distill_identity(
+    surrogate: Any,
+    sequences: List[Sequence],
+    *,
+    intent_bias: Optional[Dict[str, Dict[str, float]]] = None,
+    vocab_extras: Optional[Dict[str, Sequence[str]]] = None,
+    teacher_positions: Optional[Dict[str, str]] = None,
+    eval_sequences: Optional[List[Sequence]] = None,
+    epochs: int = 180,
+    learning_rate: float = 0.01,
+    seed: int = 123,
+    plan_loss_w: float = PLAN_LOSS_W,
+    verbose: bool = False,
+    brain: Optional[SituationalBrain] = None,
+    hidden_size: int = 32,
+    input_size: int = 57,
+) -> Tuple[SituationalBrain, Dict[str, Any]]:
+    """BPTT distillation for an identity brain (per-family targets + bias).
+
+    Same objective and optimiser as ``distill_situational`` (hard-target CE
+    over the 10 intents, plan CE weighted by ``plan_loss_w``, Adam
+    (0.9, 0.999, 1e-8), per-sequence gradient scaled 1/T).  Targets come
+    from each sequence's own family through ``identity_targets``.
+    """
+    if not sequences:
+        raise ValueError("no sequences to train on")
+    if brain is None:
+        brain = SituationalBrain.random(seed=seed, hidden_size=hidden_size,
+                                        input_size=input_size)
+    identity_targets(surrogate, sequences, intent_bias, vocab_extras,
+                     teacher_positions)
+    eval_list = list(eval_sequences or [])
+    if eval_list:
+        identity_targets(surrogate, eval_list, intent_bias, vocab_extras,
+                         teacher_positions)
+
+    params = [brain.w[k] for k in sorted(brain.w)]
+    keys = sorted(brain.w)
+    m = [np.zeros_like(p) for p in params]
+    v = [np.zeros_like(p) for p in params]
+    b1, b2, eps = 0.9, 0.999, 1e-8
+    n_steps = sum(len(s) for s in sequences)
+
+    loss_curve: List[float] = []
+    agree_curve: List[float] = []
+    for epoch in range(epochs):
+        grads = {k: np.zeros_like(brain.w[k]) for k in keys}
+        total_loss = 0.0
+        agree_hits = 0
+        agree_n = 0
+        for seq in sequences:
+            T = len(seq)
+            logits, plan_logits, _h, caches = brain.forward_sequence(
+                seq.tokens, seq.token_mask, seq.state, seq.role,
+                seq.memory, seq.plan, np.zeros(HIDDEN_D))
+            logp = _log_softmax(logits)
+            plan_logp = _log_softmax(plan_logits)
+            nll = -(logp[np.arange(T), seq.intent])
+            plan_mask = np.asarray(seq.phase) >= 0
+            if plan_mask.any():
+                pnll = -(plan_logp[np.arange(T)[plan_mask],
+                                    np.asarray(seq.phase)[plan_mask]])
+            else:
+                pnll = np.zeros(T)
+            total_loss += float((nll + plan_loss_w * pnll).sum())
+            probs = np.exp(logp)
+            agree_hits += int((probs.argmax(axis=1) == seq.intent).sum())
+            agree_n += T
+
+            dlogits = probs.copy()
+            dlogits[np.arange(T), seq.intent] -= 1.0
+            dlogits /= T
+            dplan = np.zeros((T, PLAN_OUT_D), dtype=np.float64)
+            if plan_mask.any():
+                pprobs = np.exp(plan_logp)
+                rows = np.arange(T)[plan_mask]
+                cols = np.asarray(seq.phase)[plan_mask]
+                dplan[rows, cols] = pprobs[rows, cols] - 1.0
+                dplan *= plan_loss_w / max(1, int(plan_mask.sum()))
+            g = brain.backward(dlogits, dplan, caches)
+            for k in keys:
+                grads[k] += g[k]
+
+        loss_curve.append(total_loss / max(1, n_steps))
+        agree_curve.append(agree_hits / max(1, agree_n))
+        step = epoch + 1
+        for i, k in enumerate(keys):
+            gi = grads[k]
+            m[i] = b1 * m[i] + (1 - b1) * gi
+            v[i] = b2 * v[i] + (1 - b2) * (gi * gi)
+            mhat = m[i] / (1 - b1 ** step)
+            vhat = v[i] / (1 - b2 ** step)
+            brain.w[k] -= learning_rate * mhat / (np.sqrt(vhat) + eps)
+        if verbose and (epoch + 1) % 10 == 0:
+            print(f"    epoch {epoch + 1:>4}  loss {loss_curve[-1]:.4f}  "
+                  f"agree {agree_curve[-1]:.3f}")
+
+    report: Dict[str, Any] = {
+        "sequences": len(sequences),
+        "steps": n_steps,
+        "epochs": epochs,
+        "seed": seed,
+        "learning_rate": learning_rate,
+        "plan_loss_w": plan_loss_w,
+        "loss_first": loss_curve[0] if loss_curve else None,
+        "loss_last": loss_curve[-1] if loss_curve else None,
+        "agreement_first": agree_curve[0] if agree_curve else None,
+        "agreement": agree_curve[-1] if agree_curve else None,
+        "intent_bias": intent_bias or {},
+        "teacher_positions": teacher_positions or {},
+        "vocab_extras": {
+            fam: [str(getattr(x, "value", x)) for x in names]
+            for fam, names in (vocab_extras or {}).items()
+        },
+        "train": evaluate_identity(brain, sequences),
+        "eval": evaluate_identity(brain, eval_list) if eval_list else {},
     }
     return brain, report
 
@@ -434,6 +786,7 @@ def distill_all(
     seed: int = 123,
     holdout: float = 0.2,
     verbose: bool = True,
+    target_temperature: float = 0.0,
 ) -> Dict[str, Any]:
     """Train every position from the situational corpus, and CENSUS it.
 
@@ -478,7 +831,8 @@ def distill_all(
             train, eval_ = split_sequences(seqs, seed=seed, holdout=holdout)
             brain, report = distill_situational(
                 canonical_position(family), surrogate, train, epochs=epochs,
-                learning_rate=learning_rate, seed=seed, verbose=verbose)
+                learning_rate=learning_rate, seed=seed, verbose=verbose,
+                target_temperature=target_temperature)
 
             mix = _mix_over(brain, eval_ or train)
             report["mix_heldout"] = {k: round(v, 4)
@@ -565,6 +919,8 @@ if __name__ == "__main__":
     p.add_argument("--learning-rate", type=float, default=0.01)
     p.add_argument("--seed", type=int, default=123)
     p.add_argument("--holdout", type=float, default=0.2)
+    p.add_argument("--target-temperature", type=float, default=0.0,
+                   help="soft teacher target temperature; 0 = hard argmax")
     A = p.parse_args()
 
     from critic_surrogate import load_any_surrogate
@@ -576,4 +932,5 @@ if __name__ == "__main__":
                   "ST", "CF"])
     distill_all(positions, A.corpus, sur, A.out, epochs=A.epochs,
                 learning_rate=A.learning_rate, seed=A.seed,
-                holdout=A.holdout, verbose=True)
+                holdout=A.holdout, verbose=True,
+                target_temperature=A.target_temperature)

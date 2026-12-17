@@ -86,18 +86,18 @@ class _BuiltSquad(TypedDict):
 # ══════════════════════════════════════════════════════════════════════
 
 # ── Match basics ───────────────────────────────────────────────────────
-MATCH_DATE   = date(2026, 12, 6) # Year, Month, Day
-MATCHDAY     = 13 # League matchday number (1–34)
+MATCH_DATE   = date(2026, 12, 13) # Year, Month, Day
+MATCHDAY     = 14 # League matchday number (1–34)
 SEASON       = "26/27"
 COMPETITION  = "PLOFA"
 
 # ── Teams — use exact names from the Excel (see TEAM_CATALOG below) ───
-HOME_TEAM  = "Uditon"
-AWAY_TEAM  = "Claw"
+HOME_TEAM  = "Justice"
+AWAY_TEAM  = "Play City"
 
 # ── Venue — leave "" to auto-fill "<HomeTeam> Stadium" ────────────────
-VENUE     = "Udi-park"
-CAPACITY  =70_000
+VENUE     = "Murray Stadium"
+CAPACITY  =40_000
 
 # ── Referee (auto-assigned by default) ──────────────────────────────
 # Set FORCE_REF to a referee name to override rotation (e.g. for a derby).
@@ -142,6 +142,15 @@ SEASON_STATE_FILE = "season_state.json"
 #   reasoned-neural path (no minds).
 #   ON BY DEFAULT since 2026-09-20. Override: PLOFA_COGNITION=0 python ...
 COGNITION = os.environ.get("PLOFA_COGNITION", "1") == "1"
+
+# ── Continuous learning (per-player habit layer) ──────────────────────
+#   When ON, every player carries a bounded preference adapter (theta) that
+#   is hydrated from the season store at kickoff, updated online from the
+#   threat return of the actions he actually chose, rehearsed between
+#   matches, and written back so it survives the season and a transfer.
+#   OFF BY DEFAULT: unset means no learner is created and the decision path
+#   is byte-identical to the shipped one.  Override: PLOFA_PLAYER_LEARNING=1
+PLAYER_LEARNING = os.environ.get("PLOFA_PLAYER_LEARNING", "") == "1"
 
 # ── Outputs ────────────────────────────────────────────────────────────
 OUTPUTS_DIR = "plofa_output"
@@ -1243,6 +1252,17 @@ def run(force_replay: bool = False):
         set_cognition(True)
         engage_mind_observer()
 
+    # ── Continuous learning — hydrate the habit layer ─────────
+    # Each player's adapter is hydrated from the season store BEFORE kickoff
+    # (so what he learned last matchday is on the pitch today), and the
+    # registry is cleared first so this match never inherits a squad.
+    if PLAYER_LEARNING:
+        import player_learning as _pl
+        _pl.clear_learners()
+        _pl.reset_stats()
+        _pl.import_learners(getattr(season_state, "learning", {}) or {},
+                            merge=False)
+
     # ── Percy — The Chosen One ──
     # Wire Percy's oversized role-specialized brain (32->64->64->10, trained
     # on the project's surrogate pipeline) and his never-forgetting mind
@@ -1315,6 +1335,30 @@ def run(force_replay: bool = False):
         disengage_mind_observer()
         clear_minds()
         set_cognition(False)
+
+    # ── Continuous learning — rehearse, then persist ──────────
+    # Consolidation is the between-match ("sleep") step: the decisive moments
+    # of the match are rehearsed at half rate, then the buffer is dropped.
+    # The snapshot is merged into the season store so a player who did not
+    # play keeps his record, and the final state save writes the section.
+    if PLAYER_LEARNING:
+        import player_learning as _pl
+        rehearsed = _pl.consolidate_all()
+        season_state.set_player_learners(_pl.export_learners())
+        st = _pl.stats()
+        profiles = _pl.profile_all()
+        moved = sorted(profiles.items(),
+                       key=lambda kv: -kv[1]["norm"])[:5]
+        print("\n  🧠 Habit layer: "
+              f"staged {st['staged']}, learned {st['learned']}, "
+              f"rehearsed {sum(rehearsed.values())}, "
+              f"expired {st['expired']}, "
+              f"unmatched {st['intent_mismatch'] + st['minute_mismatch']}")
+        for name, prof in moved:
+            top = prof["top"][0] if prof["top"] else None
+            bias = f"  → {top['intent']} {top['bias']:+.2f}" if top else ""
+            print(f"     {name:<18} n={prof['n']:<3} |theta|={prof['norm']:.3f}"
+                  f" eta={prof['eta']:.4f}{bias}")
 
     # Persist each club's live brain-manager mind/memory for the next
     # matchday (standalone match or season — the state save below also

@@ -240,6 +240,34 @@ def _apply_shot_head(player: Any, logits: Any, hidden: Any):
         return logits            # never let a sidecar break a match
 
 
+def _apply_player_learning(player: Any, logits: Any, state_vec: Any):
+    """Add the player's learned habit bias to the intent logits.
+
+    OFF by default (``PLOFA_PLAYER_LEARNING=1`` to arm).  The bias is the
+    per-player adapter in ``player_learning``: ``theta @ phi(state)`` added
+    in logit space before the softmax.  It never touches the shared brain —
+    only this player's preference on top of it, inside a trust region.
+    """
+    if os.environ.get("PLOFA_PLAYER_LEARNING", "") != "1":
+        return logits
+    try:
+        from player_learning import context_features, get_learner
+        learner = get_learner(player)
+        bias = learner.bias(context_features(state_vec))
+        # A zero adapter must be BYTE-identical to no adapter, so return the
+        # original object rather than an all-zero float64 copy: a copy would
+        # change the logits' dtype, and the same uniform draw then lands on the
+        # other side of a cumulative boundary (measured: an armed match with
+        # eta = 0 diverged from the disarmed one at event 33 of 2284 purely
+        # from float32 -> float64 probabilities).
+        if not np.any(bias):
+            return logits
+        out = np.asarray(logits, dtype=np.float64) + bias
+        return out if out.shape == np.asarray(logits).shape else logits
+    except Exception:
+        return logits
+
+
 class SituationalDecisionBrain:
     """The four-capability decision path."""
 
@@ -388,6 +416,12 @@ class SituationalDecisionBrain:
         # viability well enough has NO file and is untouched.  Set
         # PLOFA_SHOT_HEAD=1 to arm it.  Nothing in `brains/` changes.
         logits = _apply_shot_head(player, logits, h_new)
+        # ── 4a2) THE HABIT LAYER — what THIS player has learned ──
+        # The per-player continuous-learning adapter (player_learning.py):
+        # a bounded residual preference on top of the shared brain, added
+        # in logit space before the softmax.  OFF unless
+        # PLOFA_PLAYER_LEARNING=1, so the default path is byte-identical.
+        logits = _apply_player_learning(player, logits, base_vec)
         probs = _softmax(logits)
 
         # ── 4b) TEMPERAMENT — the scar, applied ───────────────────
@@ -455,6 +489,18 @@ class SituationalDecisionBrain:
         temperature = _decision_temperature(player, under_pressure, fatigue)
         chosen_idx = _sample_from_probs(probs, temperature)
         chosen_prob = float(probs[chosen_idx])
+
+        # Stage this decision for the habit layer: the outcome event it
+        # causes will call back into player_learning.observe_event, which
+        # updates the player's theta from the threat return.  No-op unless
+        # PLOFA_PLAYER_LEARNING=1.
+        if os.environ.get("PLOFA_PLAYER_LEARNING", "") == "1":
+            try:
+                from player_learning import stage as _stage_learning
+                _stage_learning(player, base_vec, chosen_idx, probs,
+                                minute, attacks_right, score_diff)
+            except Exception:
+                pass
 
         decision = _build_decision(
             brain, player, x, y, feed_t, feed_d, feed_e,

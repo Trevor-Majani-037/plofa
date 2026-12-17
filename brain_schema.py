@@ -65,6 +65,8 @@ TRAINING_METHODS = (
     # a different way to reach the optimum the objective already defines.
     "distilled_surrogate",
     "bptt_situational",  # distilled via BPTT from situational surrogate
+    "bptt_situational_percy",    # identity brain: WING+AM+ST Messi profile
+    "bptt_situational_zachery",  # identity brain: WING Neymar profile
     "unknown",        # legacy / unspecified
 )
 BRAIN_KINDS = (

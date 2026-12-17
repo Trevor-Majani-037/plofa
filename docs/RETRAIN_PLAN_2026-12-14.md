@@ -108,10 +108,28 @@ gates as non-negotiable.
 | WING | 47 | 101 | 1.7 % |
 | **AM** | **14** | **34** | **0.6 %** |
 
-Defenders + keeper are **63 %** of the training set; the whole attacking third
-is **6.9 %**. The CAM brain — the role the engine relies on to create — was
-trained on **34 touches**, and the WING brain on 101. No hub behaviour, no
-creation volume, no "feed the best creator" can be learned from that.
+Defenders + keeper are **63 %** of the training set; the **attacking roles
+(AM + WING + ST together) are 6.9 %**. The CAM brain — the role the engine
+relies on to create — was trained on **34 touches**, and the WING brain on 101.
+No hub behaviour, no creation volume, no "feed the best creator" can be learned
+from that.
+
+**CORRECTED 2026-12-14:** an earlier version of this paragraph called 6.9 % "the
+whole attacking third". That conflated two different measurements, and the
+difference matters for the collection targets:
+
+| measure | v8 | an older 10/24 v9 corpus | what it means |
+|---|---:|---:|---|
+| **attacking roles** (steps by AM+WING+ST players) | **6.9 %** | 6.8 % | *who touches the ball* — this is the starvation |
+| **final third** (ball x ≥ 70 m, direction-agnostic) | 43.7 % | 44.0 % | *where the ball is* — already healthy |
+| final third by phase (WING_ISOLATION + BOX_PENETRATION) | 53.5 % | 53.5 % | an upper bound: mid-third wide counts too |
+
+So the corpus is not starved of *final-third touches*; it is starved of
+**final-third players**. `tools/ops/audit_corpus_v9.py` measures both, and the
+v9 targets are stated in both (see §5.2). Trusting the ball-position number
+alone would pass a corpus in which the only players in the final third are
+full-backs and centre-backs chasing a clearance — which is close to what v8
+actually is.
 
 The argmax mixes confirm the roles *are* learned, and confirm the thin ones are
 thin: CB `PROTECT_POSSESSION` 41.7 % / `THROUGH_BALL` 26.0 % (n=1,696); LB
@@ -445,6 +463,39 @@ the new parity test; `PLOFA_ONBALL_VISION=0` hash unchanged; no file under
 * Write to `brains_trainer/corpus_v9_a.sequences.json` and
   `brains_trainer/corpus_v9_a.raw.json`. Never the v8 files.
 
+> **SUPERSEDED TARGETS — MEASURED 2026-12-14.** The volume numbers above were
+> written from real-football intuition and are not reachable in PLOFA's own
+> touch diet. Measured on the first 4-match v9 chunk (raw decisions, before
+> sequence grouping): CB 30.7 %, CM 20.1 %, FB 16.1 %, GK 15.0 %, DM 8.3 %,
+> ST 5.6 %, WING 3.3 %, AM 1.0 % → attacking roles 9.8 %. One-match
+> diagnostics (`tools/diag/_diag_v9_template.py`, seed 700):
+>
+> | template | policy | attacking | AM | WING | ST | CM |
+> |---|---|---:|---:|---:|---:|---:|
+> | CAM | heuristic | 18.1 % | 2.1 % | 6.7 % | 9.2 % | 14.4 % |
+> | CAM | neural | 14.4 % | 3.9 % | 4.8 % | 5.8 % | 13.7 % |
+> | ATT (5 attackers, no CM) | neural | **20.3 %** | 3.3 % | 8.0 % | 9.0 % | 5.2 % |
+>
+> AM is structurally ~3.5 % of touches with ONE CAM on the pitch; 8 % needs
+> two CAMs stacked on the same home position (FormationEngine only spreads CB
+> and CM). The old arithmetic was also inconsistent: 2,000 steps at 8 % needs
+> 25,000 steps, not 12,000. And the v8 "final third 43.7 %" was mirrored —
+> `state[0]` is ABSOLUTE ball x, so the away side's own third was counted as
+> its final third; direction-aware v8 = 29.3 %, first v9 chunk = 16.7 %.
+>
+> **Revised floors (in `tools/ops/audit_corpus_v9.py`):** every family ≥ 350
+> steps and ≥ 3 % of steps; AM + WING ≥ 1,000 combined; attacking roles
+> ≥ 15 %; direction-aware final third ≥ 15 %; coverage ≥ 80 %. These are the
+> floors for 20-30 matches under the new `[TEMPLATE_ATT, TEMPLATE_CAM]`
+> rotation (every match has a CAM on the pitch; ATT gives 5 attackers).
+>
+> **Also fixed 2026-12-14 (both measured before the change):**
+> * `_emit_sequence` now keeps 1-step sequences. The old `< 2 steps` drop
+>   cost 76 % of WING touches (17/72), 55 % of AM (10/22), 47 % of ST (65/123)
+>   against 6 % of CB.
+> * every corpus step records `attacks_right`; the audit normalises ball x by
+>   it (agreement with phase becomes exact, 100 %).
+
 Commands (PowerShell; run one chunk per process so a crash is resumable):
 
 ```powershell
@@ -453,23 +504,46 @@ $env:PYTHONIOENCODING='utf-8'
 $env:PLOFA_ONBALL_VISION='1'
 .\.venv\Scripts\python.exe surrogate_collect.py `
   --matches 4 --seed 700 --policy neural --explore-situational `
+  --explore 0.12 `
   --situational-out brains_trainer/corpus_v9_a.sequences.json `
   --raw-out brains_trainer/corpus_v9_a.raw.json
 ```
 
-Repeat with seeds 704, 708, ... The resume counter lives in the output files;
-do not delete them between chunks.
+**Chunking (corrected):** the resume counter is `completed_matches(file)` and
+the loop skips `m < resume_from`. A second chunk with a NEW seed and
+`--matches 4` would skip four matches and do nothing. Keep the base seed 700
+and RAISE `--matches`: 4 → 8 → 12 → ... → 20 (or run `--matches 20 --seed 700`
+once; it resumes from whatever is on disk and writes after every match).
+The old instruction "repeat with seeds 704, 708" was wrong.
 
 ### 5.3 Corpus audit (before a single epoch)
 
-Write `tools/ops/audit_corpus_v9.py` (or extend the existing corpus census):
+**The tool exists: `tools/ops/audit_corpus_v9.py`** (written 2026-12-14). It
+refuses a corpus instead of warning about one, and exits non-zero on any FAIL.
+
+```
+python tools/ops/audit_corpus_v9.py --corpus brains_trainer/corpus_v9_a.sequences.json
+python tools/ops/audit_corpus_v9.py --corpus ... --raw ... --json audit_v9.json
+python tools/ops/audit_corpus_v9.py --corpus ... --profile smoke   # 2-match smoke
+```
+
+It already refuses the two old corpora, which is the point:
+
+| corpus | verdict |
+|---|---|
+| `brains/surrogate_pos_v8_situational.sequences.json` | **FAIL** — role width 9 != 19 |
+| `brains/surrogate_pos_v9_situational.sequences.json` (10/24) | **FAIL** — role width **13** != 19; plan confidence min **1.000** (teacher-forced); goal geometry in slots 2-3 = **0 %** |
+
+That third width (13) is worth knowing: the role block has now drifted through
+9, 13 and 19 floats. Every one of those was silent at load time.
 
 | check | pass |
 |---|---|
 | role width | 19 on every sequence |
 | state | slots 2-3 differ from 0-1 on ≥ 95 % of rows (goal geometry present) |
 | steps / family | ≥ 1,200 every family; AM and WING ≥ 2,000; no family < 8 % |
-| creation diet | AM + WING + ST together ≥ 35 % of steps (v8: 6.9 %) |
+| **attacking roles** | AM + WING + ST together **≥ 20 %** of steps (v8: 6.9 %) |
+| **final third** | ball x ≥ 70 m on **≥ 45 %** of steps (v8: 43.7 % — already met) |
 | empty token set | ≤ 8 % (v8: 6.9 %; current live CM empty-sight 13.7 %) |
 | men per decision | mean 4-7, max ≤ 16 |
 | intent coverage | every action in each family's `ROLE_INTENTS` appears; `SHOOT` present for AM/ST/WING |
@@ -477,6 +551,18 @@ Write `tools/ops/audit_corpus_v9.py` (or extend the existing corpus census):
 | facing spread | `facing_deg` not constant; `checked` true on 15-45 % of touches |
 | singleton loss | touches lost to the `< 2 steps` rule, per family, ≤ 20 % |
 | duplicates | no sequence key collision across chunks |
+
+> **Revised target, and why.** This table used to ask for AM + WING + ST ≥ 35 %
+> of steps. That is above real football: in a possession side the split by group
+> is roughly GK 8 %, defence 35 %, midfield 35 %, attack 20-25 %. Asking for
+> 35 % would either fail forever or force the collector to oversample the
+> attacking roles — which would train the brain on a world the engine does not
+> play. **20 % is the honest floor**; the per-family 8 % floors already do most
+> of the work (AM 8 + WING 8 + ST 8 = 24 %).
+>
+> Both numbers are now measured separately (§1.2) because they answer different
+> questions: *final third* is where the ball is, *attacking roles* is who has
+> it. v8 already passes the first and fails the second by 3x.
 
 **Exit:** audit passes, or the collection is extended/fixed. Do not train on a
 corpus that fails this.
@@ -518,6 +604,46 @@ Intent targets come from the surrogate, so it must be in-distribution.
 **Exit:** the surrogate report is saved next to the model and its clear-chance
 census passes. If not, collect more, do not lower the bar.
 
+### The census is now a probe, not a paragraph
+
+`tools/diag/_diag_surrogate_census.py` checks the three requirements above on a
+saved table and exits non-zero on failure. Before it existed, only the first
+(signature samples) was ever printed, and only as a side effect of COLLECTING —
+so a degenerate margin or an unpriced SHOOT cell could reach the distillation
+and only be visible in the trained weights.
+
+Measured on the 20-match v9 corpus (`brains_v9/surrogate_pos_v9_situational.json`,
+11,313 raw pairs, 1,538 position-buckets, `stakes_mode=differential`):
+
+| check | result |
+|---|---|
+| signature situations >= 8 | **CDM 7 — THIN**; every other position passes (GK 152, CM 82, RB 72, LB 57, ST 26, CB 20, CAM 16, RW 10, CF 10, LW 9) |
+| top-two margin < 60 % degenerate | PASS everywhere; worst is RW 39.7 %, CM 35.1 %, CF 35.0 % |
+| SHOOT positive in ST/CF clear-chance | PASS — ST 3/4 priced cells positive (best +0.0584), CF 4/4 (+0.0578) |
+
+The CDM miss is one sample, and it is the *right* one to be thin: the signature
+is RECYCLE/SAFE_PASS in the attacking clear-chance family, i.e. a defensive
+midfielder standing in the final third with space — the rarest thing a CDM does.
+CDM is otherwise the best-fed family in the corpus (911 steps). The bar is not
+lowered: collection is extended until CDM clears 8.
+
+### A collection silently overwrote the SHIPPED surrogate (2026-12-15)
+
+Resuming a collection without `--out` takes the argparse default
+`brains/surrogate.json`, fits on the new corpus, and saves — over the shipped
+table. The run reported it as an ordinary success line, and `brains/surrogate.json`
+went from 0.2 MB (v8, no stakes keys) to 0.8 MB (v9, `stakes_pair` + urgency).
+
+No data was lost (the table is regenerable from the raw pairs, and the fit was
+kept as the `brains_v9/` candidate), and `git checkout` restored the shipped
+file. The hole was an argparse default, so the guard is in the code:
+`surrogate_collect._is_production_surrogate()` refuses any `surrogate*` path
+whose directory is `PLOFA_BRAIN_DIR` (default `brains/`) unless
+`--allow-production-write` is passed. It is checked before the first match is
+simulated, so a wrong `--out` costs zero minutes; `build_surrogate()` raises for
+library callers; `tests/test_surrogate_production_guard.py` pins all seven
+cases, including that the refusal happens BEFORE the write.
+
 ---
 
 ## 7. Phase 4 — distill v9 (BPTT)
@@ -548,6 +674,158 @@ Rules:
 `v6_situational` / `bptt_situational`, each with a family report; no census
 collapse.
 
+### Result (2026-12-16) — the census had to be baselined before it meant anything
+
+Ran exactly as specified (60 epochs, seed 123, `PLAN_LOSS_W = 0.35`). Eleven
+files written to `brains_v9/`, `_distill_report.json` alongside.
+
+| family | steps (train) | loss | held-out intent agreement |
+|---|---|---|---|
+| GK | 1,870 | 0.704 | 78.9 % |
+| CB | 3,881 | 1.057 | 74.9 % |
+| FB | 1,926 | 1.207 | 69.8 % |
+| DM | 919 | 0.913 | 79.7 % |
+| CM | 1,174 | 1.312 | 60.3 % |
+| AM | 496 | 0.750 | 85.5 % |
+| WING | 734 | 1.407 | 64.3 % |
+| ST | 866 | 1.304 | 62.5 % |
+
+**The census flagged four families** (the 40 % / five-intent rule):
+
+    GK   PROTECT_POSSESSION 47 %
+    CB   only 4 intents
+    WING SHOOT 54 %   (LW and RW)
+    ST   SHOOT 62-64 %  (ST and CF)
+
+Before that is read as a training defect, the probe
+`tools/diag/_diag_brain_baseline.py` (new) measures **three things on the same
+held-out steps**: the teacher's own argmax mix, the SHIPPED v8 brain's mix, and
+the v9 mix. The measure is `_mix_over`'s: per-step argmax, zero hidden state.
+
+| family | steps | teacher top-3 | v8 mix (flags) | v9 mix (flags) | TV v8/v9 |
+|---|---|---|---|---|---|
+| GK | 462 | PROTECT 39, SAFE 31, SWITCH 11 | RECYCLE **87**, CARRY 13 *(2 intents, 87 %)* | PROTECT 47, SAFE 33, DRIBBLE 12 *(47 %)* | 0.99 |
+| CB | 1,062 | TB 29, RECYCLE 27, DRIBBLE 22 | PROTECT 36, PROG 22, TB 21 | RECYCLE 34, TB 28, DRIBBLE 20 *(4 intents)* | 0.59 |
+| FB | 470 | DRIBBLE 20, SWITCH 19, CROSS 14 | PROG 31, CROSS 24, RECYCLE 23 | DRIBBLE 22, PROG 21, SWITCH 20 | 0.50 |
+| DM | 240 | TB 35, DRIBBLE 18, CARRY 17 | SAFE **51**, PROG 30 *(51 %)* | TB 34, DRIBBLE 23, CARRY 21 | 0.82 |
+| CM | 323 | TB 22, SWITCH 21, PROG 14 | RECYCLE 34, SWITCH 17, CARRY 13 | TB 33, SWITCH 19, RECYCLE 14 | 0.30 |
+| AM | 120 | SHOOT 24, DRIBBLE 22, SAFE 18 | SHOOT **45**, PROTECT 28 *(45 %)* | DRIBBLE 28, SHOOT 27, SAFE 17 | 0.57 |
+| WING | 173 | SHOOT 33, PROTECT 14, CARRY 14 | CARRY 34, RECYCLE 24, CROSS 20 | SHOOT **54**, SAFE 14, CARRY 12 *(54 %)* | 0.72 |
+| ST | 239 | SHOOT 41, SAFE 24, RECYCLE 19 | SHOOT 29, PROG 28, SWITCH 20 | SHOOT **62**, SAFE 23, RECYCLE 8 *(62 %)* | 0.59 |
+
+1. **The incumbent fails the census in three roles, one of them worse than
+   anything v9 does** — a goalkeeper whose entire vocabulary is RECYCLE 87 % /
+   CARRY 13 %, a CDM on SAFE_PASS 51 %, a CAM on SHOOT 45 %. So "the census
+   flags" is not by itself a v9 regression: this is a set of roles where the
+   football (and the teacher) is not spread across five actions.
+2. **The teacher fails its own census for ST** (SHOOT 41 % > 40 %). A student
+   that faithfully matches that teacher cannot pass. The bar has to be read
+   against the teacher, not against an ideal.
+3. **Two flags are genuine v9 amplification and are NOT inherited** — WING
+   SHOOT 33 % → 54 % and ST 41 % → 62 %. Both families have the smallest
+   held-out samples and the lowest agreements, which is the signature of
+   over-fitting the majority class rather than of a collapsed teacher.
+4. **CB's "only 4 intents" is tail pruning**: the teacher's 5th-7th intents are
+   each under 3 %, and the student's four all carry ≥ 18 % share.
+
+**And the gaps are not sampling noise** (`tools/diag/_diag_census_ci.py`, new:
+Wilson 95 % intervals on each student share, teacher's share of the same intent
+tested against the interval):
+
+| family | held-out | v9 top share | 95 % | teacher | teacher inside? |
+|---|---|---|---|---|---|
+| GK | 462 | 46.8 % | 42.2-51.3 | 39.0 % | **no** |
+| CB | 1,062 | 33.5 % | 30.7-36.4 | 27.5 % | **no** |
+| FB | 470 | 22.1 % | 18.6-26.1 | 19.8 % | yes |
+| DM | 240 | 34.2 % | 28.5-40.4 | 34.6 % | yes |
+| CM | 323 | 32.8 % | 27.9-38.1 | 21.7 % | **no** |
+| AM | 120 | 28.3 % | 21.0-37.0 | 21.7 % | yes |
+| WING | 173 | 54.3 % | 46.9-61.6 | 32.9 % | **no** |
+| ST | 239 | 61.5 % | 55.2-67.4 | 41.0 % | **no** |
+
+This corrects point 1 for GK: at ±4.5 points, v9's 46.8 % against a 39.0 %
+teacher is a real over-weighting, so the keeper is "inherited in shape" (the
+teacher also concentrates) AND amplified. It also sharpens point 3 — even the
+optimistic end of WING's interval (46.9 %) is over the 40 % line against a
+32.9 % teacher, so more data will confirm these gaps rather than dissolve them.
+And it adds a family to watch that no flag named: **CM over-uses THROUGH_BALL
+(32.8 % vs 21.7 %, beyond error)** — the held-out view of the smoke's 0 → 12
+through balls per match.
+
+**Exit criterion, honestly stated:** no family collapses to a single action
+(the smoke's 2-epoch "CB 98 % RECYCLE" is gone, and the highest single share is
+62 %). The 40 % rule is violated in four families, two of them because the
+teacher is nearly there too, two because of real amplification. Per the rule in
+this plan, hyperparameters were **not** tuned around it: the amplification goes
+into the §6.3 gate as a hypothesis (WING/ST should shoot too much, CM should
+play too many through balls), and if the gate agrees, the answer is more
+WING/ST data — not a lower bar.
+
+**Data ask, quantified** (held-out is ~19 % of a family's corpus, target ±3
+points): WING needs 276 held-out steps, has 173 → **~13 more matches of WING
+touches**; ST needs 264, has 239 → **~5 more**. FB, DM and AM are already inside
+sampling error and need nothing.
+
+### Is the teacher worth copying? (measured before believing the census)
+
+Everything above measures the STUDENT. Two probes measure the TEACHER against
+the only ground truth the project has — the action the engine took and the
+reward it earned in that state.
+
+**`_diag_teacher_fidelity.py`** — does the table's argmax agree with what the
+engine actually did, on the 14,955 raw pairs?
+
+| family | n | teacher == engine | majority class | lift | priced cells / role actions |
+|---|---|---|---|---|---|
+| GK | 2,332 | 11.8 % | 51.8 % | **−40.0** | 6.0 / 7 |
+| CB | 4,943 | 14.8 % | 32.6 % | −17.8 | 7.0 / 8 |
+| FB | 2,396 | 9.1 % | 30.6 % | −21.5 | 8.0 / 9 |
+| DM | 1,159 | 8.7 % | 39.9 % | −31.1 | 8.0 / 8 |
+| CM | 1,497 | 10.8 % | 37.7 % | −26.9 | 7.0 / 8 |
+| AM | 616 | 20.3 % | 47.6 % | −27.3 | 8.0 / 9 |
+| WING | 907 | 7.5 % | 20.9 % | −13.5 | 9.0 / 9 |
+| ST | 1,105 | 13.1 % | 34.2 % | −21.1 | 8.0 / 9 |
+
+In every family the teacher agrees with the engine LESS often than a constant
+rule that always says the commonest action. Read naively that is damning.
+
+**`_diag_teacher_heldout.py`** — so fit the table on half the pairs and ask the
+two questions that actually matter on the other half:
+
+1. does the value assigned to the action taken predict the reward it earned?
+   Spearman **+0.14 to +0.35 in all eight families** (CB +0.352, AM +0.351,
+   DM +0.343, ST +0.248, CM +0.138). The table predicts.
+2. within one situation (position + bucket), does the table's ARGMAX action
+   earn more than the alternatives in that same group?
+
+| family | groups | pairs | teacher − rest | groups where better |
+|---|---|---|---|---|
+| GK | 14 | 2,021 | +0.0018 | 64.3 % |
+| CB | 56 | 7,127 | +0.0020 | 55.4 % |
+| FB | 50 | 2,538 | +0.0020 | 48.0 % |
+| DM | 21 | 1,086 | +0.0018 | 61.9 % |
+| CM | 27 | 1,286 | +0.0003 | 51.9 % |
+| AM | 24 | 623 | **+0.0083** | **87.5 %** |
+| WING | 21 | 718 | +0.0016 | 61.9 % |
+| **ST** | 15 | 868 | **−0.0000** | **33.3 %** |
+
+**Verdict: a critic, not an imitator — and ST is the exception.** Disagreeing
+with the engine is the job (the engine's own biases are what a critic exists to
+correct), and the critic out-earns the alternatives in seven families. The
+effect is small: +0.002 on cells that span about 0.26, i.e. under 1 % of the
+range, so it is a nudge and not an oracle.
+
+**ST fails all three instruments at once**, which is why its numbers must not
+be tuned away:
+* census: 62 % SHOOT against a 41 % teacher (amplification);
+* shot head: refused because the brain is already at 100 % SHOOT on shootable
+  states;
+* held out, in the striker's own buckets: the teacher's pick earns slightly
+  LESS than the alternatives (33 % of groups better, the only family below
+  chance).
+The earlier observation that ST's highest-sample clear-chance cell prices
+`SHOOT` at −0.021 (n=20) is the same fact from a fourth direction.
+
 ---
 
 ## 8. Phase 5 — the heads
@@ -568,6 +846,28 @@ collapse.
   fitted on one hidden distribution and applied to another is a different
   mechanism.
 
+#### Result (2026-12-16): 0 of 11 written, and the ST refusal is downstream of the census
+
+| role | tier | probe AUC | SHOOT on shootable states | overrule |
+|---|---|---|---|---|
+| ST / CF | REFUSED | 0.956 / 0.953 | **100 %** (v8: 2.4 %) | 36-55 % (cap 15 %) |
+| CAM | REFUSED | 0.912 / 0.916 | — | — |
+| LW / RW | REFUSED | 0.966 / 0.973 | — | — |
+| GK, CB, LB, RB, CDM, CM | REFUSED | — | — | vocabulary (correct refusal) |
+
+The six vocabulary refusals are the mechanism working (a keeper has no SHOOT).
+The four attacking refusals are not a weak head: the v9 ST head's probe AUC is
+0.956 and it leaves 96-98 % of untouched states alone, but the **v9 ST brain
+already names SHOOT on 100 % of shootable states** (v8: 2.4 %), so the head can
+only disagree downwards — it silences 35-55 % of states against a 10 % cap.
+That is the same SHOOT amplification the census found, surfacing a second time
+in a different instrument. Two independent measurements agreeing is the reason
+to believe it.
+
+No head is written, so **both arms of the §6.2/6.3 gates run headless** — the
+A/B is the brains, not the read-outs. `brains/shot_heads/` also holds no head
+(v8's own fit refused for the same reason), so the comparison stays symmetric.
+
 ### 5b. Plan head
 
 * Already trained in Phase 4 (PLAN_LOSS_W). The gate asks two questions:
@@ -577,6 +877,27 @@ collapse.
   2. **Effect**: under `PLOFA_TEMPER`/plan trace, does adoption change the
      intent distribution in the direction the phase implies? This is measured
      by the real-match gate, not by the loss.
+
+#### Result (2026-12-16): the v8 baseline, measured on the v9 held-out steps
+
+Same measure for both, only the brain file differs:
+
+| family | v8 plan agreement | v9 plan agreement | Δ |
+|---|---|---|---|
+| GK | 94.2 % | 93.1 % | −1.1 |
+| CB | 52.3 % | 78.8 % | +26.5 |
+| FB | 31.9 % | 54.9 % | +23.0 |
+| DM | 36.7 % | 70.8 % | +34.1 |
+| CM | 43.3 % | 74.3 % | +31.0 |
+| AM | 36.7 % | 78.3 % | +41.6 |
+| WING | 32.4 % | **53.2 %** | +20.8 |
+| ST | 40.6 % | 69.0 % | +28.4 |
+
+v9 is worse only for the keeper (by 1 point, against a 94 % ceiling) and better
+everywhere else, by 21-42 points. **WING is 53.2 %, under the 55 % line this
+plan sets** — so per the rule: note it and proceed. It is also the family with
+the smallest held-out sample (173 steps) and the worst intent agreement, which
+is the same small-sample story the census told.
 
 ### 5c. Temperament
 
@@ -616,7 +937,90 @@ possession, and **blind receiver %** (`chosen_seen`). The challenger must not
 be worse on any of the three wiring invariants (men/decision in the corpus
 band, zero-token ≤ 8 %, blind = 0 %).
 
+#### Result (2026-12-16): the wiring gate PASSES on all three invariants
+
+7 seeds × 2 arms, one process per match, bare harness.
+`brains_v9/_gate_brain_dir/_summary.json`.
+
+| invariant | incumbent | challenger | band | verdict |
+|---|---|---|---|---|
+| men / decision (mean) | 5.42 | 5.25 | 4.5-6.0 | **PASS** |
+| men / decision (max) | 12 | 12 | ≥ 8 | PASS |
+| zero-token decisions | 3.14 % | 4.77 % | ≤ 8 % | PASS |
+| blind receiver | 0.00 % | 0.00 % | = 0 | **PASS** |
+
+The feed is not the problem: the v9 decision sees the same kind of world the
+incumbent does, on every seed (men/decision 5.0-5.6 vs 5.0-5.5 — the arms are
+interleaved, not separated).
+
+**Two instrument corrections, both found by using it:**
+
+1. **Empty-sight does not belong in this verdict.** It is a §6.3 band, and the
+   first version of the tool folded it into the 6.2 boolean, which printed
+   "WIRING GATE FAILS" while all three real invariants were green. The verdicts
+   are now separate: 6.2 is the wiring, 6.3 is the football.
+2. **Empty-sight is nonetheless systematic, not noise.** The per-seed spread
+   (now printed by the tool) shows incumbent 6.7-7.8 % against challenger
+   8.1-11.2 % — **every challenger seed exceeds every incumbent seed**, so the
+   +2.1 points is a property of the style v9 plays, not of the seed. The vision
+   code, near-field band and cone are byte-identical in both arms, so the
+   mechanism must run through the match state the vision is asked about
+   (through balls 1.7 → 13.7/match, passes 419 → 308, turnovers 65.0 → 72.6).
+   Which of those it is has NOT been measured; do not name a cause.
+
+**What the football columns say — corrected to both-team units:**
+
+| | incumbent | challenger | §6.3 band |
+|---|---|---|---|
+| shots / match (both) | 27.6 | **25.4** | 22-32 ✓ both |
+| goals / match (both) | 3.71 | 3.71 | 2.3-3.4 — both above |
+| xG / match (both) | 3.24 | **3.60** | 2.2-3.2 — both above |
+| conversion (goals/shots) | 13.4 % | 14.6 % | 8-12 — both above |
+| pass completion | 86.2 % (82.7-90.3) | **80.8 % (75.6-83.0)** | 84-90 — **challenger FAILS 7/7** |
+| passes / match (home) | 419.4 | **308.3** | informational |
+| through balls / match | 1.7 (0-4) | **13.7 (9-24)** | informational |
+| turnovers / match | 65.0 | 72.6 | informational |
+| switches / match | 9.4 | 10.3 | 34-57 — both far below (definition/harness difference, not a differential) |
+| goals for / against | 4 / 22 | 4 / 22 | conceded ≤ incumbent: **pass** (equal) |
+| paired GD swing | — | **−2** (2 better, 4 worse, 1 level) | better on majority: **FAIL** |
+
+Completion is below the 84-90 band on **7 of 7 seeds** — the clearest systematic
+signal in the run, and the same story the census told from the other side (CM
+THROUGH_BALL 33 % vs a 22 % teacher). v9 plays 8× the through balls, loses 27 %
+of its passes, turns the ball over more often, and converts that into **no goals
+and no goal difference** (in fact −2 net). Its xG rises while its goals do not,
+which is the striker-profile worry of §6.1 arriving on the pitch.
+
+**Read: wiring green, football unconvincing, promotion refused** — see the §6.3
+result for the line-by-line verdict.
+
 ### 6.3 Real-match gate (the promotion gate)
+
+> **Instrument correction (2026-12-16), because the first version of this note
+> was wrong.** The claim "the bare harness cannot reach §6.3's bands" was an
+> artifact of comparing the HOME team alone to bands sourced from BOTH teams
+> (stored feeds: 28.8 shots, 2.66 xG, 3.28 goals per match). Corrected, the same
+> 7-seed run reads:
+>
+> | | incumbent | challenger | band (both teams) |
+> |---|---|---|---|
+> | shots / match | **27.6** | **25.4** | 22-32 — both inside |
+> | goals / match | 3.71 | 3.71 | 2.3-3.4 — both slightly above |
+> | xG / match | 3.24 | 3.60 | 2.2-3.2 — incumbent at the edge, challenger above |
+>
+> So an engine with **minds, cognition and on-ball vision registered** (which is
+> what this instrument builds) is season-faithful on volume, and AGENTS.md's
+> "6-9 shots/team" trap is about a *naked* `MatchEngine.simulate()` with no
+> minds registered — the same distinction `gate_token_source.py` documents. The
+> bare-harness caveat therefore does **not** apply here, and §6.3 can be read on
+> this instrument. It already has been: see the result below.
+>
+> What genuinely differs from the season runner is `set_managers`,
+> `set_stamina_controller`, minds hydrated from the season store and the soul
+> wiring (the last is irrelevant here — no soul player starts for Oxton or
+> Natrican, verified). `--full` adds the two that need no season state, so the
+> difference can be measured rather than assumed; the 1-seed smoke of it is
+> reported under the 6.3 result.
 
 7 matches per arm, seeds 123/223/…/723, challenger vs incumbent, same squads.
 Promotion requires **all** of:
@@ -642,6 +1046,71 @@ seeds, none worse. A single 4-3 is not a gate (`trainer_log.jsonl` has the
 scar: a 1-match smoke promoted a random 2-gen challenger and had to be rolled
 back).
 
+#### Result (2026-12-16): **PROMOTION REFUSED** — 7 seeds, both arms
+
+Ran on the instrument above (minds + cognition + on-ball vision, one process per
+match). Line by line against the table:
+
+| metric | incumbent | challenger | verdict |
+|---|---|---|---|
+| goals/match (both) | 3.71 | 3.71 | both slightly above the 2.3-3.4 band, equally |
+| shots/match (both) | 27.6 | 25.4 | **PASS** (inside 22-32) |
+| xG/match (both) | 3.24 | 3.60 | **PASS on the promotion rule** (≥ incumbent) but above the band |
+| conversion | 13.4 % | 14.6 % | both above the 8-12 band; challenger converts more |
+| **pass completion** | 86.2 % | **80.8 %** | **FAIL — under 84 % on 7 of 7 seeds** |
+| **empty-sight touches** | 7.29 % | **9.40 %** | **FAIL** — and systematic (every challenger seed worse) |
+| blind receiver | 0.00 % | 0.00 % | PASS |
+| goals conceded | 22 | 22 | PASS (≤ incumbent) |
+| **paired GD rule** | — | 2 better / 4 worse / 1 level | **FAIL — not better on the majority** |
+| switches/match | 9.4 | 10.3 | both far below 34-57 → the column is not comparable here (definition/harness), no differential |
+| CDM median pass, CAM touches, CAM forward share | — | — | **NOT MEASURED** — this instrument does not stamp them yet (§6.5) |
+
+**Verdict: refused on three independent grounds** — completion (7/7 seeds),
+empty-sight (7/7 seeds), and the paired goal-difference rule. It is not a close
+call and no band was moved to reach it.
+
+**What the refusal actually says.** v9 is not a worse *reader* of the game: its
+wiring is identical, its shots are in band, its xG is higher and its goals
+conceded are equal. It is a worse *possession side*: 8× the through balls
+(1.7 → 13.7), 27 % fewer passes, more turnovers, five points of completion, and
+no goal difference to show for the extra xG. That is exactly the census's
+CM THROUGH_BALL 33 % vs 22 % surfacing on the pitch, and exactly the ST
+over-shoot the shot-head refusal predicted. The teacher prefers a riskier game
+than the engine plays; a faithful student inherits the risk.
+
+**Therefore the next candidate is not "v9 with tuned weights"** (this plan
+forbids tuning around the census): it is either more WING/ST/CM data so the
+student stops over-weighting the majority action (§6.1, quantified: ~13 more
+WING matches, ~5 ST), or a distillation target that is not the teacher's argmax
+(the out-of-sample probe showed the argmax is a *weak* critic: +0.0019, under
+1 % of the value range).
+
+#### Re-run (2026-12-17): the v9b candidate, 12 seeds - STILL REFUSED, by two narrow rules
+
+The table above is the ORIGINAL v9. After the teacher fix (faithful-only
+THROUGH_BALL + the no-evidence rule), the 39-match corpus and a 180-epoch
+re-distill (v9b), the same `--full` instrument was run on 12 seeds
+(123..1223, one process per match; `brains_v9/_gate_full_v9b_12`):
+
+| metric | incumbent | challenger | verdict |
+|---|---|---|---|
+| goals/match (both) | 3.25 | **2.25** | **FAIL - 0.05 under the 2.3 floor** |
+| shots/match (both) | 23.2 | 22.2 | PASS (inside 22-32) |
+| xG/match (both) | 2.50 | 2.93 | **PASS** (in band AND >= incumbent) |
+| conversion | 14.2 % | 10.4 % | challenger in band; incumbent above it |
+| pass completion | 85.4 % | 84.8 % | PASS (84-90) |
+| empty-sight touches | 7.29 % | 7.68 % | PASS (<= 8) |
+| goals conceded (12 matches) | 36 | 20 | PASS (<= incumbent) |
+| paired GD | - | **8 better / 2 worse / 2 level, net +6** | **FAIL - "none worse"** |
+
+Wiring PASS again (men 5.215 vs 5.404, zero-token 4.01 % vs 3.01 %, blind 0).
+The challenger is now better on the majority (8/12) and its xG is higher, but
+the rule also demands NONE worse, and two seeds are. Every other 6.3 row is
+green. No band was moved and no weights were tuned: same refusal, now with the
+remaining losses precisely named. The 7-seed v9b run read goals 2.29, shots
+20.9, xG 2.78 vs incumbent 2.88 - the shots and xG rows moved with more seeds,
+the goals row did not (2.29 -> 2.25).
+
 ### 6.4 Shot / xG volume gate (the one still owed)
 
 Do this **before** calling calibration done, and before flipping the default
@@ -653,6 +1122,12 @@ for a season:
 * pass if the v9 distribution sits inside the same bands as 6.3 and its
   seed-to-seed spread is not wilder than the incumbent's (variance ratio
   < 1.5).
+
+**Result (2026-12-17, the same 12-seed v9b run): the SPREAD half PASSES.** Per
+seed, both teams: shots 22.25 +/- 5.05 vs 23.17 +/- 4.78 (variance ratio 1.11),
+xG 2.93 +/- 0.98 vs 2.51 +/- 1.05 (0.87), conversion 10.4 +/- 4.7 vs 14.2 +/- 8.4
+(0.32), goals 2.25 +/- 0.87 vs 3.25 +/- 2.05 (0.18). All ratios < 1.5; the
+challenger is TIGHTER, not wilder. The band half fails only on goals (above).
 
 This is the gate that answers "did retraining make the scoreline realistic, or
 just different".
@@ -844,6 +1319,40 @@ is too high — lower it, do not remove the cap.
 * **Do not touch `manager_perception.perceive_key_player_available`.** It
   identifies a designated key player for *manager* decisions (marking, game
   management). It is not a teammate model and must not become one.
+
+---
+
+## 14. The human track — what v9 does not do (pointer, added 2026-12-14)
+
+**v9 answers "can the brain read the world it is fed". It does not answer "is
+the player the one deciding".** Those are separate jobs and this plan should
+not absorb the second one (non-negotiable 3).
+
+The authority audit, the rungs, and their gates live in
+**`docs/HUMAN_LAYER_PLAN_2026-12-14.md`**. Read it before touching
+`_find_target`, `striker_run_targets`, `offball_run_targets`, or the plan
+vocabulary.
+
+The one item that belongs **inside** this retrain is rung 1 of that document:
+record the counterfactual receiver (`policy_target`, its matrix score and rank,
+and whether it was even visible) on every pass. **IMPLEMENTED 2026-12-14**
+(`event_chain._target_counterfactual`, stamped as
+`metadata["target_counterfactual"]`, carried by `plofa_export`). Recording only,
+no behaviour change. Measured on one fixture match: `_find_target` has a target
+on only ~26 % of passes (`no_candidate` on ~40 %, `intent_not_a_pass` on ~35 %),
+and where it exists it ranks 1st in the matrix's scores ~35-40 % of the time.
+Note: the corpus (`surrogate_collect` / `DecisionRecord`) does not read event
+metadata — the counterfactual lives in the exported feed, not the corpus rows.
+
+Two things already measured that constrain the human track, so nobody re-derives
+them:
+
+* the receiver is named by the matrix on **1178** passes against **1** by the
+  policy (`tests/test_policy_deference.py` header) — the player currently names
+  0.06 % of receivers, which is the number the human track exists to move;
+* with the deciders off, median pass 9.7 → 23.9 m and GK receptions −34 %
+  (`DECIDER_BOUNDARY.md`) — a free-choosing net is not the target state. The
+  target is the player choosing *among* the coach's options.
 
 ---
 
