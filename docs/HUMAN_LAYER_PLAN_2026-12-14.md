@@ -284,6 +284,20 @@ temperature sampling and no preference term it should be near zero, and if it
 is not, the "humanization" is already coming from somewhere else and needs
 finding.
 
+**Baseline MEASURED (2026-12-17, `tools/diag/_diag_signature_stability.py`,
+127 stored matches, 75,756 completed passes, 292 players with >= 20 passes in
+each half):** the raw split-half Pearson is **median 0.667** (mean 0.642,
+p10 0.406, p90 0.847) and **91.1 % of players clear 0.4** — the raw profile is
+already stable, so the raw gate would be passed by the engine as it stands,
+exactly the confound this paragraph anticipated. Subtracting each position's
+half-specific mean profile: **median 0.281**, mean 0.234, p10 -0.240,
+p90 0.651, **33.9 % clear 0.4**. Reading: most of the apparent "style" is the
+POSITION (a CB passes short and square because he is a CB), and a third of
+players carry a genuinely individual signature beyond it. **The rung-2 gate
+must therefore use the role-residual correlation, not the raw one**; the raw
+number is a sanity check only. The rating dimension is not used (the stored
+feeds carry no rating in the profile; 3 of the plan's 4 dims).
+
 **Falsifier:** if completion and xG are flat but signature stability stays
 ~0, the players are not becoming individuals — the average is just moving. Stop
 and diagnose the preference term; do not raise `w`.
