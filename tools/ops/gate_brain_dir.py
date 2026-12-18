@@ -56,6 +56,7 @@ import subprocess
 import sys
 from collections import Counter
 from datetime import date
+from statistics import median
 from typing import Any, Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
@@ -349,6 +350,23 @@ def run_one(arm: str, seed: int, full: bool = False) -> Dict[str, Any]:
     disengage_mind_observer()
     probe.uninstall()
 
+    import match_engine as _me
+    ladder_probe = {k: round(float(v), 1) for k, v in _me._LADDER_PROBE.items()}
+
+    # Per-position standing x, one value per player-minute frame, in the
+    # ATTACKING frame.  Receive x says where the ball found a man; this says
+    # where the ladder actually held him, so "the steer is live but the pass
+    # still goes elsewhere" is separable from "he never moved".
+    _standing: Dict[str, List[float]] = {}
+    for frame in (result.position_log or []):
+        for side in ("home", "away"):
+            for r in frame.get(side, []) or []:
+                x = float(r.get("x", 0.0) or 0.0)
+                if side == "away":
+                    x = 105.0 - x
+                _standing.setdefault(r.get("position") or "?", []).append(x)
+    standing_x = {p: round(median(v), 1) for p, v in _standing.items() if v}
+
     events = list(result.timeline)
     # Pass-level stream for the signature-stability metric (rung 2): the
     # aggregates below cannot answer "is his receiver choice a stable style",
@@ -382,11 +400,17 @@ def run_one(arm: str, seed: int, full: bool = False) -> Dict[str, Any]:
         dx = float(ex) - float(sx)
         if getattr(e, "team", "") != HOME:
             dx = -dx          # the away side attacks left: mirror the frame
+        # Index 6 is the RECEIVER'S end x in the attacking frame -- the number
+        # the ladder gate reads (receive x median per position).  Appended, so
+        # every existing consumer of indices 0-5 keeps working.
+        ex_att = float(ex) if getattr(e, "team", "") == HOME \
+            else 105.0 - float(ex)
         passes.append([
             getattr(e, "team", ""), getattr(e, "player", ""), recv,
             round(dx, 2), round(float(ey), 2),
             round(float(((float(ex) - float(sx)) ** 2
                          + (float(ey) - float(sy)) ** 2) ** 0.5), 2),
+            round(ex_att, 2),
         ])
     return {
         "arm": arm,
@@ -408,6 +432,8 @@ def run_one(arm: str, seed: int, full: bool = False) -> Dict[str, Any]:
         "intents": dict(probe.intents.most_common()),
         "passes": passes,
         "blend": blend,
+        "ladder_probe": ladder_probe,
+        "standing_x": standing_x,
         "positions": positions,
     }
 
@@ -581,6 +607,44 @@ def _arm_summary(arm: str, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
     # per-seed spreads for the metrics whose MATCH-LEVEL variance decides
     # whether a mean difference is a regression or trajectory noise
+    # ── receive x per position, in the ATTACKING frame ────────────────
+    # The ladder gate's decisive table.  A completed pass's end x is where the
+    # receiver took the ball; grouped by the receiver's position it is the
+    # vertical occupation the design measures (stored feeds: CB 45.0, ST 53.4,
+    # everything inside ~15 m of halfway).
+    by_pos: Dict[str, List[float]] = {}
+    for r in rows:
+        pos_of = r.get("positions") or {}
+        for p in r.get("passes") or []:
+            if len(p) < 7:
+                continue
+            by_pos.setdefault(pos_of.get(p[2], "?"), []).append(float(p[6]))
+    summary["receive_x"] = {
+        pos: round(median(v), 1)
+        for pos, v in sorted(by_pos.items()) if len(v) >= 5
+    }
+    summary["receive_x_n"] = {pos: len(v) for pos, v in sorted(by_pos.items())}
+    # Ladder funnel: how many player-ticks the band engaged and how far from it
+    # they were.  A lever that never fires cannot have moved anything.
+    _lf = sum(int((r.get("ladder_probe") or {}).get("fires", 0)) for r in rows)
+    _lm = sum(float((r.get("ladder_probe") or {}).get("metres", 0.0))
+              for r in rows)
+    summary["ladder_fires"] = _lf
+    summary["ladder_mean_m"] = round(_lm / _lf, 1) if _lf else 0.0
+    # Standing x per position: median of the per-seed match medians.
+    _stand: Dict[str, List[float]] = {}
+    for r in rows:
+        for pos, v in (r.get("standing_x") or {}).items():
+            _stand.setdefault(pos, []).append(float(v))
+    summary["standing_x"] = {pos: round(median(v), 1)
+                             for pos, v in _stand.items() if v}
+    # Spread of the chain: the design wants (ST - CB) >= 25 m, ~8 today.
+    rx = summary["receive_x"]
+    if "ST" in rx and "CB" in rx:
+        summary["receive_x_spread"] = round(rx["ST"] - rx["CB"], 1)
+    else:
+        summary["receive_x_spread"] = None
+    # ── per-seed spread ───────────────────────────────────────────────
     summary["spread"] = {
         "empty_sight": [round(_pct(r["vision"]["no_sight"], r["vision"]["stamped"]), 2)
                         for r in rows],
@@ -671,6 +735,38 @@ def _print_gate(inc: Dict[str, Any], cha: Dict[str, Any]) -> bool:
                  "shots, 2.66 xG, 3.28 goals); validate the INCUMBENT against "
                  "them before reading the challenger" if harness == "bare"
                  else "production pre-kickoff wiring (managers + subs)")
+
+    # ---- receive x per position: the possession ladder's decisive table ----
+    inc_rx = inc.get("receive_x") or {}
+    cha_rx = cha.get("receive_x") or {}
+    if inc_rx or cha_rx:
+        print("\nRECEIVE X PER POSITION (attacking frame; median over the seeds)")
+        print(f"  {'pos':<5} {'INCUMBENT':>10} {'CHALLENGER':>11} {'delta':>8}")
+        for pos in ("GK", "CB", "LB", "RB", "CDM", "CM", "CAM",
+                    "LW", "RW", "ST", "CF"):
+            if pos not in inc_rx and pos not in cha_rx:
+                continue
+            a = inc_rx.get(pos)
+            b = cha_rx.get(pos)
+            d = (f"{b - a:+.1f}" if a is not None and b is not None else "-")
+            print(f"  {pos:<5} {str(a):>10} {str(b):>11} {d:>8}")
+        print(f"  {'ST-CB':<5} {str(inc.get('receive_x_spread')):>10} "
+              f"{str(cha.get('receive_x_spread')):>11}   (target >= 25 m)")
+        isx = inc.get("standing_x") or {}
+        csx = cha.get("standing_x") or {}
+        print("  standing x (all minutes, attacking frame):")
+        for pos in ("GK", "CB", "LB", "RB", "CDM", "CM", "CAM",
+                    "LW", "RW", "ST", "CF"):
+            if pos not in isx and pos not in csx:
+                continue
+            a, b = isx.get(pos), csx.get(pos)
+            d = f"{b - a:+.1f}" if a is not None and b is not None else "-"
+            print(f"    {pos:<4} {str(a):>8} {str(b):>9} {d:>7}")
+    if cha.get("ladder_fires"):
+        print(f"\nLADDER PROBE  incumbent fires {inc.get('ladder_fires', 0)} "
+              f"(mean dist {inc.get('ladder_mean_m', 0)} m)   "
+              f"challenger fires {cha.get('ladder_fires', 0)} "
+              f"(mean dist {cha.get('ladder_mean_m', 0)} m)")
 
     # ---- the paired rule the repo uses: better on most seeds, none worse ---
     print()

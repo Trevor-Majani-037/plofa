@@ -29,6 +29,7 @@ from enum import Enum, auto
 from datetime import date
 
 from position_engine import PositionEngine
+import position_engine as _position_engine
 from threat_engine import ThreatEngine
 import match_timeline
 from block_awareness import BlockShape, BlockDetector
@@ -101,6 +102,15 @@ TRANSITION_RUN_BALL_AHEAD_M = 5.0  # and only when the ball is ahead of him
 # engaged, so "is this lever live at all" is one number, not an inference from
 # a 2-seed goal count.
 _TRANSITION_PROBE = {"fires": 0, "metres": 0.0}
+
+
+# ── POSSESSION LADDER (2026-12-17, OFF by default) ───────────────────
+# The band table, the chain assignment and the clamps live in position_engine
+# (pure, unit-tested).  This side only applies the steer and the run-speed
+# floor, and counts the funnel: `fires` is how many player-ticks the ladder
+# engaged, `metres` the distance-to-band at that moment, so "is this lever
+# live at all" is one number rather than an inference from a goal count.
+_LADDER_PROBE = {"fires": 0, "metres": 0.0}
 
 
 def needs_transition_run(has_ball: bool, position: str,
@@ -2198,6 +2208,9 @@ class MatchEngine:
         # could not answer a change of situation. The key carries no RNG.
         self._striker_run_cache: Dict[Tuple[str, int, int],
                                       Dict[str, Tuple[float, float, float]]] = {}
+        # Possession-ladder targets are resolved once per tick per team (the
+        # assignment has hysteresis state, so it must not run per player).
+        self._ladder_cache: Dict[Tuple[str, int], Dict[str, Tuple[float, float, float]]] = {}
 
         # Virtual GPS recorder -- a 10 Hz per-tick position log that the
         # off-ball integrator feeds for verification/visualisation. Disabled
@@ -2368,6 +2381,53 @@ class MatchEngine:
                         getattr(_st, "current_y", None))
             self._striker_run_cache[key] = merged
         return self._striker_run_cache[key]
+
+    def _ladder_offside_nx(self, team: str, attacks_right: bool) -> Optional[float]:
+        """The offside line in this team's ATTACKING frame, or None.
+
+        Second-last opponent (keeper included) measured from the attacking
+        team's own goal line, so the pure band logic never has to know which
+        way either side plays.
+        """
+        other = next((t for t in self.position_engine.team_rosters
+                      if t != team), None)
+        if other is None:
+            return None
+        xs: List[float] = []
+        for n in self.position_engine.team_rosters.get(other, []):
+            st = self.position_engine.states.get(n)
+            if st is None:
+                continue
+            xs.append(st.current_x if attacks_right
+                      else _position_engine.PITCH_X - st.current_x)
+        if len(xs) < 2:
+            return None
+        xs.sort(reverse=True)
+        return xs[1]
+
+    def _possession_ladder_targets(
+        self, team: str, ball_x: float, ball_y: float,
+    ) -> Dict[str, Tuple[float, float, float]]:
+        """Per-tick cached ``{name: (blend, tx, ty)}`` from the ladder.
+
+        Keyed on (team, tick): the assignment carries hysteresis state, so a
+        per-player call at 10 Hz would advance it ten times per tick.
+        """
+        if not _position_engine.POSSESSION_LADDER:
+            return {}
+        tick = int(round(self.state.match_clock_s * 10.0))
+        key = (team, tick)
+        cached = self._ladder_cache.get(key)
+        if cached is not None:
+            return cached
+        if len(self._ladder_cache) > 128:
+            self._ladder_cache.clear()
+        attacks_right = self.position_engine.team_attacks_right.get(team, True)
+        out = self.position_engine.possession_ladder(
+            team, ball_x, ball_y, attacks_right,
+            offside_nx=self._ladder_offside_nx(team, attacks_right))
+        self._ladder_cache[key] = out
+        return out
 
     def _sp_routine(self, team_name: str, situation: SituationType,
                     minute: int, players: list, fk_context=None):
@@ -3438,6 +3498,25 @@ class MatchEngine:
             if p_sr > 0.0:
                 tx += (srx - tx) * p_sr
                 ty += (sry - ty) * p_sr
+        # ── POSSESSION LADDER (2026-12-17, OFF by default) ─────────────
+        # While the team has the ball each outfield role is held to a slot on
+        # a chain measured from the CARRIER (position_engine.LADDER_BANDS).
+        # A TARGET steer like the run layer above, plus a run-speed floor
+        # below: the generic ladder trots, and a trot never arrives.
+        _ladder_run = False
+        if (has_ball and not _pending_active
+                and pname != getattr(self, "_dead_ball_owner", None)
+                and pos != "GK"):
+            _lad = self._possession_ladder_targets(team, ball_x, ball_y)
+            _entry = _lad.get(pname)
+            if _entry is not None:
+                _ladder_run = True
+                _p_ld, _ldx, _ldy = _entry
+                tx += (_ldx - tx) * _p_ld
+                ty += (_ldy - ty) * _p_ld
+                _LADDER_PROBE["fires"] += 1
+                _LADDER_PROBE["metres"] += math.hypot(
+                    st.current_x - _ldx, st.current_y - _ldy)
         # Checkpoint 35 -- PITCH-STRETCH RULE: wide roles (LW/RW/LB/RB) are the
         # team's width providers. When the live ball sits on the central spine
         # (packed middle), steer the off-ball shape target toward the player's
@@ -3721,6 +3800,11 @@ class MatchEngine:
             # already moved beyond him, and the jog ladder would need 18-60 s
             # to cover a recovery the possession finishes in 10-15 s.
             jog = max(jog, tgt * TRANSITION_RUN_FLOOR)
+        if _ladder_run:
+            # Holding a ladder band is a run, not a drift: the chain exists so
+            # the near forward option is ARRIVED at when the carrier looks up.
+            # Same floor as the box run, which is the pattern this copies.
+            jog = max(jog, tgt * _position_engine.LADDER_SPEED_FLOOR)
         chasing = (not has_ball) and ball_dist < self._CHASE_TRIGGER
         cst = self._chase_state.setdefault(pname, {"p": 0.0, "t": 0.0, "allow": 0.0})
         if chasing:

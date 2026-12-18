@@ -661,6 +661,186 @@ class _ShapeShim:
 
 
 # ─────────────────────────────────────────────
+# POSSESSION LADDER (2026-12-17, OFF by default)
+# ─────────────────────────────────────────────
+#
+# Measured over 252 stored feeds: every position receives within ~15 m of the
+# halfway line (CB 45.0, ST 53.4 in the attacking frame; real football is CB
+# ~20-40, ST ~75-85).  The occupants are piled around the ball, so the fix is
+# to assign each outfield role a SLOT on a ladder measured from the CARRIER,
+# not from his home post.  A chain, because progression needs successive men
+# 10-20 m apart: a lone striker 30 m away is a low-value far option under the
+# freedom-dominant value function, while a near forward option (+12..+22) is
+# inside the close network at every step.
+#
+# The pure geometry lives here so the band table, the clamps and the priority
+# collapse are unit-testable with no engine.  `PLOFA_POSSESSION_LADDER=0` is
+# the identity arm: every function returns None/{} and the match path never
+# calls them.
+POSSESSION_LADDER = os.environ.get("PLOFA_POSSESSION_LADDER", "0") in (
+    "1", "true", "True")
+
+#: role -> (lo, hi, lateral) offsets from the carrier in the ATTACKING frame
+#: (metres; x grows toward the goal being attacked).  From the design table in
+#: docs/POSSESSION_LADDER_2026-12-17.md §3.
+LADDER_BANDS: Dict[str, Tuple[float, float, bool]] = {
+    "CB":  (-18.0, -10.0, False),
+    "CDM": (-10.0,  -4.0, False),
+    "LB":  ( -6.0,   6.0, True),
+    "RB":  ( -6.0,   6.0, True),
+    "CM":  (  2.0,  10.0, False),
+    "CAM": (  8.0,  16.0, False),
+    "LW":  ( 12.0,  22.0, True),
+    "RW":  ( 12.0,  22.0, True),
+    "ST":  ( 24.0,  34.0, False),
+    "CF":  ( 24.0,  34.0, False),
+}
+
+#: The chain, top (nearest the goal being attacked) first, with the number of
+#: men each rung can hold.  A rung's geometry is its namesake role's band.
+LADDER_RUNGS: Tuple[Tuple[str, int], ...] = (
+    ("ST", 1), ("CAM", 1), ("CM", 2), ("WING", 2),
+    ("FB", 2), ("DM", 1), ("CB", 2),
+)
+
+#: Each role's natural rung.  A rung is filled by the closest natural
+#: occupant, so a squad without a striker still puts its best man in the top
+#: band (the CAM, as a false nine would).
+LADDER_NATURAL_RUNG: Dict[str, int] = {
+    "ST": 0, "CF": 0, "CAM": 1, "CM": 2, "LW": 3, "RW": 3,
+    "LB": 4, "RB": 4, "CDM": 5, "CB": 6,
+}
+
+#: Tie-break within one natural rung (lower wins).
+LADDER_PRIORITY: Dict[str, int] = {
+    "ST": 0, "CF": 1, "CAM": 2, "CM": 3, "LW": 4, "RW": 5,
+    "LB": 6, "RB": 7, "CDM": 8, "CB": 9,
+}
+
+#: Steer weight applied to the shape target (like the run blends).
+LADDER_BLEND: float = 0.55
+#: A band assignment is held until the carrier moves this far.
+LADDER_HYSTERESIS_M: float = 6.0
+#: Run-speed floor while laddered, the `_box_run` pattern (tgt * 0.72).
+LADDER_SPEED_FLOOR: float = 0.72
+#: Keep a metre behind the offside line.
+LADDER_OFFSIDE_MARGIN_M: float = 1.0
+#: Defensive rungs may not be dragged more than this ahead of their post.
+LADDER_FORMATION_SLACK_M: float = 30.0
+#: Per-rung absolute ceiling in the attacking frame (0 = own goal line).
+_LADDER_RUNG_CAP: Dict[int, float] = {
+    0: 101.0, 1: 101.0, 2: 101.0, 3: 101.0, 4: 92.0, 5: 70.0, 6: 58.0,
+}
+
+
+def ladder_band(rung: int) -> Tuple[float, float, bool]:
+    """(lo, hi, lateral) for a rung index, clamped into the rung table."""
+    key = LADDER_RUNGS[max(0, min(len(LADDER_RUNGS) - 1, int(rung)))][0]
+    if key == "WING":
+        return LADDER_BANDS["LW"]
+    if key == "FB":
+        return LADDER_BANDS["LB"]
+    if key == "DM":
+        return LADDER_BANDS["CDM"]
+    return LADDER_BANDS[key]
+
+
+def assign_ladder(roles: List[str]) -> Dict[int, List[int]]:
+    """Assign roster slots to rungs, top-down, one chain.
+
+    ``roles`` is one role string per roster slot (a GK slot is ignored).
+    Returns ``{rung_index: [roster index, ...]}``.
+
+    Each rung's capacity is its table capacity, capped by how many men
+    naturally belong to it (but never below one): a 4-3-3 with a single CM
+    must not let the CM rung swallow a winger, while two CBs still share the
+    CB rung.  Rungs are filled top-down, and the best candidate is the one
+    whose natural rung is closest - so with no striker the CAM takes the top
+    band, exactly as a false nine would.  Leftovers go to the nearest rung
+    that still has its full table capacity.
+    """
+    out: Dict[int, List[int]] = {}
+    unassigned = [i for i, r in enumerate(roles)
+                  if r and r != "GK" and r in LADDER_NATURAL_RUNG]
+    if not unassigned:
+        return out
+    natural_n: Dict[int, int] = {}
+    for i in unassigned:
+        nr = LADDER_NATURAL_RUNG[roles[i]]
+        natural_n[nr] = natural_n.get(nr, 0) + 1
+
+    for rung, (_, capacity) in enumerate(LADDER_RUNGS):
+        if not unassigned:
+            break
+        cap = min(capacity, max(1, natural_n.get(rung, 0)))
+        ranked = sorted(
+            unassigned,
+            key=lambda i: (abs(LADDER_NATURAL_RUNG.get(roles[i], 6) - rung),
+                           LADDER_PRIORITY.get(roles[i], 99), i),
+        )
+        chosen = ranked[:cap]
+        out[rung] = chosen
+        unassigned = [i for i in unassigned if i not in chosen]
+
+    for i in unassigned:
+        near = sorted(
+            range(len(LADDER_RUNGS)),
+            key=lambda r: (abs(LADDER_NATURAL_RUNG.get(roles[i], 6) - r),
+                           -r),     # a tie drops toward his own goal
+        )
+        for r in near:
+            if len(out.get(r, [])) < LADDER_RUNGS[r][1]:
+                out.setdefault(r, []).append(i)
+                break
+    return {r: v for r, v in out.items() if v}
+
+
+def ladder_targets(
+    carrier_x: float, carrier_y: float, attacks_right: bool, role: str,
+    formation_x: Optional[float] = None,
+    offside_nx: Optional[float] = None,
+    rung: Optional[int] = None,
+    home_y: Optional[float] = None,
+) -> Optional[Tuple[float, float]]:
+    """Pure: one role's ladder target in real pitch coordinates.
+
+    All clamps are in the ATTACKING frame (x measured from the team's own goal
+    line), so a mirrored team gets the mirrored answer.  Returns None when the
+    ladder is disarmed or the role has no band (GK).
+    """
+    if not POSSESSION_LADDER:
+        return None
+    if role == "GK" or role not in LADDER_BANDS:
+        return None
+    r = LADDER_NATURAL_RUNG.get(role, 6) if rung is None else int(rung)
+    lo, hi, lateral = ladder_band(r)
+    nx_carrier = carrier_x if attacks_right else PITCH_X - carrier_x
+    nx = nx_carrier + (lo + hi) / 2.0
+
+    # Legality: stay on the pitch, behind the offside line, and inside the
+    # formation's own envelope for the defensive rungs.
+    nx = max(4.0, min(101.0, nx))
+    nx = min(nx, _LADDER_RUNG_CAP.get(r, 101.0))
+    if formation_x is not None and r >= 4:
+        home_nx = formation_x if attacks_right else PITCH_X - formation_x
+        nx = min(nx, home_nx + LADDER_FORMATION_SLACK_M)
+    if offside_nx is not None and offside_nx > 0.0:
+        nx = min(nx, offside_nx - LADDER_OFFSIDE_MARGIN_M)
+    nx = max(4.0, min(101.0, nx))
+
+    if lateral:
+        y = home_y if home_y is not None else carrier_y
+    elif home_y is not None:
+        y = 0.65 * home_y + 0.35 * carrier_y
+    else:
+        y = carrier_y
+    y = max(2.0, min(PITCH_Y - 2.0, y))
+
+    tx = nx if attacks_right else PITCH_X - nx
+    return (tx, y)
+
+
+# ─────────────────────────────────────────────
 # LAYER 3 — POSITION ENGINE
 # Owns all spatial states for both teams. Called by MatchEngine/event_chain.
 # ─────────────────────────────────────────────
@@ -749,6 +929,9 @@ class PositionEngine:
     def __init__(self):
         self.states: Dict[str, PlayerSpatialState] = {}   # player_name -> state
         self.team_rosters: Dict[str, List[str]] = {}       # team -> [player_names]
+        # POSSESSION LADDER hysteresis: team -> the held chain and the carrier
+        # position it was assigned at.  Re-assigned only after a 6 m move.
+        self._ladder_hold: Dict[str, Dict[str, Any]] = {}
         self.team_profiles: Dict[str, "TeamProfile"] = {}
         self.team_attacks_right: Dict[str, bool] = {}       # team -> attacks_right
         # ── Fix 2: teleport telemetry (continuity clamp accounting) ────
@@ -3886,6 +4069,62 @@ class PositionEngine:
             if db < 18.0:
                 s += (18.0 - db) / 18.0 * 0.6
         return min(1.0, s / 2.5)
+
+    # ── POSSESSION LADDER (2026-12-17, OFF by default) ────────────────
+    def possession_ladder(
+        self, team_name: str, carrier_x: float, carrier_y: float,
+        attacks_right: Optional[bool] = None,
+        offside_nx: Optional[float] = None,
+    ) -> Dict[str, Tuple[float, float, float]]:
+        """``{name: (blend, tx, ty)}`` - the team's chain off the carrier.
+
+        In possession only (the caller gates that).  Each outfield role is
+        assigned a rung by priority (see ``assign_ladder``), the assignment is
+        held until the carrier moves ``LADDER_HYSTERESIS_M``, and each man's
+        target is his band's geometry, clamped for offside and for his own
+        formation envelope.
+
+        Returns ``{}`` when the ladder is disarmed - the identity arm - so a
+        caller never needs a second flag check.
+        """
+        if not POSSESSION_LADDER:
+            return {}
+        if attacks_right is None:
+            attacks_right = self.team_attacks_right.get(team_name, True)
+        roster = self.team_rosters.get(team_name, []) or []
+        if not roster:
+            return {}
+
+        held = self._ladder_hold.get(team_name)
+        if held is not None and math.hypot(
+                carrier_x - held["cx"], carrier_y - held["cy"]
+        ) < LADDER_HYSTERESIS_M:
+            chain = held["chain"]
+        else:
+            roles = [getattr(self.states.get(n), "position", "") or ""
+                     for n in roster]
+            chain = assign_ladder(roles)
+            self._ladder_hold[team_name] = {
+                "cx": carrier_x, "cy": carrier_y, "chain": chain}
+
+        out: Dict[str, Tuple[float, float, float]] = {}
+        for rung, slots in chain.items():
+            for i in slots:
+                if i >= len(roster):
+                    continue
+                name = roster[i]
+                st = self.states.get(name)
+                if st is None:
+                    continue
+                target = ladder_targets(
+                    carrier_x, carrier_y, attacks_right,
+                    getattr(st, "position", "") or "",
+                    formation_x=getattr(st, "home_x", None),
+                    offside_nx=offside_nx, rung=rung,
+                    home_y=getattr(st, "home_y", None))
+                if target is not None:
+                    out[name] = (LADDER_BLEND, target[0], target[1])
+        return out
 
     # ── LIVE RUN TARGETS (wide / CM / CAM), and the striker layer above ──
     #
