@@ -213,7 +213,7 @@ def test_update_is_deterministic():
 # ── the seam: stage + observe_event ──────────────────────────────────
 
 def test_disarmed_layer_is_a_noop(monkeypatch):
-    monkeypatch.delenv("PLOFA_PLAYER_LEARNING", raising=False)
+    monkeypatch.setenv("PLOFA_PLAYER_LEARNING", "0")
     player = _player()
     assert pl.armed() is False
     assert pl.stage(player, np.ones(24), 1, np.full(INTENT_COUNT, 0.1),
@@ -293,7 +293,7 @@ def test_reset_pending_drops_the_staged_decision(monkeypatch):
 
 def test_apply_player_learning_is_identity_when_disarmed(monkeypatch):
     from situational_decision import _apply_player_learning
-    monkeypatch.delenv("PLOFA_PLAYER_LEARNING", raising=False)
+    monkeypatch.setenv("PLOFA_PLAYER_LEARNING", "0")
     player = _player()
     logits = np.arange(INTENT_COUNT, dtype=np.float64)
     out = _apply_player_learning(player, logits, np.ones(24))

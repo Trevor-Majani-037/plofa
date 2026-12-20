@@ -131,6 +131,27 @@ def _controller(bench=(), **kw):
     )
 
 
+def _buff_bench(bench, rating=95.0):
+    """Give every substitute an explicitly elite profile.
+
+    The mirror of `_gimp_bench`: used when a test needs the game-state
+    trigger's `upgrade` term to be unambiguous, so the branch being tested
+    is actually reachable.
+    """
+    for p in bench:
+        dna = getattr(p, "dna", None)
+        if dna is None:
+            continue
+        for gname in ("physical", "technical", "mental",
+                      "defending", "passing", "gk_attrs"):
+            grp = getattr(dna, gname, None)
+            if grp is None:
+                continue
+            for f in dataclasses.fields(grp):
+                setattr(grp, f.name, rating)
+    return bench
+
+
 def _gimp_bench(bench, rating=40.0):
     """Give every substitute an explicitly poor attribute profile.
 
@@ -697,6 +718,74 @@ class TestRuleReachesSelection:
 # ═════════════════════════════════════════════
 # 5. THE IFAB WINDOW MODEL
 # ═════════════════════════════════════════════
+
+class TestProtectLeadGate:
+    """A leading team cannot make a game-state change before 60'.
+
+    The old branch chain was
+
+        if goal_diff < 0: ...
+        elif goal_diff > 0 and minute >= SUB_PROTECT_LEAD_MINUTE: ...
+        else:  # LEVEL
+
+    so a leading team BEFORE 60' failed the `elif` on the minute test and
+    fell through into the LEVEL branch. In the 131 stored matches 47 of 56
+    leading game_state substitutions happened before 60' (e.g. Perćy Luka
+    off at 55' while Pearls led 2-1).
+    """
+
+    def _squad(self, tag="L"):
+        built, bench = _squad(subs=[("SUP", "CB")], tag=tag)
+        _buff_bench(bench)
+        ctrl = SubstitutionController(
+            home_team="HOME", away_team="AWAY",
+            home_subs_bench=bench, away_subs_bench=[],
+        )
+        for key in ("G", "C1", "C2", "L", "R", "M1", "M2", "M3",
+                    "W1", "S", "W2"):
+            ctrl.register_player(built[key], 100.0)
+        for p in built.values():
+            st = ctrl.stamina.get(getattr(p, "name", ""))
+            if st is not None:
+                st.current_stamina = 62.0
+        return built, bench, ctrl
+
+    def test_leading_team_is_blocked_before_the_protect_minute(self):
+        built, bench, ctrl = self._squad()
+        players = {k: built[k] for k in ("G", "C1", "C2", "L", "R", "M1",
+                                         "M2", "M3", "W1", "S", "W2")}
+        # Precondition: the trigger really wants a change (elite bench).
+        assert ctrl._worth_a_game_state_change(
+            list(players.values()), bench, 1, 55)
+        subs = ctrl.process_minute(
+            55, {"HOME": list(players.values())}, 1, -1)
+        assert not [s for s in subs if s["reason"] == "game_state"], (
+            "leading before SUB_PROTECT_LEAD_MINUTE produced a game_state "
+            "substitution - the leading branch's minute gate fell through "
+            "into the LEVEL branch"
+        )
+
+    def test_leading_team_can_still_change_at_the_protect_minute(self):
+        built, bench, ctrl = self._squad(tag="M")
+        players = {k: built[k] for k in ("G", "C1", "C2", "L", "R", "M1",
+                                         "M2", "M3", "W1", "S", "W2")}
+        subs = ctrl.process_minute(
+            60, {"HOME": list(players.values())}, 1, -1)
+        assert [s for s in subs if s["reason"] == "game_state"], (
+            "the leading branch became unreachable at its own gate minute"
+        )
+
+    def test_level_team_is_not_blocked_by_the_lead_gate(self):
+        built, bench, ctrl = self._squad(tag="V")
+        players = {k: built[k] for k in ("G", "C1", "C2", "L", "R", "M1",
+                                         "M2", "M3", "W1", "S", "W2")}
+        subs = ctrl.process_minute(
+            55, {"HOME": list(players.values())}, 0, 0)
+        assert [s for s in subs if s["reason"] == "game_state"], (
+            "a level team at 55' was blocked by a gate that only applies "
+            "to leading sides"
+        )
+
 
 class TestConsideredTrigger:
     """The 8%-per-minute coin flip is gone.

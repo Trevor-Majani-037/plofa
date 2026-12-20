@@ -15,6 +15,8 @@ Property tests for the High-Density Attacking Matrix module:
       P7  elite close-range chance resolves SHOOT
       P8  counter prefers a KEY_PASS to the far runner, build-up recycles
       P8b forward-stamped rules must return a receiver AHEAD of the carrier
+      P8c line-break delivery: a blocked GROUND lane does not veto a
+          final-third receiver whose DELIVERY lane is clean
       P9  low_block panic shot vs balanced recycle from the same state
       P10  finishing quality flips the low-block decision
       P11  no options at all resolves RECYCLE_PASS
@@ -269,6 +271,56 @@ def test_strategic_value_free_advanced_beats_marked_deep():
     assert marked_deep == pytest.approx(0.0)
 
 
+# ── P6b: FORWARD DELIVERY LANE (PLOFA_FWD_DELIVERY, OFF by default) ──
+
+def test_far_forward_delivery_lane_is_armed_only_by_flag(monkeypatch):
+    """A far runner blocked on the GROUND corridor (a defender standing on
+    the segment) but clear for a lofted delivery is priced at zero until the
+    flag is armed -- and the arm only ever raises an option, never lowers it."""
+    import attacking_matrix as AM
+
+    att = _make_squad("Att FC")
+    d = _make_squad("Def FC")
+    pe, prof = _make_engine(att, d)
+    carrier = _player(att, "CM")
+    runner = _player(att, "ST")
+    near = _player(att, "CAM")
+    cb = _defender(d)
+    _place(pe, att, {carrier.name: (50, 34), runner.name: (70, 34),
+                     near.name: (60, 34)})
+    # On the carrier->runner segment (ground lane blocked) but 10 m from the
+    # carrier, so he cannot charge the kick down (delivery lane clear).
+    _place(pe, d, {cb.name: (60, 34)})
+    mates = [runner, near]
+    defs = [cb]
+
+    def _opt(**kw):
+        opts = AM.AttackingMatrix._build_options(
+            carrier, mates, defs, 50, 34, pe, True, **kw)
+        return {o.target.name: o for o in opts}
+
+    monkeypatch.setattr(AM, "FWD_DELIVERY", False)
+    off = _opt()
+    assert off[runner.name].lane == pytest.approx(0.0)
+    assert off[runner.name].value == pytest.approx(0.0)
+
+    monkeypatch.setattr(AM, "FWD_DELIVERY", True)
+    on = _opt()
+    # The far forward option is revived on the delivery lane ...
+    assert on[runner.name].value > 0.0
+    # ... the near option with the same blocker is NOT (band gate: 15 m) ...
+    assert on[near.name].lane == pytest.approx(0.0)
+    assert on[near.name].value == pytest.approx(0.0)
+    # ... and an option whose ground lane was already clear is unchanged.
+    _place(pe, d, {cb.name: (60, 20)})       # 14 m off the corridor
+    monkeypatch.setattr(AM, "FWD_DELIVERY", False)
+    clear_off = _opt()
+    monkeypatch.setattr(AM, "FWD_DELIVERY", True)
+    clear_on = _opt()
+    assert clear_on[runner.name].value == pytest.approx(
+        clear_off[runner.name].value)
+
+
 # ── P7: ELITE SHOT ───────────────────────────────────────────────
 
 def test_decision_elite_shot_inside_box():
@@ -387,6 +439,56 @@ def test_counter_rule_selects_the_forward_option_not_the_unmarked_cb():
         f"counter_through_ball returned {dec.target.name} at "
         f"x={dec.target_x:.1f} (carrier x=60): the rule tested progress and "
         f"then selected by value, i.e. the man behind the ball")
+
+
+# ── P8c: LINE-BREAK DELIVERY ─────────────────────────────────────
+
+def test_line_break_delivery_over_a_blocked_ground_lane(monkeypatch):
+    """A final-third receiver is reachable by a LOFTED ball even when a
+    defender stands on the ground segment.
+
+    Before 2026-12-20 the recycle rule measured every candidate on the
+    GROUND lane, so this state returned a square/backward ball and the
+    striker 30 m upfield never received. The line-break rule prices the
+    DELIVERY lane (only a man within 5 m can charge the kick down), so the
+    same state must now play forward -- and switching the flag off must
+    restore the old choice.
+    """
+    att = _make_squad("Att FC")
+    d = _make_squad("Def FC")
+    pe, prof = _make_engine(att, d)
+    carrier = _player(att, "CM")
+    st = _player(att, "ST")
+    dcb = _defender(d)
+
+    _place(pe, att, {carrier.name: (50, 34)})
+    for tm in _outfield_teammates(att, carrier):
+        _place(pe, att, {tm.name: (30, 34)})
+    _place(pe, att, {st.name: (80, 34)})   # 30 m ahead, final third
+    _place(pe, d, {dcb.name: (65, 34)})    # exactly on the ground segment
+
+    # The premise: the ground corridor is dead, the delivery lane is not.
+    assert lane_clearance(50, 34, 80, 34, [dcb], pe) == pytest.approx(0.0)
+    from attacking_matrix import _delivery_lane
+    assert _delivery_lane(50, 34, [dcb], pe) >= 0.55
+
+    teammates = _outfield_teammates(att, carrier)
+    dec = AttackingMatrix.decide(
+        carrier, teammates, [dcb], 50, 34,
+        position_engine=pe, attacks_right=True, team_profile=prof,
+    )
+    assert dec.reason == "line_break_delivery", dec.reason
+    assert dec.action == "PROGRESSIVE_PASS"
+    assert dec.target is not None and dec.target.name == st.name
+
+    # Identity arm: the flag off restores the pre-rule choice.
+    import attacking_matrix as AM
+    monkeypatch.setattr(AM, "LINE_BREAK", False)
+    off = AttackingMatrix.decide(
+        carrier, teammates, [dcb], 50, 34,
+        position_engine=pe, attacks_right=True, team_profile=prof,
+    )
+    assert off.reason != "line_break_delivery"
 
 
 # ── P9: LOW-BLOCK PANIC vs BALANCED ──────────────────────────────

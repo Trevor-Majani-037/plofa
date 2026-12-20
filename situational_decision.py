@@ -243,12 +243,13 @@ def _apply_shot_head(player: Any, logits: Any, hidden: Any):
 def _apply_player_learning(player: Any, logits: Any, state_vec: Any):
     """Add the player's learned habit bias to the intent logits.
 
-    OFF by default (``PLOFA_PLAYER_LEARNING=1`` to arm).  The bias is the
-    per-player adapter in ``player_learning``: ``theta @ phi(state)`` added
-    in logit space before the softmax.  It never touches the shared brain —
-    only this player's preference on top of it, inside a trust region.
+    ON by default since 2026-12-19 (``PLOFA_PLAYER_LEARNING=0`` to disarm).
+    The bias is the per-player adapter in ``player_learning``:
+    ``theta @ phi(state)`` added in logit space before the softmax.  It never
+    touches the shared brain — only this player's preference on top of it,
+    inside a trust region.
     """
-    if os.environ.get("PLOFA_PLAYER_LEARNING", "") != "1":
+    if os.environ.get("PLOFA_PLAYER_LEARNING", "1") == "0":
         return logits
     try:
         from player_learning import context_features, get_learner
@@ -419,8 +420,8 @@ class SituationalDecisionBrain:
         # ── 4a2) THE HABIT LAYER — what THIS player has learned ──
         # The per-player continuous-learning adapter (player_learning.py):
         # a bounded residual preference on top of the shared brain, added
-        # in logit space before the softmax.  OFF unless
-        # PLOFA_PLAYER_LEARNING=1, so the default path is byte-identical.
+        # in logit space before the softmax.  ON by default since 2026-12-19;
+        # PLOFA_PLAYER_LEARNING=0 restores the byte-identical default path.
         logits = _apply_player_learning(player, logits, base_vec)
         probs = _softmax(logits)
 
@@ -492,9 +493,9 @@ class SituationalDecisionBrain:
 
         # Stage this decision for the habit layer: the outcome event it
         # causes will call back into player_learning.observe_event, which
-        # updates the player's theta from the threat return.  No-op unless
-        # PLOFA_PLAYER_LEARNING=1.
-        if os.environ.get("PLOFA_PLAYER_LEARNING", "") == "1":
+        # updates the player's theta from the threat return.  No-op when
+        # PLOFA_PLAYER_LEARNING=0 (the layer is ON by default).
+        if os.environ.get("PLOFA_PLAYER_LEARNING", "1") != "0":
             try:
                 from player_learning import stage as _stage_learning
                 _stage_learning(player, base_vec, chosen_idx, probs,

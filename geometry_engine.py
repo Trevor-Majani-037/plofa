@@ -1243,6 +1243,7 @@ def resolve_shot(
     goal_right: float = 37.66,
     goal_height: float = 2.44,
     sample_step: float = TICK_S,
+    read_error_y: float = 0.0,
 ) -> ShotResolution:
     """Resolve a shot at the goal plane using flight time and keeper reach.
     
@@ -1371,7 +1372,7 @@ def resolve_shot(
     # During flight, keeper tracks ball trajectory
     # For central shots, keeper stays central; for wide shots, keeper shades toward near post
     ball_start_y = flight.start.y
-    ball_target_y = point.y
+    ball_target_y = point.y + float(read_error_y)
     
     # Keeper anticipation: reads trajectory and pre-moves
     # Lateral movement starts BEFORE the ball reaches the goal plane

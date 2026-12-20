@@ -111,8 +111,10 @@ def _fingerprint(result) -> list:
 
 def _run_arm(arm: str, template: str, seed: int) -> dict:
     """Play one arm IN THIS PROCESS.  Returns a JSON-safe summary."""
-    for var in ("PLOFA_PLAYER_LEARNING", "PLOFA_LEARNING_ETA_SCALE"):
-        os.environ.pop(var, None)
+    # The layer is ON by default since 2026-12-19, so the OFF arms must set
+    # the variable explicitly to 0 -- popping it would now ARM the learner.
+    os.environ["PLOFA_PLAYER_LEARNING"] = "0"
+    os.environ["PLOFA_LEARNING_ETA_SCALE"] = "1"
     os.environ.update(ARM_ENV[arm])
     pl.clear_learners()
     pl.reset_stats()

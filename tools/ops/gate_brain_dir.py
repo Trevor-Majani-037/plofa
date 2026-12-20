@@ -513,7 +513,9 @@ def _run_grid(arms: List[str], seeds: List[int], out_dir: str,
             env[str(k)] = str(v)
         env["PLOFA_ONBALL_VISION"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
-        env.pop("PLOFA_PLAYER_LEARNING", None)
+        # The habit layer is ON by default since 2026-12-19; this gate
+        # compares BRAIN DIRS, so disarm it explicitly (popping would arm it).
+        env["PLOFA_PLAYER_LEARNING"] = "0"
         proc = subprocess.Popen(_child_cmd(arm_dirs.get(arm, arm), seed, dump,
                                            full),
                                 env=env,

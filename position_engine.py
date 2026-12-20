@@ -717,8 +717,11 @@ LADDER_PRIORITY: Dict[str, int] = {
     "LB": 6, "RB": 7, "CDM": 8, "CB": 9,
 }
 
-#: Steer weight applied to the shape target (like the run blends).
-LADDER_BLEND: float = 0.55
+#: Retained on the ``{name: (blend, tx, ty)}`` return contract.  The engine
+#: now substitutes the ladder target as the base in-possession shape target
+#: (weight 1.0) instead of adding an additive steer, so the weight is unused
+#: by the movement path.
+LADDER_BLEND: float = 1.0
 #: A band assignment is held until the carrier moves this far.
 LADDER_HYSTERESIS_M: float = 6.0
 #: Run-speed floor while laddered, the `_box_run` pattern (tgt * 0.72).
@@ -731,6 +734,128 @@ LADDER_FORMATION_SLACK_M: float = 30.0
 _LADDER_RUNG_CAP: Dict[int, float] = {
     0: 101.0, 1: 101.0, 2: 101.0, 3: 101.0, 4: 92.0, 5: 70.0, 6: 58.0,
 }
+
+# ─────────────────────────────────────────────────────────────────────
+# THE THREE LINES (2026-12-20, OFF by default)
+# ─────────────────────────────────────────────────────────────────────
+# Football shape is three depth rows - a defence line, a midfield line, an
+# attacking line - each holding ONE depth and spreading across the width.
+# In possession this engine held no lines at all: `_apply_line_cohesion`
+# (Checkpoint 6) exists but its only live caller is `defensive_block`, and
+# its in-match caller sits in `drift_minute`, which MatchEngine never calls.
+# Measured in-possession standing x (seed 123, base-target ladder arm):
+#   BACK  CB 38.0 / LB 44.6 / RB 46.1   (8.1 m spread inside ONE line)
+#   MID   CDM 48.0 / CM 52.5 / CAM 56.3
+#   FRONT RW 65.5 / LW 67.9 / ST 72.9
+# and the RB to CDM gap 1.9 m - the lines touch.  A real back four holds
+# within ~3-5 m and the gaps between lines are ~10-15 m.
+#
+# This is a TARGET correction, applied late in `_offball_move_player` (after
+# the preference steers, before the constraints), so the visible lines hold
+# in the final target.  Lateral coordinates are deliberately untouched: a
+# line shares DEPTH, not y - a CB and a striker both playing central is
+# correct football, a CB and a striker sharing depth is not.
+LINE_DISCIPLINE = os.environ.get("PLOFA_LINE_DISCIPLINE", "0") in (
+    "1", "true", "True")
+LINE_GROUPS: Dict[str, Tuple[str, ...]] = {
+    "BACK": ("CB", "LB", "RB"),
+    "MID": ("CDM", "CM", "CAM"),
+    "FRONT": ("LW", "RW", "ST", "CF"),
+}
+LINE_ORDER: Tuple[str, ...] = ("BACK", "MID", "FRONT")
+#: Minimum depth gap between two adjacent lines, metres.
+LINE_MIN_GAP_M: float = 10.0
+#: Pull of a member's target toward his own line's depth.
+LINE_COHESION_W: float = 0.35
+#: Share of a gap deficit the HIGHER line takes per tick (the lower never
+#: retreats with the ball - a back four does not back off to make room).
+LINE_GAP_W: float = 0.60
+
+
+def line_group_of(role: str) -> Optional[str]:
+    """The football line a role belongs to, or None (GK and unknowns)."""
+    for group, roles in LINE_GROUPS.items():
+        if role in roles:
+            return group
+    return None
+
+
+def line_target_nx(role: str, nx: float,
+                   line_means: Dict[str, float]) -> float:
+    """One target's depth after line discipline, in the attacking frame.
+
+    ``line_means`` are the CURRENT line depths (mean attack-frame x of each
+    line's members, resolved once per tick by the caller).  The target is
+    pulled toward its own line's depth, and when the player's line is the
+    HIGHER of two adjacent lines it is pushed forward to keep
+    ``LINE_MIN_GAP_M`` between them - which is also the striker pin: the
+    front line rises with the midfield instead of drifting back to the ball.
+    The lower line is never pushed back.
+
+    Identity when ``LINE_DISCIPLINE`` is off.
+    """
+    if not LINE_DISCIPLINE:
+        return nx
+    group = line_group_of(role)
+    if group is None or group not in line_means:
+        return nx
+    own = line_means[group]
+    out = nx + (own - nx) * LINE_COHESION_W
+    i = LINE_ORDER.index(group)
+    if i > 0:
+        below = line_means.get(LINE_ORDER[i - 1])
+        if below is not None and own - below < LINE_MIN_GAP_M:
+            out += (LINE_MIN_GAP_M - (own - below)) * LINE_GAP_W
+    return out
+
+
+# ─────────────────────────────────────────────────────────────────────
+# STRIKER PIN (2026-12-20, OFF by default)
+# ─────────────────────────────────────────────────────────────────────
+# In possession the striker PINS the last line: he holds the shoulder of the
+# second-last opponent instead of dropping to link.  The run layer's hold-up
+# target is `ball_x - 6` (`striker_behavior.StrikerSpatialProfile
+# .hold_up_target`) and fires with `hold_up_instinct * 0.6` whenever the ball
+# is outside the final third, which dragged the ST's target - and his receive
+# x - back to the ball's depth: measured receive x ST 51.0 vs CB 48.9.
+#
+# The floor is the highest ONSIDE depth: the second-last opponent (the Law 11
+# line, keeper included) or the ball when the ball is ahead of that line,
+# minus a one-metre margin.  A run in behind already sits above it and a box
+# arrival sits on it.  Out of possession nothing changes (the striker tracks
+# back with the block, as the defensive shape already has him do).
+STRIKER_PIN = os.environ.get("PLOFA_STRIKER_PIN", "1") in ("1", "true", "True")
+STRIKER_PIN_ROLES: Tuple[str, ...] = ("ST", "CF")
+STRIKER_PIN_MARGIN_M: float = 1.0
+#: A pinned striker is RUNNING to the line, not drifting to it.  The box-run
+#: and ladder floors use the same 0.72 share of top speed; without it the
+#: target is right and the body never arrives (measured: target high on 37 %
+#: of ST ticks, median standing x still 54.5 m, because a 2 m/s jog covers
+#: only ~20 m in a 10-15 s possession).
+STRIKER_PIN_SPEED_FLOOR: float = 0.72
+
+
+def striker_pin_target(role: str, tx: float, ty: float, ball_x: float,
+                       attacks_right: bool,
+                       offside_nx: Optional[float] = None,
+                       ) -> Tuple[float, float]:
+    """Lift a striker's target to the onside pin depth (attacking frame).
+
+    Identity when ``STRIKER_PIN`` is off or the role is not a striker.
+    ``offside_nx`` is the second-last opponent's attack-frame x, resolved
+    once by the caller; ``None`` means no line information and the ball's
+    own depth is the floor.  Lateral y is never touched.
+    """
+    if not STRIKER_PIN or role not in STRIKER_PIN_ROLES:
+        return tx, ty
+    nx = tx if attacks_right else PITCH_X - tx
+    ball_nx = ball_x if attacks_right else PITCH_X - ball_x
+    line_nx = ball_nx if offside_nx is None else max(ball_nx, offside_nx)
+    floor_nx = line_nx - STRIKER_PIN_MARGIN_M
+    if nx >= floor_nx:
+        return tx, ty
+    nx = max(0.0, min(PITCH_X, floor_nx))
+    return (nx if attacks_right else PITCH_X - nx), ty
 
 
 def ladder_band(rung: int) -> Tuple[float, float, bool]:

@@ -86,18 +86,18 @@ class _BuiltSquad(TypedDict):
 # ══════════════════════════════════════════════════════════════════════
 
 # ── Match basics ───────────────────────────────────────────────────────
-MATCH_DATE   = date(2026, 12, 13) # Year, Month, Day
-MATCHDAY     = 14 # League matchday number (1–34)
+MATCH_DATE   = date(2026, 12, 19) # Year, Month, Day
+MATCHDAY     = 15 # League matchday number (1–34)
 SEASON       = "26/27"
 COMPETITION  = "PLOFA"
 
 # ── Teams — use exact names from the Excel (see TEAM_CATALOG below) ───
-HOME_TEAM  = "Justice"
-AWAY_TEAM  = "Play City"
+HOME_TEAM  = "Ganester"
+AWAY_TEAM  = "Tryox City"
 
 # ── Venue — leave "" to auto-fill "<HomeTeam> Stadium" ────────────────
-VENUE     = "Murray Stadium"
-CAPACITY  =40_000
+VENUE     = "Ganester Park"
+CAPACITY  =8_000
 
 # ── Referee (auto-assigned by default) ──────────────────────────────
 # Set FORCE_REF to a referee name to override rotation (e.g. for a derby).
@@ -148,9 +148,10 @@ COGNITION = os.environ.get("PLOFA_COGNITION", "1") == "1"
 #   is hydrated from the season store at kickoff, updated online from the
 #   threat return of the actions he actually chose, rehearsed between
 #   matches, and written back so it survives the season and a transfer.
-#   OFF BY DEFAULT: unset means no learner is created and the decision path
-#   is byte-identical to the shipped one.  Override: PLOFA_PLAYER_LEARNING=1
-PLAYER_LEARNING = os.environ.get("PLOFA_PLAYER_LEARNING", "") == "1"
+#   ON by default since 2026-12-19 (owner decision): the learner is created,
+#   hydrated, updated, rehearsed and persisted.  Set PLOFA_PLAYER_LEARNING=0
+#   to disarm and get the byte-identical pre-learning decision path.
+PLAYER_LEARNING = os.environ.get("PLOFA_PLAYER_LEARNING", "1") != "0"
 
 # ── Outputs ────────────────────────────────────────────────────────────
 OUTPUTS_DIR = "plofa_output"

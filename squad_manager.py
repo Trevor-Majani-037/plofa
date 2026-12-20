@@ -1216,9 +1216,22 @@ class SubstitutionController:
             # measured to fire in 96.5% of matches where the team was
             # chasing, so it was a timer rather than a blocker - but the
             # decision it stood in for still was not being made by anyone.
+            #
+            # The leading gate belongs OUTSIDE the branch chain. The chain
+            # used to be `if goal_diff < 0 ... elif goal_diff > 0 and
+            # minute >= SUB_PROTECT_LEAD_MINUTE ... else: # LEVEL`, so a
+            # leading team before 60' failed the `elif` on the minute test
+            # and FELL INTO THE LEVEL BRANCH. Measured in the 131 stored
+            # matches: 47 of 57 leading game_state subs happened before 60'
+            # (e.g. Perćy Luka off at 55' while Pearls led 2-1). Now the
+            # gate is in the outer condition and `elif` tests the scoreline
+            # only, so `else` is genuinely level.
+            lead_gate_open = (goal_diff <= 0
+                              or minute >= SUB_PROTECT_LEAD_MINUTE)
             if (not team_subs and minute >= self.QUALITY_GATE_MINUTE
                     and self.subs_left(team) >= 1
                     and self.window_available(team, minute)
+                    and lead_gate_open
                     and self._worth_a_game_state_change(
                         players, available_bench, goal_diff, minute)):
 
@@ -1239,8 +1252,10 @@ class SubstitutionController:
                             SubReason.GAME_STATE, available_bench
                         ))
 
-                elif goal_diff > 0 and minute >= SUB_PROTECT_LEAD_MINUTE:
+                elif goal_diff > 0:
                     # Leading — the Wharton rule is at its strictest here.
+                    # `lead_gate_open` above guarantees minute >=
+                    # SUB_PROTECT_LEAD_MINUTE on this branch.
                     # A defensive downgrade is never acceptable, so
                     # `_apply_quality_rule` screens the whole bench for a
                     # candidate who does not cost defensive quality, and

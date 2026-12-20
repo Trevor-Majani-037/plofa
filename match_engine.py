@@ -298,6 +298,15 @@ def _team_press_g(engine: Any, team: str, ball_x: float, ball_y: float,
     except Exception:
         return 1.0
 
+
+def _press_read_on() -> bool:
+    """PLOFA_PRESS_READ: each defender decides to press from his own DNA.
+
+    The team's press commitment is still the coach's instruction, but the
+    decision to commit a body is the individual's, not one coin for eleven.
+    """
+    return os.environ.get("PLOFA_PRESS_READ", "1") != "0"
+
 # GAME STATE MIND WIRING
 _GAME_STATE_MIND = None
 _GAME_STATE_MIND_AUTO = True
@@ -417,7 +426,8 @@ def _cognition_observe(event) -> None:
 # ─────────────────────────────────────────────────────────────
 # The plasticity layer (``player_learning``) stages a decision at the
 # decision seam and learns when the action event it caused is absorbed.
-# The tap is a no-op unless the layer is armed (PLOFA_PLAYER_LEARNING=1)
+# The tap is a no-op unless the layer is armed (ON by default since
+# 2026-12-19; PLOFA_PLAYER_LEARNING=0 disarms)
 # and a decision is pending, so the default path is untouched.
 _PLAYER_LEARNING_OBSERVE = None
 
@@ -2211,6 +2221,11 @@ class MatchEngine:
         # Possession-ladder targets are resolved once per tick per team (the
         # assignment has hysteresis state, so it must not run per player).
         self._ladder_cache: Dict[Tuple[str, int], Dict[str, Tuple[float, float, float]]] = {}
+        # Possession line depths (BACK/MID/FRONT mean attack-frame x) are also
+        # per-TICK per-team: they are a judgement about the team's shape, and
+        # positions move inside a tick as the roster loop integrates.
+        self._line_seq: int = -1
+        self._line_cache: Dict[str, Dict[str, float]] = {}
 
         # Virtual GPS recorder -- a 10 Hz per-tick position log that the
         # off-ball integrator feeds for verification/visualisation. Disabled
@@ -2410,12 +2425,16 @@ class MatchEngine:
     ) -> Dict[str, Tuple[float, float, float]]:
         """Per-tick cached ``{name: (blend, tx, ty)}`` from the ladder.
 
-        Keyed on (team, tick): the assignment carries hysteresis state, so a
-        per-player call at 10 Hz would advance it ten times per tick.
+        Keyed on (team, ``_offball_tick_seq``): the assignment carries
+        hysteresis state, so a per-player call at 10 Hz would advance it ten
+        times per tick.  ``match_clock_s`` is NOT a tick identity here --
+        ``_offball_run_ticks`` advances it outside its loop, so it is
+        constant for the whole live window and would freeze every target at
+        the window's first ball position while the carrier walks across it.
         """
         if not _position_engine.POSSESSION_LADDER:
             return {}
-        tick = int(round(self.state.match_clock_s * 10.0))
+        tick = self._offball_tick_seq
         key = (team, tick)
         cached = self._ladder_cache.get(key)
         if cached is not None:
@@ -2427,6 +2446,48 @@ class MatchEngine:
             team, ball_x, ball_y, attacks_right,
             offside_nx=self._ladder_offside_nx(team, attacks_right))
         self._ladder_cache[key] = out
+        return out
+
+    def _line_means(self, team: str, exclude=None) -> Dict[str, float]:
+        """``{line: mean attack-frame x}`` for BACK/MID/FRONT, once per tick.
+
+        Resolved per tick per team for the same reason rest defence is: the
+        roster loop integrates players one at a time, so a per-player recompute
+        would give the members of one line different answers about where their
+        line is.  Returns ``{}`` when the line discipline is disarmed.
+
+        ``exclude`` names the men with a live run target.  A runner has
+        deliberately left the line (an overlapping fullback, a striker in
+        behind), so he is not part of its depth - counting him would drag the
+        whole line upfield toward his run.  The set must be constant for the
+        tick, which it is: the run layer is resolved per team, not per player.
+        """
+        if not _position_engine.LINE_DISCIPLINE:
+            return {}
+        seq = self._offball_tick_seq
+        if seq != self._line_seq:
+            self._line_seq = seq
+            self._line_cache = {}
+        cached = self._line_cache.get(team)
+        if cached is not None:
+            return cached
+        pe = self.position_engine
+        attacks_right = pe.team_attacks_right.get(team, True)
+        skip = exclude or ()
+        acc: Dict[str, List[float]] = {}
+        for n in pe.team_rosters.get(team, []):
+            if n in skip:
+                continue
+            st = pe.states.get(n)
+            if st is None or st.position == "GK":
+                continue
+            group = _position_engine.line_group_of(st.position)
+            if group is None:
+                continue
+            ax = st.current_x if attacks_right else _position_engine.PITCH_X - st.current_x
+            acc.setdefault(group, []).append(ax)
+        out = {g: sum(v) / len(v) for g, v in acc.items() if v}
+        self._line_cache[team] = out
         return out
 
     def _sp_routine(self, team_name: str, situation: SituationType,
@@ -3455,6 +3516,26 @@ class MatchEngine:
                 tx, ty = st.pending_x, st.pending_y
                 _pending_active = True
                 st.pending_ticks += 1
+        # ── POSSESSION LADDER (2026-12-17, OFF by default) ─────────────
+        # The ladder IS the in-possession base shape target, not a late
+        # blend added to the formation anchor. Substituting it here (after
+        # a pending touch, which is an assignment and outranks shape) lets
+        # every downstream preference steer act on the chain, while the
+        # constraints (rest defence, CB ceiling, cover, screen, striker
+        # press) still hold last bit-for-bit.
+        _ladder_run = False
+        if (has_ball and not _pending_active
+                and pname != getattr(self, "_dead_ball_owner", None)
+                and pos != "GK"):
+            _lad = self._possession_ladder_targets(team, ball_x, ball_y)
+            _entry = _lad.get(pname)
+            if _entry is not None:
+                _ladder_run = True
+                _p_ld, _ldx, _ldy = _entry
+                tx, ty = _ldx, _ldy
+                _LADDER_PROBE["fires"] += 1
+                _LADDER_PROBE["metres"] += math.hypot(
+                    st.current_x - _ldx, st.current_y - _ldy)
         # Defensive block: out of possession + danger -> squeeze.
         #
         # Skipped inside a low block, and that is the whole difference between
@@ -3501,22 +3582,8 @@ class MatchEngine:
         # ── POSSESSION LADDER (2026-12-17, OFF by default) ─────────────
         # While the team has the ball each outfield role is held to a slot on
         # a chain measured from the CARRIER (position_engine.LADDER_BANDS).
-        # A TARGET steer like the run layer above, plus a run-speed floor
-        # below: the generic ladder trots, and a trot never arrives.
-        _ladder_run = False
-        if (has_ball and not _pending_active
-                and pname != getattr(self, "_dead_ball_owner", None)
-                and pos != "GK"):
-            _lad = self._possession_ladder_targets(team, ball_x, ball_y)
-            _entry = _lad.get(pname)
-            if _entry is not None:
-                _ladder_run = True
-                _p_ld, _ldx, _ldy = _entry
-                tx += (_ldx - tx) * _p_ld
-                ty += (_ldy - ty) * _p_ld
-                _LADDER_PROBE["fires"] += 1
-                _LADDER_PROBE["metres"] += math.hypot(
-                    st.current_x - _ldx, st.current_y - _ldy)
+        # The target was substituted as the base shape above; only the run
+        # speed floor remains here to keep the men moving.
         # Checkpoint 35 -- PITCH-STRETCH RULE: wide roles (LW/RW/LB/RB) are the
         # team's width providers. When the live ball sits on the central spine
         # (packed middle), steer the off-ball shape target toward the player's
@@ -3663,6 +3730,38 @@ class MatchEngine:
                 if p_pas > 0.0:
                     tx += (pasx - tx) * p_pas
                     ty += (pasy - ty) * p_pas
+        # ── THE THREE LINES (2026-12-20, OFF by default) ──────────────
+        # Hold the defence / midfield / attacking lines as lines: each man's
+        # depth is pulled toward his line's depth, and the HIGHER line is
+        # pushed forward when the gap to the line below is short (the striker
+        # pin). A TARGET correction placed after the preference steers and
+        # before the constraints, so the constraints still win.
+        # A LIVE RUN TARGET yields: an overlap or a run in behind is a
+        # deliberate break of the line, and the runner is excluded from the
+        # line's depth so his run cannot drag the holders upfield with him.
+        if (has_ball and pos != "GK" and not _pending_active
+                and pname_run is None):
+            _lm = self._line_means(team, exclude=runs.keys())
+            if _lm:
+                _ar_ln = self.position_engine.team_attacks_right.get(team, True)
+                _nx_ln = tx if _ar_ln else _position_engine.PITCH_X - tx
+                _nx_ln = _position_engine.line_target_nx(pos, _nx_ln, _lm)
+                tx = _nx_ln if _ar_ln else _position_engine.PITCH_X - _nx_ln
+        # ── STRIKER PIN (2026-12-20, OFF by default) ────────────────
+        # In possession the striker holds the shoulder of the second-last
+        # opponent (onside) instead of dropping to link: the hold-up run
+        # target is ball_x - 6 m and was dragging the ST's receive x back to
+        # the ball's depth.  A run in behind sits above the floor; a box
+        # arrival sits on it.  Out of possession nothing changes.
+        _striker_pinned = False
+        if (_position_engine.STRIKER_PIN and has_ball
+                and pos in _position_engine.STRIKER_PIN_ROLES
+                and not _pending_active
+                and pname != getattr(self, "_dead_ball_owner", None)):
+            _off = self._ladder_offside_nx(team, _attacks_right)
+            tx, ty = _position_engine.striker_pin_target(
+                pos, tx, ty, ball_x, _attacks_right, offside_nx=_off)
+            _striker_pinned = True
         # (The low block no longer steers here. It substitutes the shape ANCHOR
         # upstream, before the generic compaction, so the whole chain operates
         # on a low block instead of fighting one. See the anchor substitution
@@ -3805,6 +3904,13 @@ class MatchEngine:
             # the near forward option is ARRIVED at when the carrier looks up.
             # Same floor as the box run, which is the pattern this copies.
             jog = max(jog, tgt * _position_engine.LADDER_SPEED_FLOOR)
+        if _striker_pinned:
+            # The pin target is only useful if the striker ARRIVES at it.
+            # Measured with the target floor alone: it bound on 37 % of ST
+            # ticks, but the median standing x stayed 54.5 m because the jog
+            # ladder covers ~20 m in a 10-15 s possession.  A pin is a run to
+            # the line, the same way a box run is a run to the box.
+            jog = max(jog, tgt * _position_engine.STRIKER_PIN_SPEED_FLOOR)
         chasing = (not has_ball) and ball_dist < self._CHASE_TRIGGER
         cst = self._chase_state.setdefault(pname, {"p": 0.0, "t": 0.0, "allow": 0.0})
         if chasing:
@@ -3820,11 +3926,24 @@ class MatchEngine:
                 # with its own p(press) over the same off-ball vector it was
                 # trained on, still scaled by the team commitment.  Missing
                 # position brain / any error => None => keep today's formula.
+                _brain_gave = False
                 if _OFFBALL_POS_BRAIN_WIRED:
                     _ob = self._offball_press_prob(
                         pname, pos, team, ball_x, ball_y, danger_t)
                     if _ob is not None:
                         prob = _ob * g
+                        _brain_gave = True
+                if _press_read_on() and not _brain_gave:
+                    # The individual's press appetite, not a shared role coin:
+                    # work rate/aggression give the will, anticipation and
+                    # decisions the timing, stamina/acceleration the legs.
+                    _pl = self._player_named(team, pname)
+                    try:
+                        import defensive_vision as _dv
+                        _ready = _dv.press_readiness(_pl)
+                    except Exception:
+                        _ready = 0.5
+                    prob *= (0.55 + 0.90 * _ready)
                 cst["allow"] = 1.0 if random.random() < prob else -1.0
             cst["t"] += DT
             if cst["allow"] > 0:
@@ -4037,6 +4156,14 @@ class MatchEngine:
         # field (so distance_total stays the comprehensive real total).
         self._record_offball_distance(pname, moved, spd, tgt, DT)
         st.minute_drift_distance += moved
+
+    def _player_named(self, team: str, pname: str):
+        """The live PlayerProfile for ``pname``, or None (cheap, called at most
+        once per press burst -- not per tick)."""
+        for p in self.active_players.get(team, ()):
+            if getattr(p, "name", "") == pname:
+                return p
+        return None
 
     def _offball_press_prob(self, pname, position, team, ball_x, ball_y,
                             danger_t) -> Optional[float]:
@@ -4646,12 +4773,15 @@ class MatchEngine:
         # Clamp the clearance origin into the six-yard box so the hoof starts
         # where a defender can actually play it.
         sx = min(sx, 99.5) if attacks_right else max(sx, 5.5)
-        danger = self.threat.danger_at(defending_team)
-        danger, perception_mult = self._modulate_danger_perception(
-            danger, defending_team, sx, sy)
+        # Own-eyes read by the nearest defender (legacy omniscient danger when
+        # PLOFA_DEF_VISION=0).
+        danger, perception_mult, read_meta, _read = self._perceived_danger(
+            defending_team, sx, sy, attacks_right)
         # A box rebound is a scramble, not a rare event: most spills are
-        # hacked clear. Danger raises it further (six-yard scramble).
-        prob = 0.55 + min(0.25, danger / 400.0)
+        # hacked clear.  The attempt is keyed to the material situation; the
+        # believed danger still steers the act.
+        _urgency = self._attempt_danger(defending_team, danger)
+        prob = 0.55 + min(0.25, _urgency / 400.0)
         if random.random() >= prob:
             return False
         return self._defensive_act_at(
@@ -4663,6 +4793,7 @@ class MatchEngine:
             danger=danger, perception_mult=perception_mult,
             def_avg_stamina=None,
             fallback="clearance", site="second_ball",
+            read_meta=read_meta,
         )
 
     def _run_minute(self, minute: int):
@@ -6551,13 +6682,21 @@ class MatchEngine:
                     ctx_x = last_evt.end_x if last_evt.end_x is not None else last_evt.location_x
                     ctx_y = last_evt.end_y if last_evt.end_y is not None else last_evt.location_y
                     danger = self.threat.danger_at(defending_team)
-                    # PERCEPTION-GATED DANGER (2026-10-27): modulate the
-                    # team-level danger by the nearest defender's ball
-                    # certainty.  Blind defender perceives more danger →
-                    # clears more urgently.
-                    danger, perception_mult = self._modulate_danger_perception(
-                        danger, defending_team, ctx_x, ctx_y)
+                    # PERCEPTION-GATED DANGER: with PLOFA_DEF_VISION=1 this is                    # the acting defender's OWN read (eyes + DNA); the legacy
+                    # team-level danger modulation is the gate-off path.
+                    danger, perception_mult, read_meta, read = \
+                        self._perceived_danger(
+                            defending_team, ctx_x, ctx_y, attacks_right)
                     own_goal_x = 105.0 if attacks_right else 0.0
+                    _read_bx = read.perceived_x if read is not None \
+                        else self.state.last_ball_x
+                    _read_by = read.perceived_y if read is not None \
+                        else self.state.last_ball_y
+                    _face_x, _face_y = self._defender_facing_at(
+                        defending_team,
+                        read.perceived_x if read is not None else ctx_x,
+                        read.perceived_y if read is not None else ctx_y,
+                        own_goal_x)
                     # Action type: learned DefensiveActionBrain when engaged,
                     # else the heuristic danger-scaled weights.  The physical
                     # clearance/block feasibility grip lives inside
@@ -6570,7 +6709,7 @@ class MatchEngine:
                         self._contest_distance(defending_team, attacking_team,
                                                ctx_x, ctx_y),
                         attacks_right,
-                        self.state.last_ball_x, self.state.last_ball_y,
+                        _read_bx, _read_by,
                         press_occurred=pressure_occurred,
                     )
                     def_result = ChainDispatcher.defensive_action(
@@ -6584,14 +6723,13 @@ class MatchEngine:
                         own_goal_x=own_goal_x,
                         position_engine=self.position_engine,
                         ball_z=self._infer_ball_height(poss_result.events, last_evt),
-                        defender_facing_x=self._defender_facing_at(
-                            defending_team, ctx_x, ctx_y, own_goal_x)[0],
-                        defender_facing_y=self._defender_facing_at(
-                            defending_team, ctx_x, ctx_y, own_goal_x)[1],
+                        defender_facing_x=_face_x,
+                        defender_facing_y=_face_y,
                         opponent_distance=self._contest_distance(
                             defending_team, attacking_team, ctx_x, ctx_y),
                         stamina=def_avg_stamina,
                         referee_strictness=self.config.referee_strictness,
+                        def_read_meta=read_meta,
                     )
                     if self._absorb_chain(def_result, minute): break
                     if def_result.possession_lost:
@@ -6605,9 +6743,21 @@ class MatchEngine:
                 ctx_y = last_evt.end_y if last_evt.end_y is not None else last_evt.location_y
                 dangerous_def = ctx_x > 80 if attacks_right else ctx_x < 25
                 if dangerous_def and random.random() < 0.50:
-                    danger_now = self.threat.danger_at(defending_team)
-                    danger_now, perception_mult = self._modulate_danger_perception(
-                        danger_now, defending_team, ctx_x, ctx_y)
+                    # Own-eyes read: the defender's believed danger decides
+                    # whether this is a panic hoof or a calm act. When the
+                    # read says the ball is not near our goal, the hardcoded
+                    # "clearance" fallback is withdrawn and the danger-scaled
+                    # weights choose (tackle/interception are feasible there).
+                    danger_now, perception_mult, read_meta, read = \
+                        self._perceived_danger(
+                            defending_team, ctx_x, ctx_y, attacks_right)
+                    _own_goal_x = 105.0 if attacks_right else 0.0
+                    _face_x, _face_y = self._defender_facing_at(
+                        defending_team,
+                        read.perceived_x if read is not None else ctx_x,
+                        read.perceived_y if read is not None else ctx_y,
+                        _own_goal_x)
+                    _calm = read is not None and danger_now < 35.0
                     # Same learned action controller as the open-play contest:
                     # the trigger (dead ball in our third) is a material FEASIBILITY
                     # fact, but WHICH act (clearance/block/tackle/interception) is
@@ -6619,9 +6769,10 @@ class MatchEngine:
                         self._contest_distance(defending_team, attacking_team,
                                                ctx_x, ctx_y),
                         attacks_right,
-                        self.state.last_ball_x, self.state.last_ball_y,
+                        read.perceived_x if read is not None else self.state.last_ball_x,
+                        read.perceived_y if read is not None else self.state.last_ball_y,
                         press_occurred=pressure_occurred,
-                        fallback="clearance",
+                        fallback=None if _calm else "clearance",
                         site="direct_clearance",
                     )
                     def_result = ChainDispatcher.defensive_action(
@@ -6632,17 +6783,16 @@ class MatchEngine:
                         danger_level=danger_now,
                         perception_mult=perception_mult,
                         ball_aerial=self._infer_aerial_ball(poss_result.events, last_evt),
-                        own_goal_x=105.0 if attacks_right else 0.0,
+                        own_goal_x=_own_goal_x,
                         position_engine=self.position_engine,
                         ball_z=self._infer_ball_height(poss_result.events, last_evt),
-                        defender_facing_x=self._defender_facing_at(
-                            defending_team, ctx_x, ctx_y, 105.0 if attacks_right else 0.0)[0],
-                        defender_facing_y=self._defender_facing_at(
-                            defending_team, ctx_x, ctx_y, 105.0 if attacks_right else 0.0)[1],
+                        defender_facing_x=_face_x,
+                        defender_facing_y=_face_y,
                         opponent_distance=self._contest_distance(
                             defending_team, attacking_team, ctx_x, ctx_y),
                         stamina=def_avg_stamina,
                         referee_strictness=self.config.referee_strictness,
+                        def_read_meta=read_meta,
                     )
                     if self._absorb_chain(def_result, minute): break
                     if def_result.possession_lost:
@@ -6970,10 +7120,15 @@ class MatchEngine:
         deep_zone = ctx_x > 70.0 if attacks_right else ctx_x < 35.0
         if not deep_zone:
             return False
-        danger = self.threat.danger_at(defending_team)
-        danger, perception_mult = self._modulate_danger_perception(
-            danger, defending_team, ctx_x, ctx_y)
-        recovery_prob = 0.22 + min(0.20, danger / 250.0)
+        # Own-eyes read: a defender who believes the ball is not near his own
+        # goal is calm and does not force a recovery; one who sees it in the
+        # six-yard box is urgent.  Gate off -> the legacy omniscient danger.
+        danger, perception_mult, read_meta, _read = self._perceived_danger(
+            defending_team, ctx_x, ctx_y, attacks_right)
+        # The ATTEMPT is forced by the material situation (a real chance must
+        # really force a response); the belief above still chooses the act.
+        _urgency = self._attempt_danger(defending_team, danger)
+        recovery_prob = 0.22 + min(0.20, _urgency / 250.0)
         if random.random() >= recovery_prob:
             return False
         return self._defensive_act_at(
@@ -6985,13 +7140,15 @@ class MatchEngine:
             danger=danger, perception_mult=perception_mult,
             def_avg_stamina=def_avg_stamina,
             fallback="clearance", site="recovery",
+            read_meta=read_meta,
         )
 
     def _defensive_act_at(self, minute, attacking_team, defending_team,
                           att_players, def_players, attacks_right,
                           ctx_x, ctx_y, ball_aerial, ball_z,
                           danger, perception_mult, def_avg_stamina,
-                          fallback="clearance", site="contest") -> bool:
+                          fallback="clearance", site="contest",
+                          read_meta=None) -> bool:
         """Resolve ONE defensive act at ``(ctx_x, ctx_y)`` through the same
         brain/chain pipeline, and absorb it onto the timeline.
 
@@ -7042,6 +7199,7 @@ class MatchEngine:
             opponent_distance=opponent_distance,
             stamina=def_avg_stamina,
             referee_strictness=self.config.referee_strictness,
+            def_read_meta=read_meta,
         )
         # Tag the act with its call site so a census can tell a deep
         # recovery from a box second ball. Engine-internal metadata only.
@@ -7051,6 +7209,91 @@ class MatchEngine:
                 if isinstance(_md, dict):
                     _md.setdefault("site", site)
         return self._absorb_chain(def_result, minute)
+
+    # ── OWN-EYES DEFENSIVE READ (2026-12-18) ───────────────────────
+    # The omniscient shortcut: ``self.threat.danger_at(team)`` knows the TRUE
+    # ball x/y, so every defender read the same number regardless of what he
+    # could see or how well his DNA reads a game.  ``defensive_vision``
+    # replaces it with the acting defender's own ball estimate (FOV cone,
+    # scan cadence, head turn, last-known memory) and his own DNA-derived
+    # reading quality.  The legacy path is untouched when PLOFA_DEF_VISION=0.
+    def _def_vision_read(self, defending_team: str, ctx_x: float,
+                         ctx_y: float, attacks_right: bool):
+        """Nearest outfield defender's own read of the ball, or None."""
+        try:
+            import defensive_vision as _dv
+        except Exception:
+            return None
+        if not _dv.enabled():
+            return None
+        pe = getattr(self, "position_engine", None)
+        if pe is None:
+            return None
+        nearest = None
+        try:
+            for pn in pe.team_rosters.get(defending_team, []):
+                st = pe.states.get(pn)
+                if st is None or getattr(st, "position", "") == "GK":
+                    continue
+                d = (st.current_x - ctx_x) ** 2 + (st.current_y - ctx_y) ** 2
+                if nearest is None or d < nearest[0]:
+                    nearest = (d, pn)
+        except Exception:
+            return None
+        if nearest is None:
+            return None
+        pname = nearest[1]
+        player = next(
+            (p for p in self.active_players.get(defending_team, [])
+             if getattr(p, "name", "") == pname), None)
+        if player is None:
+            return None
+        # ``perceive_ball`` wants the player's OWN attacking direction; the
+        # ``attacks_right`` passed around the engine is the ATTACKING team's.
+        try:
+            own_dir = bool(pe.team_attacks_right.get(defending_team,
+                                                     not attacks_right))
+        except Exception:
+            own_dir = not attacks_right
+        clock_s = float(getattr(self.state, "match_clock_s", 0.0) or 0.0)
+        return _dv.perceive_defensive_threat(
+            self, player, defending_team, float(ctx_x), float(ctx_y),
+            clock_s / 60.0, attacks_right=own_dir,
+        )
+
+    def _perceived_danger(self, defending_team: str, ctx_x: float,
+                          ctx_y: float, attacks_right: bool):
+        """(danger, perception_mult, read_meta, read) for one contest point.
+
+        With the read available the danger IS what the defender believes;
+        otherwise the legacy omniscient danger + perception modulation runs
+        exactly as before (byte-identical when the gate is off).
+        """
+        read = self._def_vision_read(defending_team, ctx_x, ctx_y,
+                                     attacks_right)
+        if read is None:
+            base = self.threat.danger_at(defending_team)
+            danger, mult = self._modulate_danger_perception(
+                base, defending_team, ctx_x, ctx_y)
+            return danger, mult, None, None
+        return read.danger, read.perception_mult, read.as_meta(), read
+
+    def _attempt_danger(self, defending_team: str, belief: float) -> float:
+        """Danger that triggers a defensive ATTEMPT (not the choice).
+
+        The owner's split (2026-12-18): an attacking side creating a real
+        chance must really force a response, so the attempt probability is
+        keyed to the material situation.  The defender's BELIEF still owns
+        which act he picks and how well he executes it.  Gate off, or
+        PLOFA_DEF_MATERIAL_ATTEMPT=0, returns the belief unchanged.
+        """
+        try:
+            import defensive_vision as _dv
+            if _dv.enabled() and _dv.material_attempt():
+                return self.threat.danger_at(defending_team)
+        except Exception:
+            pass
+        return belief
 
     # ── PERCEPTION-GATED DANGER (2026-10-27) ───────────────────────
     # The base ``danger_level`` from the threat engine is team-level and

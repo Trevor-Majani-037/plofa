@@ -318,6 +318,213 @@ def is_goalkeeper_run_out(goal_line_x: float, contact_x: float) -> bool:
     """Return whether the keeper's aerial contact was beyond the six-yard box."""
     return abs(contact_x - goal_line_x) > SIX_YARD_BOX_DEPTH_M
 
+
+def _press_read_on() -> bool:
+    """PLOFA_PRESS_READ: each defender decides to press from his own DNA.
+
+    The coach's press intensity still scales every player's appetite, but the
+    team no longer rolls ONE coin and then hands the press to a role table.
+    """
+    return os.environ.get("PLOFA_PRESS_READ", "1") != "0"
+
+
+def _individual_press(def_players, x: float, y: float, position_engine,
+                      zone_prob: float, team_mult: float,
+                      engage_range: float, own_goal_x: float = None):
+    """Each defender's own press propensity at this carrier position.
+
+    Returns ``([(weight, player), ...], press_prob)`` or ``(None, 0.0)`` when
+    there is nobody to press.  A defender's propensity is the team's zone and
+    commitment, times how well he can actually engage this carrier (his real
+    distance), times his DNA press readiness, times how dangerous the carrier
+    actually is, times his RESPONSIBILITY (the nearest man leads; a second man
+    contains unless the carrier is genuinely dangerous) and a goal-side
+    bonus (pressing from behind the play is a foul risk, not a tackle).
+    """
+    try:
+        import defensive_vision as _dv
+    except Exception:
+        _dv = None
+    infos = []
+    for p in def_players or []:
+        if getattr(p, "position", "") == "GK":
+            continue
+        try:
+            px, py = position_engine.get_position(p.name)
+            d = math.hypot(px - x, py - y)
+        except Exception:
+            px, py, d = x, y, 30.0
+        infos.append((d, p, px, py))
+    if not infos:
+        return None, 0.0
+
+    nearest_d = min(i[0] for i in infos)
+    # How much does this carrier actually threaten our goal?  The press is a
+    # response to danger, not a reflex at a harmless square ball.
+    danger = 0.0
+    if own_goal_x is not None:
+        try:
+            from threat_engine import assess
+            danger = max(0.0, min(1.0, assess(x, y, own_goal_x).level / 100.0))
+        except Exception:
+            danger = max(0.0, min(1.0,
+                                    (60.0 - abs(x - own_goal_x)) / 60.0))
+    danger_factor = 0.55 + 0.90 * danger
+
+    cands = []
+    for d, p, px, py in infos:
+        engage = min(1.0, engage_range / max(3.0, d))
+        ready = _dv.press_readiness(p) if _dv is not None else 0.5
+        if d <= nearest_d + 1.5:
+            responsibility = 1.0
+        elif danger >= 0.6:
+            responsibility = 0.65     # dangerous carrier: a second man joins
+        else:
+            responsibility = 0.40    # otherwise contain, do not double up
+        goal_side = 1.0
+        if own_goal_x is not None:
+            goal_side = (1.12 if abs(px - own_goal_x) < abs(x - own_goal_x)
+                         else 0.85)
+        pp = (zone_prob * team_mult * engage * (0.35 + 1.30 * ready)
+              * danger_factor * responsibility * goal_side)
+        cands.append((max(1e-6, pp), p))
+    return cands, min(0.75, max(w for w, _ in cands))
+
+
+def _weighted_pick(cands):
+    """Weighted random pick over ``[(weight, item), ...]`` (RNG stream)."""
+    tot = sum(w for w, _ in cands)
+    r = random.random() * tot
+    for w, item in cands:
+        r -= w
+        if r <= 0:
+            return item
+    return cands[-1][1]
+
+
+def _gk_read_on() -> bool:
+    """PLOFA_GK_READ: the keeper reacts to the shot he READ, not the true one."""
+    return os.environ.get("PLOFA_GK_READ", "1") != "0"
+
+
+def _gk_read_skill(gk) -> float:
+    """0-1 quality of a keeper's read of a shot, from DNA.
+
+    Anticipation is the core (reading the striker's shape and the early
+    flight), positioning is where he starts, composure and concentration
+    keep the read from collapsing under pressure.
+    """
+    dna = getattr(gk, "dna", None)
+    if dna is None:
+        return 0.5
+    mental = getattr(dna, "mental", None)
+    gk_attrs = getattr(dna, "gk_attrs", None)
+    antic = float(getattr(mental, "anticipation", 60.0) or 0.0)
+    comp = float(getattr(mental, "composure", 60.0) or 0.0)
+    conc = float(getattr(mental, "concentration", 60.0) or 0.0)
+    posg = float(getattr(gk_attrs, "positioning_gk", 60.0) or 0.0)
+    return max(0.0, min(1.0,
+        (antic * 0.35 + posg * 0.25 + comp * 0.20 + conc * 0.20) / 100.0))
+
+
+def _gk_read_error(gk) -> float:
+    """Metres the keeper's read of a shot's placement can be off (gauss draw).
+
+    A read, not omniscience: better keepers commit closer to the true line.
+    Consumes one RNG draw -- only call it when the gate is on.
+    """
+    return random.gauss(0.0, 0.25 + 1.10 * (1.0 - _gk_read_skill(gk)))
+
+
+def _gk_penalty_plan_on() -> bool:
+    """PLOFA_GK_PENALTY_PLAN: the keeper gets a plan for a spot kick."""
+    return os.environ.get("PLOFA_GK_PENALTY_PLAN", "1") != "0"
+
+
+def _penalty_side(y: float) -> str:
+    """Which third of the goal mouth a placement is in (y-based)."""
+    if y < 34.0 - 1.2:
+        return "left"
+    if y > 34.0 + 1.2:
+        return "right"
+    return "center"
+
+
+def _penalty_keeper_plan(gk, taker, actual_y: float, flight_s: float) -> dict:
+    """What the keeper BELIEVES and COMMITS to on a penalty.
+
+    Inputs he actually processes before the kick:
+      * the taker's preferred foot and technique (a right-footed taker opens
+        the ball to the low-y side more often; elite takers pick corners);
+      * the taker's composure (a nervous taker goes down the middle more);
+      * his own read skill (`_gk_read_skill`: anticipation, positioning,
+        composure, concentration) -- how much of that prior he actually
+        gets right instead of guessing;
+      * his own dive envelope (`_moving_player`: reach, dive speed,
+        reaction time) and the ball's flight time.
+
+    Returns the committed side, what he thinks the taker will do, his
+    confidence, and the resulting save probability. Consumes RNG draws.
+    """
+    skill = _gk_read_skill(gk)
+    tdna = getattr(taker, "dna", None)
+    tech = getattr(tdna, "technical", None)
+    mental = getattr(tdna, "mental", None)
+    q = max(0.0, min(1.0,
+                    float(getattr(tech, "penalty_taking", 60.0) or 0.0) / 100.0))
+    comp = max(0.0, min(1.0,
+                       float(getattr(mental, "composure", 60.0) or 0.0) / 100.0))
+    foot = str(getattr(tdna, "preferred_foot", "right") or "right").lower()
+
+    # Prior over the three thirds, from the cues above.
+    side_pri = -1 if foot == "right" else (1 if foot == "left" else 0)
+    logits = {
+        "left": 0.30 + (0.55 if side_pri < 0 else 0.0) + 0.25 * q,
+        "right": 0.30 + (0.55 if side_pri > 0 else 0.0) + 0.25 * q,
+        "center": 0.10 + 0.40 * (1.0 - comp),
+    }
+    # The read is imperfect: a weaker keeper's belief is noisier.
+    sigma = 1.70 * (1.0 - skill)
+    noisy = {k: v + random.gauss(0.0, sigma) for k, v in logits.items()}
+    dive_side = max(noisy, key=noisy.get)
+    exp = {k: math.exp(v) for k, v in noisy.items()}
+    confidence = exp[dive_side] / sum(exp.values())
+
+    actual_side = _penalty_side(actual_y)
+    mp = BaseChain._moving_player(gk, None)
+    body = mp.control_radius + mp.dive_reach * 0.18
+    reach = body + mp.dive_reach
+    lateral = abs(actual_y - 34.0)
+    dive_time = mp.reaction_time * 0.5 + lateral / max(1.0, mp.dive_speed)
+
+    if dive_side == actual_side:
+        margin = reach - lateral
+        if margin >= 0.0:
+            p_save = 0.70 + 0.35 * min(1.0, margin / 2.0)
+        else:
+            p_save = max(0.02, 0.38 + 0.15 * margin)
+    elif actual_side == "center":
+        p_save = 0.78 if dive_side == "center" else 0.06
+    elif dive_side == "center":
+        p_save = 0.12 if lateral < 2.2 else 0.02
+    else:
+        p_save = 0.02
+    # A great taker still beats a keeper who guessed right.
+    p_save *= (1.0 - 0.30 * q)
+    if dive_time > flight_s:
+        p_save *= 0.55
+    p_save = max(0.02, min(0.85, p_save))
+    return {
+        "taker_side": actual_side,
+        "keeper_belief": dive_side,
+        "keeper_confidence": round(confidence, 3),
+        "keeper_read_skill": round(skill, 3),
+        "reach_margin_m": round(reach - lateral, 2),
+        "dive_time_s": round(dive_time, 3),
+        "flight_s": round(float(flight_s), 3),
+        "save_prob": round(p_save, 3),
+    }
+
 # Lazy import to avoid circular dependency
 _soul_applicator = None
 def _get_soul_applicator():
@@ -710,8 +917,14 @@ class BaseChain:
             raw_y += (near_post - 34.0) * (0.35 + 0.45 * angle_frac)
         # Keepers don't track perfectly — anticipation lag and shot disguise
         # leave a bounded positional error the geometry then resolves against
-        # (a well-placed shot to the open side beats him).
-        start_y = max(30.24, min(37.76, raw_y + random.gauss(0.0, 0.65)))
+        # (a well-placed shot to the open side beats him).  The error is the
+        # keeper's READ error: a better reader (anticipation / positioning /
+        # composure / concentration) commits closer to the true line.  Gate
+        # off keeps the legacy fixed 0.65 m.
+        _sigma = 0.65
+        if _gk_read_on():
+            _sigma = 0.30 + 1.25 * (1.0 - _gk_read_skill(gk))
+        start_y = max(30.24, min(37.76, raw_y + random.gauss(0.0, _sigma)))
         motion = BaseChain._moving_player(gk, None)
         from geometry_engine import MovingPlayer as _MP
         return _MP(
@@ -2141,37 +2354,58 @@ class PossessionChain(BaseChain):
                         0.20
                     )
                     # Scale by live press intensity (from the defending team)
-                    press_prob = min(0.75, press_zone_prob * (0.6 + 0.6 * press_intensity) * cp_boost)
+                    _team_mult = (0.6 + 0.6 * press_intensity) * cp_boost
+                    press_prob = min(0.75, press_zone_prob * _team_mult)
                     # A press only commits when a defender is actually within
                     # the profile's engagement range of the carrier.
                     near_def = nearest_defender_dist(x, y, def_players, position_engine)
                     if near_def is not None:
                         press_prob *= min(1.0, press_cfg.engagement_range_m / max(3.0, near_def))
 
+                    # INDIVIDUAL PRESS (PLOFA_PRESS_READ): the team's coin
+                    # becomes each defender's own propensity, and the man who
+                    # goes is the one whose read and legs say he can.
+                    _press_cands = None
+                    if _press_read_on():
+                        # VOLUME is the team's instruction; the individual
+                        # weights only decide WHO commits.  The first cut let
+                        # them scale the volume too: a 5-seed A/B measured
+                        # presses 357 -> 319 and home GD -1.80 -> -3.20 (4 of
+                        # 5 seeds worse).  Selectivity is the goal, not fewer
+                        # presses.
+                        _press_cands, _ = _individual_press(
+                            def_players, x, y, position_engine,
+                            press_zone_prob, _team_mult,
+                            press_cfg.engagement_range_m,
+                            own_goal_x=(105.0 if attacks_right else 0.0))
+
                     if random.random() < press_prob:
                         under_pressure = True
-                        # Bug fix (GK positional regression): this was the
-                        # ONLY selection function in this whole file using
-                        # flat pick_weighted() with no spatial plausibility
-                        # check at all -- every other pick (_pick_builder,
-                        # _pick_receiver, shooters, creators) is spatially
-                        # grounded. That let a GK's flat 0.1 weight win
-                        # occasionally even at x>70 (near the opponent's box),
-                        # which a real keeper never does. GK now gets its own
-                        # sharply-tapered weight on top of spatial plausibility,
-                        # same pattern as the other two fixes in this pass.
-                        def _press_weight(p: PlayerProfile) -> float:
-                            if p.position == "GK":
-                                return 0.5 if x <= 25 else 0.01
-                            return {
-                                "CDM": 3.5, "CM": 3.0, "CAM": 2.5,
-                                "LW": 2.2, "RW": 2.2, "ST": 2.0,
-                                "CB": 1.5, "LB": 1.2, "RB": 1.2,
-                            }.get(p.position, 1.0)
+                        if _press_cands:
+                            pressure_player = _weighted_pick(_press_cands)
+                        else:
+                            # Bug fix (GK positional regression): this was the
+                            # ONLY selection function in this whole file using
+                            # flat pick_weighted() with no spatial plausibility
+                            # check at all -- every other pick (_pick_builder,
+                            # _pick_receiver, shooters, creators) is spatially
+                            # grounded. That let a GK's flat 0.1 weight win
+                            # occasionally even at x>70 (near the opponent's box),
+                            # which a real keeper never does. GK now gets its own
+                            # sharply-tapered weight on top of spatial plausibility,
+                            # same pattern as the other two fixes in this pass.
+                            def _press_weight(p: PlayerProfile) -> float:
+                                if p.position == "GK":
+                                    return 0.5 if x <= 25 else 0.01
+                                return {
+                                    "CDM": 3.5, "CM": 3.0, "CAM": 2.5,
+                                    "LW": 2.2, "RW": 2.2, "ST": 2.0,
+                                    "CB": 1.5, "LB": 1.2, "RB": 1.2,
+                                }.get(p.position, 1.0)
 
-                        pressure_player = cls.pick_weighted_spatial(
-                            def_players, _press_weight, position_engine, x, y,
-                        )
+                            pressure_player = cls.pick_weighted_spatial(
+                                def_players, _press_weight, position_engine, x, y,
+                            )
                         if pressure_player:
                             result.add(cls.make_event(
                                 minute, EventType.PRESS, attacking_team, pressure_player.name,
@@ -2551,7 +2785,15 @@ class PossessionChain(BaseChain):
                     (matrix_decision is not None and matrix_decision.is_pass) or
                     (phase_decision is not None
                      and getattr(phase_decision.directive, "value", "") == "progress"))):
+                # A LINE-BREAK DELIVERY is a deliberate ball over the line into
+                # the final third: the wide-combination short game must not
+                # swallow it back into a square ball.
+                _is_line_break = (
+                    matrix_decision is not None
+                    and str(getattr(matrix_decision, "reason", ""))
+                    == "line_break_delivery")
                 if (position_engine is not None
+                        and not _is_line_break
                         and last_player.position in ("LW", "RW", "LB", "RB")
                         and regression_mode is None
                         and not cls.POLICY_INTENT_AUTHORITY):
@@ -2913,6 +3155,7 @@ class PossessionChain(BaseChain):
                             last_player, vision_targets, x, y, team_profile,
                             position_engine=vision_pe,
                             def_players=def_players, attacks_right=attacks_right,
+                            minute=minute,
                         )
                         receiver_authority = "gk_distribution"
                         if receiver is None:
@@ -2921,6 +3164,7 @@ class PossessionChain(BaseChain):
                                 position_engine=vision_pe,
                                 def_players=def_players, attacks_right=attacks_right,
                                 att_style_key=att_style_key,
+                                minute=minute,
                             )
                         if receiver is None:
                             # The old third attempt re-ran the SAME selection
@@ -3088,6 +3332,14 @@ class PossessionChain(BaseChain):
                     _gsep = math.hypot(_grx - x, _gry - y)
                     _glat = abs(_gry - y)
                     if _gsep >= 30.0:
+                        long_intent = True
+                    # A line-break delivery is lofted by definition: it is
+                    # played over the line to a free final-third receiver, so
+                    # the ground race (which would let a defender standing on
+                    # the segment intercept it) must not resolve it.
+                    if (forced_source == "matrix" and matrix_decision is not None
+                            and str(getattr(matrix_decision, "reason", ""))
+                            == "line_break_delivery"):
                         long_intent = True
                     if _gsep >= 22.0 and _glat >= 15.0:
                         is_switch = True
@@ -4603,6 +4855,18 @@ class PossessionChain(BaseChain):
                             else:
                                 chain_def_players = players
                                 chain_att_players = defending_players
+                            # The goal this clearance must avoid is the
+                            # CLEARING team's own goal.  Usually that is the
+                            # defending side, but when an attacker wins the
+                            # aerial he is the one clearing, and his own goal
+                            # is the other end -- passing the defender's
+                            # orientation there would send the ball toward
+                            # his own net.  Legacy value kept when the gate
+                            # is off.
+                            _clr_own_goal = 105.0 if attacks_right else 0.0
+                            if (_def_vision_on()
+                                    and clearance_team != clearance_def_team):
+                                _clr_own_goal = 0.0 if attacks_right else 105.0
                             clearance_result = DefensiveChain.generate(
                                 minute, clearance_team,
                                 clearance_att_team if clearance_team == clearance_def_team else clearance_def_team,
@@ -4612,7 +4876,7 @@ class PossessionChain(BaseChain):
                                 attacks_right=attacks_right,
                                 danger_level=state.threat.danger_at(clearance_team) if hasattr(state, 'threat') else 50.0,
                                 ball_aerial=True,
-                                own_goal_x=105.0 if attacks_right else 0.0,
+                                own_goal_x=_clr_own_goal,
                                 position_engine=position_engine,
                                 ball_z=cross_resolution.contact_point.z,
                                 defender_facing_x=cx, defender_facing_y=cy,
@@ -5034,6 +5298,7 @@ class PossessionChain(BaseChain):
         def_players: List[PlayerProfile],
         position_engine: Optional[PositionEngine],
         attacks_right: bool,
+        minute: Optional[float] = None,
     ) -> float:
         """GK's own threat assessment: 0 (calm) to 100 (panic).
 
@@ -5042,6 +5307,10 @@ class PossessionChain(BaseChain):
         the attackers immediately around him. Used by `_pick_gk_distribution`
         so that a keeper under pressure does not try to play out from the
         back the way a calm keeper would.
+
+        With PLOFA_DEF_VISION=1 the proximity term becomes the keeper's OWN
+        read (his eyes: cone, scan, last-known ball; his DNA: positioning,
+        sweeping, anticipation, composure) instead of true ball geometry.
         """
         own_goal_x = 0.0 if attacks_right else 105.0
 
@@ -5050,6 +5319,21 @@ class PossessionChain(BaseChain):
         proximity_danger = max(
             0.0, min(100.0, (70.0 - dist_to_goal) / 70.0 * 100.0)
         )
+
+        # Own-eyes keeper read.  `attacks_right` here is the keeper's OWN
+        # team direction (he is the one distributing), so it maps directly
+        # onto perceive_defensive_threat's convention.
+        if minute is not None and position_engine is not None and _def_vision_on():
+            try:
+                import defensive_vision as _dv
+                team = str(getattr(gk, "team_name", "") or "")
+                if team:
+                    _read = _dv.perceive_defensive_threat(
+                        position_engine, gk, team, x, y, float(minute),
+                        attacks_right=attacks_right)
+                    proximity_danger = _read.danger
+            except Exception:
+                pass
 
         if not def_players or position_engine is None:
             return proximity_danger * 0.5
@@ -5097,6 +5381,7 @@ class PossessionChain(BaseChain):
         def_players: Optional[List[PlayerProfile]] = None,
         attacks_right: bool = True,
         att_style_key: Optional[str] = None,
+        minute: Optional[float] = None,
     ) -> Optional[PlayerProfile]:
         """
         The keeper's deliberate distribution target.
@@ -5125,7 +5410,8 @@ class PossessionChain(BaseChain):
         # GK threat awareness: under HIGH/CRITICAL danger the keeper clears
         # it long regardless of team style — safety first.
         gk_danger = cls._gk_danger_level(
-            gk, x, y, def_players or [], position_engine, attacks_right
+            gk, x, y, def_players or [], position_engine, attacks_right,
+            minute=minute,
         )
         danger_override = gk_danger >= 60.0
 
@@ -7084,7 +7370,11 @@ class AttackChain(BaseChain):
             under_pressure=under_pressure,
         )
         episode.set_ball(x, y)
-        shot_res = episode.resolve_shot(flight, gk_motion, blockers, attacks_right=attacks_right)
+        shot_res = episode.resolve_shot(
+            flight, gk_motion, blockers, attacks_right=attacks_right,
+            read_error_y=(_gk_read_error(gk)
+                          if (_gk_read_on() and gk is not None) else 0.0),
+        )
         shot_out = shot_res.outcome  # goal | saved | woodwork | wide | blocked
         shot_physics = episode.physics_meta("shot")
         # Opta-style shot speed: the launch velocity baked into the flight
@@ -7866,7 +8156,24 @@ class SetPieceChain(BaseChain):
 
         pen_prob = max(0.55, min(0.92, pen_prob))
 
-        if random.random() < pen_prob:
+        # ── THE KEEPER'S PLAN (PLOFA_GK_PENALTY_PLAN) ────────────────
+        # Instead of one flat probability, the keeper forms a belief about
+        # where the taker will put it (foot, technique, composure -> prior;
+        # his own read skill -> how much he trusts it) and commits to a
+        # side.  The outcome is his dive envelope against the REAL aim
+        # point.  Gate off -> the legacy roll, byte-identical.
+        _plan = None
+        if gk is not None and _gk_penalty_plan_on():
+            try:
+                _plan = _penalty_keeper_plan(gk, taker, pen_aim.y, pen_flight)
+            except Exception:
+                _plan = None
+        if _plan is not None:
+            _scored = random.random() >= _plan["save_prob"]
+        else:
+            _scored = random.random() < pen_prob
+
+        if _scored:
             result.add(cls.make_event(
                 minute, EventType.PENALTY_SCORED, att_team, taker.name,
                 phase, gs,
@@ -7874,7 +8181,8 @@ class SetPieceChain(BaseChain):
                 location_y=PitchZone.PENALTY_SPOT[1],
                 xg=0.79, outcome=True,
                 body_part=random.choice(["right_foot", "left_foot"]),
-                metadata=dict(pen_speed_md)
+                metadata=({**pen_speed_md, "keeper_plan": _plan}
+                          if _plan is not None else dict(pen_speed_md))
             ))
             result.goal_scored    = True
             result.goal_team      = att_team
@@ -7888,7 +8196,8 @@ class SetPieceChain(BaseChain):
                 location_x=ps_x,
                 location_y=PitchZone.PENALTY_SPOT[1],
                 xg=0.79, outcome=False,
-                metadata={**pen_speed_md, "saved_by": gk.name if gk else "GK"}
+                metadata={**pen_speed_md, "saved_by": gk.name if gk else "GK",
+                          **({"keeper_plan": _plan} if _plan is not None else {})}
             ))
             if gk:
                 result.add(cls.make_event(
@@ -7896,7 +8205,9 @@ class SetPieceChain(BaseChain):
                     phase, gs, xg=0.79, outcome=True,
                     location_x=ps_x,
                     location_y=PitchZone.PENALTY_SPOT[1],
-                    metadata={"penalty_save": True, "physics": pen_placement}
+                    metadata={"penalty_save": True, "physics": pen_placement,
+                              **({"keeper_plan": _plan}
+                                 if _plan is not None else {})}
                 ))
 
         return result
@@ -8681,7 +8992,8 @@ class SetPieceChain(BaseChain):
                 is_goal, positioning = GoalkeeperEngine.evaluate_save(
                     xg, DNAFactory.get_shooter_quality(headerer.dna),
                     shot_x, shot_y, gk,
-                    state.last_ball_x, state.last_ball_y
+                    state.last_ball_x, state.last_ball_y,
+                    attacks_right=attacks_right if _def_vision_on() else True,
                 )
                 if is_goal:
                     result.goal_scored    = True
@@ -8734,6 +9046,7 @@ class SetPieceChain(BaseChain):
                                     rebound_xg, DNAFactory.get_shooter_quality(rebound_player.dna),
                                     rebound_x, rebound_y, gk,
                                     state.last_ball_x, state.last_ball_y,
+                                    attacks_right=attacks_right if _def_vision_on() else True,
                                 )
                                 result.add(cls.make_event(
                                     minute, EventType.SHOT_ON_TARGET if is_goal2 or random.random() < 0.5 else EventType.SHOT_OFF_TARGET,
@@ -9144,7 +9457,10 @@ class SetPieceChain(BaseChain):
             )
             shot_res = fk_episode.resolve_shot(
                 flight, gk_mp, blockers=wall_mps,
-                attacks_right=attacks_right)
+                attacks_right=attacks_right,
+                read_error_y=(_gk_read_error(gk)
+                              if (_gk_read_on() and gk is not None) else 0.0),
+            )
             outcome = shot_res.outcome
             # The terminus rides on the event as end_x/end_y, so the shot map
             # draws the real flight rather than reconstructing one.
@@ -9765,6 +10081,25 @@ class TransitionChain(BaseChain):
 # Tackle, interception, clearance, block
 # ─────────────────────────────────────────────
 
+def _def_vision_on() -> bool:
+    """PLOFA_DEF_VISION gate, read lazily so A/B children and tests can flip it."""
+    try:
+        import defensive_vision as _dv
+        return _dv.enabled()
+    except Exception:
+        return False
+
+
+def _clearance_zone(defender, own_goal_x: float, danger: float,
+                    ball_y: float):
+    """The acting defender's mental clearance target, or None."""
+    try:
+        import defensive_vision as _dv
+        return _dv.clearance_target(defender, own_goal_x, danger, ball_y)
+    except Exception:
+        return None
+
+
 class DefensiveChain(BaseChain):
     """
     Models defensive actions.
@@ -9804,6 +10139,7 @@ class DefensiveChain(BaseChain):
         opponent_distance: Optional[float] = None,
         stamina: Optional[float] = None,
         perception_mult: float = 1.0,
+        def_read_meta: Optional[Dict[str, Any]] = None,
     ) -> ChainResult:
         result = ChainResult()
         phase, gs = state.phase, state.game_state
@@ -10105,7 +10441,9 @@ class DefensiveChain(BaseChain):
                     failure_cause = "slice" if random.random() < 0.70 else "miscue"
 
             end_x, end_y, extra = cls._clearance_destination(
-                clearance_kind, x, y, own_goal_x, danger_level, outcome
+                clearance_kind, x, y, own_goal_x, danger_level, outcome,
+                target=None if not _def_vision_on() else _clearance_zone(
+                    defender, own_goal_x, danger_level, ball_y),
             )
             if outcome:
                 end_y = apply_width_bias(end_x, end_y, own_goal_x)
@@ -10162,6 +10500,7 @@ class DefensiveChain(BaseChain):
                     "contested": round(opponent_distance, 2) if opponent_distance is not None else None,
                     "stamina": round(stamina, 1) if stamina is not None else None,
                     "ball_z": round(ball_z, 2) if ball_z is not None else None,
+                    **(def_read_meta or {}),
                     **extra,
                 }
             ))
@@ -10225,22 +10564,41 @@ class DefensiveChain(BaseChain):
             if block_roll < 0.37:
                 # Deflection for corner - most common outcome (increased from 45% to 52%)
                 outcome = False
-                result.corner_won = True
-                result.corner_team = attacking_team
-                metadata = {
-                    "deflection": "corner",
-                    "deflection_angle_degrees": round(math.degrees(base_deflection_angle), 1),
-                    "deflection_speed": round(deflection_speed, 1),
-                }
-                # Emit CORNER_WON event
-                result.add(cls.make_event(
-                    minute, EventType.CORNER_WON, attacking_team,
-                    attacker.name if attacker else "Attacker",
-                    phase, gs,
-                    location_x=own_goal_x,
-                    location_y=0.0 if y < 34.0 else 68.0,
-                    metadata={"from_defensive_block": True, "chaotic_deflection": True}
-                ))
+                # Own-eyes mental target: a desperate block under pressure
+                # skids off the outside of the boot and into touch as often
+                # as it goes behind for a corner. Only with the vision gate.
+                _zone = (_clearance_zone(defender, own_goal_x, danger_level, y)
+                         if _def_vision_on() else None)
+                if _zone is not None and random.random() < _zone.touchline_prob:
+                    metadata = {
+                        "deflection": "touchline",
+                        "deflection_angle_degrees": round(math.degrees(base_deflection_angle), 1),
+                        "deflection_speed": round(deflection_speed, 1),
+                        **_zone.as_meta(),
+                    }
+                    result.restart_required = True
+                    result.restart_type = "throw_in"
+                    result.restart_team = attacking_team
+                    result.restart_x = x
+                    result.restart_y = _zone.touchline_y
+                    result.possession_lost = True
+                else:
+                    result.corner_won = True
+                    result.corner_team = attacking_team
+                    metadata = {
+                        "deflection": "corner",
+                        "deflection_angle_degrees": round(math.degrees(base_deflection_angle), 1),
+                        "deflection_speed": round(deflection_speed, 1),
+                    }
+                    # Emit CORNER_WON event
+                    result.add(cls.make_event(
+                        minute, EventType.CORNER_WON, attacking_team,
+                        attacker.name if attacker else "Attacker",
+                        phase, gs,
+                        location_x=own_goal_x,
+                        location_y=0.0 if y < 34.0 else 68.0,
+                        metadata={"from_defensive_block": True, "chaotic_deflection": True}
+                    ))
             elif block_roll < 0.68:
                 # Dangerous deflection: loops to another attacker (increased range to 68%)
                 outcome = False
@@ -10504,6 +10862,7 @@ class DefensiveChain(BaseChain):
         from_x: float, from_y: float,
         own_goal_x: float, danger_level: float,
         outcome: bool,
+        target=None,
     ) -> Tuple[float, float, Dict]:
         """
         Where the cleared ball ends up — always AWAY from own_goal_x.
@@ -10513,12 +10872,20 @@ class DefensiveChain(BaseChain):
         clearances are longer; under CRITICAL danger they become a big hoof,
         more likely to go out of play (safe) but also more likely to be
         scuffed. Failures leave the ball in the danger zone.
+
+        ``target`` (defensive_vision.ClearanceTarget, optional) is the acting
+        defender's MENTAL clearance zone: it replaces the fixed touchline
+        probabilities with his own (danger + DNA quality scaled) intent, and
+        steers in-play clearances toward the channels when he is calm enough
+        to look upfield. None -> the legacy numbers, byte-identical.
         
         CHECKPOINT: Panic clearances under extreme pressure frequently slice
         over the byline for corners, especially from wide defensive positions.
         """
         away = -1.0 if own_goal_x == 105.0 else 1.0   # sign: away from own goal
         extra: Dict = {"dest": "field"}
+        if target is not None:
+            extra.update(target.as_meta())
 
         if not outcome:
             # Scuffed / fails to clear — the ball stays in the danger zone.
@@ -10539,8 +10906,19 @@ class DefensiveChain(BaseChain):
                 corner_chance += 0.20
             if is_wide_position:  # Wide defenders slice more often
                 corner_chance += 0.15
-            
-            if random.random() < min(0.75, corner_chance):
+
+            roll = random.random()
+            if (target is not None and danger_level >= 35.0   # CLEAR_CALM_DANGER
+                    and roll < 0.30):
+                # A hurried hoof under real pressure skids off the outside of
+                # the boot and into touch: a throw-in relieves the box just
+                # like a corner does, without conceding one.
+                extra["dest"] = "touchline"
+                extra["slice_direction"] = "touchline"
+                end_x = from_x + away * random.uniform(-4, 4)
+                return (round(max(2.0, min(103.0, end_x)), 1),
+                        float(target.touchline_y), extra)
+            if roll < min(0.75, corner_chance):
                 # Sliced backwards over own byline
                 extra["dest"] = "corner"
                 extra["slice_direction"] = "backwards"
@@ -10559,11 +10937,15 @@ class DefensiveChain(BaseChain):
             # Short, safe, angled toward a touchline.
             # Headers can also deflect awkwardly for corners under pressure
             end_x = from_x + away * random.uniform(22, 45)
-            
+
+            # Mental target (own eyes + DNA) replaces the fixed touchline
+            # chance when available; the nearest touchline is his.
+            p_touch = 0.30 if target is None else target.touchline_prob
             # Check if clearance goes out
-            if random.random() < 0.30:
+            if random.random() < p_touch:
                 extra["dest"] = "touchline"
-                end_y = 0.0 if random.random() < 0.5 else 68.0
+                end_y = ((0.0 if random.random() < 0.5 else 68.0)
+                         if target is None else target.touchline_y)
             elif danger_level >= 80.0 and random.random() < 0.20:
                 # High danger headers can deflect backwards
                 extra["dest"] = "corner"
@@ -10579,19 +10961,32 @@ class DefensiveChain(BaseChain):
             # Long, decisive hoof toward the safe midfield band.
             if danger_level >= 85:
                 end_x = from_x + away * random.uniform(38, 60)   # big boot
-                if random.random() < 0.35:
+                p_touch = 0.35 if target is None else target.touchline_prob
+                if random.random() < p_touch:
                     extra["dest"] = "touchline"
-                    end_y = 0.0 if random.random() < 0.5 else 68.0
+                    end_y = ((0.0 if random.random() < 0.5 else 68.0)
+                             if target is None else target.touchline_y)
                 else:
                     end_y = random.uniform(8, 60)
             else:
                 end_x = from_x + away * random.uniform(30, 48)
-                if random.random() < 0.20:
+                p_touch = 0.20 if target is None else target.touchline_prob
+                if random.random() < p_touch:
                     extra["dest"] = "touchline"
-                    end_y = 0.0 if random.random() < 0.5 else 68.0
+                    end_y = ((0.0 if random.random() < 0.5 else 68.0)
+                             if target is None else target.touchline_y)
                 else:
                     end_y = random.uniform(8, 60) if random.random() < 0.7 \
                         else random.uniform(24, 44)
+
+        # A calm defender with the ball far from his goal clears INTO THE
+        # CHANNELS to launch a counter, not blindly through the middle. Only
+        # in-play clearances are steered; a touchline exit keeps its side.
+        if (target is not None and target.zone == "upfield"
+                and extra.get("dest") == "field"):
+            channel = (random.uniform(12.0, 24.0) if random.random() < 0.5
+                       else random.uniform(44.0, 56.0))
+            end_y = 0.5 * end_y + 0.5 * channel
 
         end_x = max(2.0, min(103.0, end_x))
         end_y = max(0.0, min(68.0, end_y))
@@ -10963,6 +11358,7 @@ class ChainDispatcher:
         defender_facing_y: Optional[float] = None,
         opponent_distance: Optional[float] = None,
         stamina: Optional[float] = None,
+        def_read_meta: Optional[Dict[str, Any]] = None,
     ) -> ChainResult:
         return DefensiveChain.generate(
             minute, defending_team, attacking_team,
@@ -10980,6 +11376,7 @@ class ChainDispatcher:
             defender_facing_y=defender_facing_y,
             opponent_distance=opponent_distance,
             stamina=stamina,
+            def_read_meta=def_read_meta,
         )
 
     @staticmethod
@@ -11162,9 +11559,19 @@ class GoalkeeperEngine:
     """
 
     @staticmethod
-    def _get_gk_positioning(gk, ball_x: float, ball_y: float) -> dict:
+    def _get_gk_positioning(gk, ball_x: float, ball_y: float,
+                            attacks_right: bool = True) -> dict:
         """
         Compute the GK's starting position and coverage parameters.
+
+        ``attacks_right`` is the ATTACKING team's direction, i.e. the goal
+        this keeper is defending is the one being attacked.  The geometry
+        below is written for the right-hand goal (x=105), so the left-hand
+        goal is handled by reflecting the ball into that canonical frame
+        first and reflecting the keeper's x back on the way out.  Every
+        other quantity (posts, angle span, reach) is y-based or depth-based
+        and is mirror-invariant.  Default True preserves the legacy call
+        for callers that do not know the direction.
         
         Returns a dict with:
             start_x:  GK's distance from goal line (0 = on the line, 6 = off line)
@@ -11174,6 +11581,10 @@ class GoalkeeperEngine:
             reach: Effective reach radius in meters (height + jumping based)
         """
         import math
+
+        # Canonical frame: the attacked goal is always the right-hand one.
+        if not attacks_right:
+            ball_x = 105.0 - ball_x
         
         # Goal post y-coordinates (inner edges at 30.34 and 37.66)
         POST_LEFT = 30.34
@@ -11259,7 +11670,7 @@ class GoalkeeperEngine:
             'angle_span': round(angle_span, 1),
             'reaction_time': round(reaction_time, 2),
             'reach': round(reach, 2),
-            'gk_x': round(gk_x, 1),
+            'gk_x': round(gk_x if attacks_right else 105.0 - gk_x, 1),
         }
 
     @staticmethod
@@ -11414,7 +11825,7 @@ class GoalkeeperEngine:
         return action, height
 
     @staticmethod
-    def evaluate_save(xg: float, shooter_quality: float, shot_x: float, shot_y: float, gk, last_ball_x: float, last_ball_y: float):
+    def evaluate_save(xg: float, shooter_quality: float, shot_x: float, shot_y: float, gk, last_ball_x: float, last_ball_y: float, attacks_right: bool = True):
         """
         Advanced GK engine replacing flat xG evaluation.
         
@@ -11432,10 +11843,17 @@ class GoalkeeperEngine:
             is_goal = random.random() < effective_prob
             return is_goal, {"start_x": None}
         
-        positioning = GoalkeeperEngine._get_gk_positioning(gk, last_ball_x, last_ball_y)
-        
-        # Compute save multiplier
-        save_mult = GoalkeeperEngine._is_shot_savable(gk, shot_x, shot_y, positioning)
+        positioning = GoalkeeperEngine._get_gk_positioning(
+            gk, last_ball_x, last_ball_y, attacks_right=attacks_right)
+
+        # Compute save multiplier.  The keeper saves the shot he READ, not
+        # the one that was struck: his read of the placement carries an error
+        # that shrinks with anticipation / positioning / composure /
+        # concentration.  Gate off -> the true target, byte-identical.
+        _read_y = shot_y
+        if _gk_read_on():
+            _read_y = shot_y + _gk_read_error(gk)
+        save_mult = GoalkeeperEngine._is_shot_savable(gk, shot_x, _read_y, positioning)
         
         # ── CONTINUOUS PHYSICS GATE (opt-in) ───────────────────────────
         # The positioning model above is a good one — it bisects the angle,

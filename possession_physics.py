@@ -1116,6 +1116,7 @@ class PossessionEpisode:
         blockers: Iterable[MovingPlayer] = (),
         attacks_right: bool = True,
         pressure_level: float = 0.0,
+        read_error_y: float = 0.0,
     ) -> ShotResolution:
         """Resolve a shot by trajectory vs keeper reach/dive timing.
 
@@ -1137,7 +1138,7 @@ class PossessionEpisode:
         
         resolution = resolve_shot(
             flight, goalkeeper, blockers, attacks_right=attacks_right,
-            sample_step=self.dt,
+            sample_step=self.dt, read_error_y=read_error_y,
         )
         
         # Trace the full 3D flight on the shared clock

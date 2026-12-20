@@ -1,3 +1,322 @@
+## LINE-BREAK DELIVERY: THE BALL NOW GOES OVER THE LINE (2026-12-20)
+
+The first lever after six shape/valuation arms that acts on the BALL rather
+than on standing positions. `attacking_matrix` rule 7b (`LINE_BREAK`, default
+ON, `PLOFA_LINE_BREAK=0` restores the old path): once rules 1-7 have declined
+the ball, a final-third receiver (ax >= 70) at least 15 m ahead of the carrier,
+with real separation (`freedom >= 0.30`) and a clean DELIVERY lane
+(`_delivery_lane >= 0.55`, i.e. no defender within 5 m to charge the kick
+down) is played to. Selection is delivery quality x forwardness x freedom.
+
+Why it works where the earlier arms did not: rule 8 measures every candidate on
+the GROUND lane, and one defender standing on the segment zeroes it, so the
+recycle rule could never see a runner who must be reached by a lofted ball.
+The calibration match (seed 123) sized it before it was written: 193 of 1,155
+decisions had a final-third receiver, 75 with a >= 15 m lead (35 of them the
+striker), and in every one the short game had no accepted forward option.
+
+`event_chain` treats it as a deliberate delivery: the wide-combination short
+game may not swallow it (`_is_line_break` guard) and it is forced to a lofted
+ball (`long_intent = True`) so the aerial race resolves it instead of a
+defender standing on the ground segment intercepting it.
+
+One-match wiring check (not a gate; seed 123, Hartwell/Oxton, `--full`
+equivalent, one process):
+
+| arm | score | ST receptions | ST median receive x | line-break passes |
+|---|---|---|---|---|
+| LINE_BREAK=0, PIN=0 | 0-3 | 91 | 51.4 | 0 |
+| LINE_BREAK=1, PIN=1 | 2-2 | 134 | 50.7 | 67 (25 to ST) |
+
+Honest reading: the rule fires (67 of 1,155 decisions, 5.8 %) and gets the ball
+to the striker 47 % more often, but the MEDIAN receive x did not move in that
+match (51.4 -> 50.7) - most ST receptions are still other passes, so depth of
+reception is NOT demonstrated at n=1. What is demonstrated is that the rule is
+live, bounded and not spam. Pinned by
+`tests/test_attacking_matrix.py::test_line_break_delivery_over_a_blocked_ground_lane`
+(fires over a blocked ground lane; flag off restores the old choice).
+
+`PLOFA_STRIKER_PIN` is now ON by owner decision (2026-12-20) so there is a
+striker on the last line for the delivery to find; the pin's own 7-seed gate
+below still stands as its measured cost (goals 3.86 -> 2.0), and
+`PLOFA_STRIKER_PIN=0` reverts it.
+
+## THE STRIKER PIN: THE STRIKER HELD THE LINE, THE BALL DID NOT FOLLOW (2026-12-20)
+
+Sixth and last shape/valuation attempt at the ST-CB receive spread (target
+>= 25 m; base 2.1 m). `PLOFA_STRIKER_PIN` (gate verdict: OFF; now ON by owner
+decision, see above) floors the striker's
+in-possession target at the second-last opponent minus 1 m, after the
+hold-up/drop-to-link steer (`hold_up_target = ball_x - 6`) and before the
+constraints, with a run-speed floor (`STRIKER_PIN_SPEED_FLOOR = 0.72`) so he
+actually arrives. Out of possession untouched; y untouched; 12 pins in
+`tests/test_striker_pin.py`.
+
+The target-only version did nothing (binding 37 % of ST ticks, but receive x
+51.0 -> 51.1) because the role jog (~1.8 m/s) covers ~20 m in a possession.
+With the speed floor the body obeys: in-possession median x **81.6 m**, 53 %
+of ticks within 3 m of the line, binding 70 %. The BALL still does not:
+
+| 7 seeds, `--full`, one process/match | pin0 | pin1 |
+|---|---|---|
+| ST receive x | 51.0 | 51.7 |
+| ST-CB receive spread | 2.1 | **2.7** (target >= 25) |
+| CB / LB receive x | 48.9 / 52.6 | 49.0 / **37.3** |
+| goals per match (both) | 3.86 | **2.0** |
+| shots / xG | 23.9 / 2.77 | 22.9 / 2.58 |
+| paired GD | - | 5 up / 2 down, net +3 |
+
+In the same pinned match, 85 % of the striker's completed receptions end below
+x = 70 (median 53.2): the team does not pass to a man 30 m from the carrier.
+The lever also costs the short build-up (LB receive x -15.3 m, CB standing x
+-5.4 m) and takes goals below the band, so **keep OFF**. Recorded:
+`docs/STRIKER_PIN_2026-12-20.md`, gate `brains_v9/_gate_striker_pin_speed`.
+
+Conclusion after six arms (ladder additive, ladder base-target, three lines
+v1/v2, striker pin, forward delivery lane): the ST-CB receive spread is a
+DELIVERY / progression problem. Standing shape moves standing positions and
+can move goals conceded, but the ball keeps being distributed among the men
+near it; any next attempt must act on the far forward ball (or on progression)
+and be gated on the same receive-x table.
+
+## LEADING GAME-STATE SUBS FELL THROUGH INTO THE LEVEL BRANCH (2026-12-20)
+
+Question: why did Pearls substitute Perćy Luka at 55' while leading 2-1 vs
+Club Chovers (`reason: game_state`)? The substitution branch chain in
+`squad_manager.SubstitutionController.process_minute` was:
+
+    if goal_diff < 0: ...
+    elif goal_diff > 0 and minute >= SUB_PROTECT_LEAD_MINUTE: ...
+    else:  # LEVEL ON THE SCORE
+
+A leading team before `SUB_PROTECT_LEAD_MINUTE` (60') failed the `elif` on the
+MINUTE term and fell into the LEVEL branch, so the explicit "no protective
+change before 60'" gate was bypassed. The level branch picked the most drained
+non-GK (`_pick_most_drained`) - at 55' that was Luka (63.2% at exit, after a
+goal and 32 passes) - and `_pick_fresh_sub` brought on Ashton Bee.
+
+Measured over all 131 stored `plofa_output` matches (891 substitution rows):
+
+| leading game_state subs | count |
+|---|---|
+| before 60' (bug path) | **47** |
+| at/after 60' | 10 (57 leading total) |
+
+Pearls' 46', 55' and 56' game_state changes were all leading-before-60, spending
+all three windows by 56'. Fix: `lead_gate_open = (goal_diff <= 0 or minute >=
+SUB_PROTECT_LEAD_MINUTE)` moved into the outer condition and the branch is now
+`elif goal_diff > 0` (no minute clause), so `else` is truly level.
+`tests/test_sub_quality.py::TestProtectLeadGate` pins: leading 55' refused even
+when the upgrade trigger is true, leading 60' still acts, level 55' still acts.
+`tests/test_sub_quality.py`: 81 passed.
+
+## DEFENDERS AND KEEPERS NOW READ THE GAME WITH THEIR OWN EYES (2026-12-18)
+
+The on-ball seam got honest eyes first (`ball_vision`, `onball_vision`). The
+defensive side still had an omniscient shortcut: `ThreatEngine.danger_at(team)`
+knows the TRUE ball x/y, so a 67-rated centre-back and a 90-rated one read the
+same number, and the threat engine effectively chose when they panicked and
+hacked the ball away. `defensive_vision.py` replaces that with a per-player
+read.
+
+### 1. The read (`defensive_vision.perceive_defensive_threat`)
+
+* **Own eyes** via the existing `ball_vision.perceive_ball` stack: role FOV
+  cone, scan cadence, head turn toward the LAST-KNOWN ball, peripheral
+  glimpse, fatigue. The defender's own team direction is passed
+  (`position_engine.team_attacks_right`), so facing and threat mirror for both
+  ends.
+* **Own football brain**: `read_rating(player)` = 65% defending group
+  (tackling/marking/interceptions/blocking/clearances), 27% mental reading
+  (anticipation/decisions/positioning/composure/concentration/geometric
+  awareness/vision), 8% aerial dominance. Keepers: 65% keeper group
+  (positioning/sweeping/reflexes/handling/communication/diving/aerial) + 35%
+  mental. This rating sets the read error (`dna_sigma`), the panic multiplier
+  and the calibration of uncertain danger, so 90/80/67-rated men genuinely
+  read differently.
+* **Contact knowledge**: a ball within 2 m of the defender is known exactly
+  (the same guard `_facing_angle` uses). Without it a man clearing a ball
+  behind his shoulder was modelled blind and under-reacted in his own box.
+* Graceful degradation to the true ball whenever geometry/DNA is missing.
+
+`PLOFA_DEF_VISION=0` restores the byte-identical legacy engine (verified: seed
+123 reproduces the old timeline exactly, clearance counts and metadata alike).
+
+### 2. Where it is wired (`match_engine.py`)
+
+`_perceived_danger` feeds the contest, direct-clearance, deep-recovery and
+second-ball sites. The defender's believed danger now drives
+
+* the action weights (`_def_action_choice`), and the action-brain sensors'
+  ball coordinates are the PERCEIVED ones;
+* the panic multiplier the clearance outcome formulas already consumed.
+
+The ATTEMPT is deliberately not belief-gated (owner's split, 2026-12-18):
+`_attempt_danger` keys the deep-recovery and second-ball attempt
+probabilities to the MATERIAL situation, because an attacking side creating a
+real chance must really force a response. The belief still chooses WHICH act
+and how well it is executed. `PLOFA_DEF_MATERIAL_ATTEMPT=0` restores the pure
+own-eyes attempt arm for A/B work. A calm read also withdraws the hardcoded
+`"clearance"` fallback. Each clearance carries `def_read_rating`,
+`def_read_quality`, `def_seen`, `def_certainty`, `def_perceived_x/y`,
+`def_danger`, `def_panic_mult`.
+
+### 3. Mental clearance zones and throw-ins (`event_chain.py`)
+
+`clearance_target(player, own_goal_x, danger, ball_y)` turns the read into a
+chosen zone: high danger -> the nearest touchline (a throw-in relieves the box
+and there is no second ball in Zone 14); low danger -> upfield, steered into
+the channels for a counter. `_clearance_destination` consumes it for the
+landing point and metadata (`zone_target`, `touchline_y`, `touchline_prob`,
+`read_rating`), and a hurried clearance under real pressure can slice
+straight into touch.
+
+### 4. Keeper
+
+`_gk_danger_level` now takes the keeper's own read (eyes + keeper DNA) when a
+match clock is available; `GoalkeeperEngine._get_gk_positioning` was written
+for the right-hand goal only and is now mirrored for the left one
+(`evaluate_save(..., attacks_right=...)`, gated so the legacy call is
+unchanged). `_is_shot_savable` was already orientation-free.
+
+### 5. Individual press decision (`PLOFA_PRESS_READ`, default ON)
+
+`defensive_vision.press_readiness(player)` turns DNA into a 0-1 press
+propensity: work rate and aggression (the will), anticipation / decisions /
+concentration (the timing), stamina and acceleration (the legs), high-press
+tendency (the habit). It is wired at the two places where the team used to roll
+ONE coin for eleven:
+
+* `match_engine._offball_move_player` - the chase burst probability is the
+  role prior x team commitment x the individual's readiness (the evolved
+  off-ball brain still wins when it is wired);
+* `event_chain` possession press - `_individual_press` gives each defender his
+  own propensity from his real distance to the carrier, his readiness, how
+  DANGEROUS the carrier actually is (`threat_engine.assess` against the
+  defending team's own goal), his RESPONSIBILITY (the nearest man leads; a
+  second man contains at 0.40 unless the carrier is dangerous, then 0.65) and
+  a goal-side bonus (pressing from behind the play is a foul risk). The
+  team's zone and press-intensity commitment still scale everyone, and the
+  presser is drawn by those weights rather than a role table. The team owns
+  the VOLUME; the weights only choose WHO commits.
+
+  Measured ledger for this lever: the first readiness-only version raised
+  presses 350 -> 402 over 7 seeds with tackles +5.7 and throw-ins +2.3, but no
+  outcome gain. Adding danger/responsibility to the volume as well then cut
+  presses 357 -> 319 and worsened home GD -1.80 -> -3.20 (5 seeds, 4/5 worse),
+  so the weights were normalized back to a WHO-only role: over 3 seeds the
+  press count is now level (363 -> 366) with tackles won +4.3, interceptions
+  -7.3, clearances -3.0, throw-ins -1.3 and home GD -0.33 (2 better / 1 worse).
+  No outcome gain is demonstrated at n=3; the volume defect is fixed.
+
+### 6. Keeper shot read (`PLOFA_GK_READ`, default ON)
+
+`_gk_read_skill(gk)` = anticipation 35%, keeper positioning 25%, composure
+20%, concentration 20%. It replaces the keeper's fixed 0.65 m commitment error
+in `_gk_shot_motion` with `0.30 + 1.25 * (1 - skill)` (elite ~0.4 m, weak ~0.8
+m), and in `evaluate_save` the save multiplier is computed on the shot target
+the keeper READ, with error `0.25 + 1.10 * (1 - skill)`, instead of the true
+target. The same read error is passed into `resolve_shot` (optional
+`read_error_y`, default 0.0) for open-play and direct free kicks, so the
+keeper's in-flight shading toward the shot is a read, not the true target.
+`_is_shot_savable` itself is unchanged.
+
+### 7. Penalty keeper plan (`PLOFA_GK_PENALTY_PLAN`, default ON)
+
+`_penalty_chain` used to be one flat roll: `0.60 + 0.30 * penalty_taking -
+0.05 * gk_reflexes`, with the aim point computed as metadata only. Now the
+keeper forms a belief and commits:
+
+* **Prior** over goal thirds (low-y / centre / high-y) from what he can see
+  before the kick: the taker's preferred foot (a right-footer opens the ball to
+  one side more often), his penalty technique, and his composure (a nervous
+  taker goes down the middle more).
+* **Read noise** `sigma = 1.70 * (1 - _gk_read_skill)`: an elite keeper trusts
+  the prior, a weak one guesses. The belief is the argmax of the noisy prior,
+  and his confidence is its softmax share.
+* **Commitment + reach**: his `_moving_player` dive envelope (reach, dive
+  speed, reaction time) is compared with the REAL aim point from
+  `aim_penalty_placement` and the flight time. A correct side inside reach is
+  a strong save; the wrong side is a goal; staying central covers a central
+  kick. A great taker still beats a correct read (`* (1 - 0.30 q)`), and a
+  slow dive against a fast penalty loses 45%.
+* Every penalty on this path stamps `keeper_plan` (`taker_side`,
+  `keeper_belief`, `keeper_confidence`, `keeper_read_skill`,
+  `reach_margin_m`, `dive_time_s`, `flight_s`, `save_prob`).
+
+Calibration: 2000 penalties with a real squad at `random.seed(1234)` convert
+**80.9%** (legacy flat roll ~77.5%, real football ~75-80%). The keeper's belief
+is correct on ~48% of kicks. Gate off -> the legacy roll, byte-identical.
+
+Identity: with `PLOFA_DEF_VISION=0 PLOFA_PRESS_READ=0 PLOFA_GK_READ=0
+PLOFA_GK_PENALTY_PLAN=0`, seed 123 reproduces the baseline timeline exactly
+(0-3, 29 shots, THROW_IN 2, CLEARANCE 19).
+
+Paired 7-seed A/B (`tools/diag/_gate_press_gk.py`, one process per match,
+`PLOFA_DEF_VISION=1` held in every arm, arms base / press / gk):
+
+| metric | base | press | gk |
+|---|---|---|---|
+| PRESS | 350.1 | **402.3** (6/7 up) | 348.9 |
+| TACKLE_WON | 15.1 | **20.9** (6/7 up) | 15.7 |
+| CLEARANCE | 17.0 | **20.6** (6/7 up) | 16.6 |
+| THROW_IN | 4.7 | **7.0** (6/7 up) | 4.6 |
+| xG (both) | 1.49 | 1.72 (5/7 up) | 1.59 |
+| SAVE | 7.43 | 7.86 | 8.86 (2 up, 5 level) |
+| goals | 2.71 | 3.00 (3 up / 2 down) | 2.29 (1 up / 1 down / 5 level) |
+| home GD | -2.14 | -1.57 (3 up / 3 down) | -2.00 |
+
+Honest read: the press arm is a real structural change - engagement volume,
+tackles, clearances and throw-ins all rise on 6 of 7 seeds - but there is no
+outcome gain (goals and goal difference split). The keeper arm is nearly inert
+at match level: 5 of 7 seeds are unchanged on every outcome, saves move on 2,
+and the average keeper's read error (~0.6 m) is close to the fixed 0.65 m it
+replaced, so its DNA spread is a unit-level fact, not a demonstrated match
+gain. `PRESS_SUCCESS` is never emitted by the engine (always 0), so press
+QUALITY is still unmeasured; tackles won is the proxy.
+
+
+
+### Measured A/B - defensive read (3 seeds, one process per match, `tools/diag/_diag_def_vision_probe.py`)
+
+| seed | arm | score | shots | xG | THROW_IN | CLEARANCE | touchline |
+|---|---|---|---|---|---|---|---|
+| 123 | off | 0-3 | 29 | 0.52/0.88 | 2 | 19 | 2 |
+| 123 | **on** | 0-2 | 14 | 0.11/0.46 | **4** | 14 | **4** |
+| 223 | off | 0-3 | 34 | 0.32/2.58 | 1 | 21 | 2 |
+| 223 | **on** | 0-1 | 26 | 0.12/1.49 | **5** | 20 | **5** |
+| 323 | off | 2-4 | 33 | 0.0/2.52 | 5 | 18 | 5 |
+| 323 | **on** | 1-5 | 33 | 0.08/1.64 | **6** | 20 | **8** |
+
+With the material-attempt split, clearance volume is restored (54 vs 58 in
+aggregate) and throw-ins rise on ALL THREE seeds: 15 vs 8, touchline
+clearances 17 vs 9. Shots fell 96 -> 73 and goals rose 12 -> 15 over the three
+matches. n=3: these are directions, not a gate.
+
+### What is NOT claimed
+
+* **Throw-in volume is not solved.** Clearances alone cap out around 10-20 a
+  match; real matches have ~40+, most of them from passes, tackles and
+  deflections running out of play, paths this engine does not model. The
+  mental target now doubles the touchline SHARE of clearances
+  (9/58 = 15.5% -> 17/54 = 31.5%, throw-ins 8 -> 15 over 3 seeds); it does not
+  make throw-in counts realistic.
+* The 3-seed shot/goal changes are not a validated defensive improvement.
+* The keeper mirror is a correctness fix with unit coverage, not a
+  match-level gain.
+* Brain-loaded tests (`tests/test_football_brain.py::test_def_action_choice_heuristic_fallback`)
+  and three `test_preservation_properties` cases fail on this working tree
+  with the gate OFF too - pre-existing, unrelated to this work.
+
+### Files
+
+`defensive_vision.py` (new), `match_engine.py` (`_def_vision_read`,
+`_perceived_danger`, the four sites, `def_read_meta`), `event_chain.py`
+(`DefensiveChain.generate`, `_clearance_destination`, `_gk_danger_level`,
+`_pick_gk_distribution`, `GoalkeeperEngine._get_gk_positioning`,
+`evaluate_save`, cross clearance own-goal orientation),
+`tests/test_defensive_vision.py` (16 tests), `tools/diag/_diag_def_vision_probe.py`.
+
 ## v9 BRAINS PROMOTED (2026-12-17) - A USER-DIRECTED OVERRIDE, NOT A GATE PASS
 
 The v9b set (39-match corpus, fixed teacher, 180 epochs, 57-d situational) is now
@@ -266,8 +585,10 @@ cosmetic.
 `auto_run_match.py` (matchday boundary), `tests/test_player_learning.py`
 (36 tests), `docs/CONTINUOUS_LEARNING_2026-12-15.md` (the full design).
 
-**OFF by default**: `PLOFA_PLAYER_LEARNING=1` arms it; unset means no learner
-is created and the decision path is byte-identical. `brains/` is never touched.
+**ON by default since 2026-12-19** (owner decision): the learner is created,
+hydrated, updated, rehearsed and persisted. `PLOFA_PLAYER_LEARNING=0` disarms
+it; the no-op guard is `armed()` in `player_learning.py`, and the seam, the
+match runner and the season runner all read the same variable. `brains/` is never touched.
 
 ## ON-BALL VISION: THE RECEIVER WAS OMNISCIENT (2026-12-11)
 

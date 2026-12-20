@@ -55,9 +55,10 @@ from exporter import PLOFAExporter
 from referee_pool import RefereeManager
 
 
-#: Continuous learning (per-player habit layer).  OFF by default; the seam
-#: itself also checks the variable, so this only avoids the bookkeeping.
-PLAYER_LEARNING = os.environ.get("PLOFA_PLAYER_LEARNING", "") == "1"
+#: Continuous learning (per-player habit layer).  ON by default since
+#: 2026-12-19; PLOFA_PLAYER_LEARNING=0 disarms.  The seam itself also checks
+#: the variable, so this only avoids the bookkeeping.
+PLAYER_LEARNING = os.environ.get("PLOFA_PLAYER_LEARNING", "1") != "0"
 
 
 # ─────────────────────────────────────────────
@@ -1187,8 +1188,8 @@ class LeagueRunner:
             # Continuous learning (habit layer): hydrate every player's
             # adapter from the season store so last matchday's learning is on
             # the pitch, and clear the registry first so a fixture never
-            # inherits another fixture's squad.  OFF unless
-            # PLOFA_PLAYER_LEARNING=1.
+            # inherits another fixture's squad.  ON by default since
+            # 2026-12-19; PLOFA_PLAYER_LEARNING=0 disarms.
             learning_on = False
             if PLAYER_LEARNING:
                 import player_learning as _player_learning

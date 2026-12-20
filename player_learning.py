@@ -79,7 +79,8 @@ TWO TIMESCALES INSIDE THE LAYER
 
 OFF BY DEFAULT
 --------------
-Everything here is gated on ``PLOFA_PLAYER_LEARNING=1`` at the decision
+Everything here is gated on ``PLOFA_PLAYER_LEARNING`` (ON by default since
+2026-12-19, ``=0`` disarms) at the decision
 seam (``situational_decision``).  With the variable unset nothing in this
 module runs and the decision path is byte-identical to the shipped one.
 ``PLOFA_LEARNING_TRACE=1`` records every staged decision for A/B probes.
@@ -197,8 +198,12 @@ def intent_labels() -> Tuple[str, ...]:
 
 
 def armed() -> bool:
-    """The plasticity layer is opt-in, like every other seam in this repo."""
-    return os.environ.get("PLOFA_PLAYER_LEARNING", "") == "1"
+    """The plasticity layer is ON by default since 2026-12-19.
+
+    ``PLOFA_PLAYER_LEARNING=0`` disarms it and restores the byte-identical
+    pre-learning decision path.
+    """
+    return os.environ.get("PLOFA_PLAYER_LEARNING", "1") != "0"
 
 
 def context_features(state: Any) -> np.ndarray:

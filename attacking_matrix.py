@@ -264,6 +264,43 @@ PRESSURE_DIST = 1.5
 # Network split: teammates < 15m are "close" (recycle/progress), ≥ 15m "far".
 CLOSE_NETWORK_M = 15.0
 
+# ── FORWARD DELIVERY LANE (2026-12-20, OFF by default) ────────────────
+# Measured by tools/diag/_diag_value_decomp.py (seed 123, 1,243 option sets):
+# a FAR forward option (target > 15 m ahead of the carrier) exists on only
+# 25 % of decisions, and clearing its GROUND lane is worth 0.13 of its 0.18
+# value gap -- after that counterfactual it would OUTVALUE the best option.
+# Most are not fully lane-zeroed (21 %), they are PARTIALLY obstructed, so
+# the ground corridor underestimate is the binding constraint, not the
+# weight balance. A long ball to a runner is lofted over the line, so price
+# it on the DELIVERY lane (only a man close enough to charge the kick down
+# blocks it) exactly as the cross and switch options already do.
+#   PLOFA_FWD_DELIVERY=1  arms it for A/B work; unset/0 is byte-identical.
+FWD_DELIVERY = os.environ.get("PLOFA_FWD_DELIVERY", "0") in ("1", "true", "True")
+FWD_DELIVERY_MIN_M = 15.0
+_FWD_DELIVERY_PROBE = {"options": 0, "armed": 0, "lane_gain_x1000": 0}
+
+# ── LINE-BREAK DELIVERY (2026-12-20, ON by default) ──────────────────
+# The recycle rule (8) measures every candidate on the GROUND lane and a
+# value margin over the best close option, so a free final-third receiver
+# whose ball must be lofted over the line (ground lane zeroed by a defender
+# standing on the segment) is never chosen, and 58 % of decisions fall through
+# to the best close ball.  Measured over one seed-123 match at the same
+# decision point: a final-third receiver existed on 193 of 1,155 decisions,
+# 75 with a real lead (>= 15 m) and real separation - 35 of them the striker,
+# with the short game already having no accepted forward option.  This rule
+# turns those into the ball the possession side is missing: the ball over the
+# line to a free man in the final third, gated on the DELIVERY lane (only a
+# defender close enough to charge the kick down blocks it), receiver separation
+# and a genuine lead.  It only runs once rules 1-7 have declined the ball, so
+# a good short progressive pass, a switch, a shot or the press-escape to the
+# keeper all keep priority.  `PLOFA_LINE_BREAK=0` restores the old path.
+LINE_BREAK = os.environ.get("PLOFA_LINE_BREAK", "1") in ("1", "true", "True")
+LINE_BREAK_MIN_X = 70.0          # receiver in the final third (105 m frame)
+LINE_BREAK_MIN_LEAD = 15.0       # and at least this far ahead of the carrier
+LINE_BREAK_MIN_FREEDOM = 0.30    # nearest defender >= 1.6 m (not smothered)
+LINE_BREAK_MIN_DELIVERY = 0.55   # delivery lane clean enough to play
+_LINE_BREAK_PROBE = {"candidates": 0, "fired": 0, "st": 0}
+
 # ── SWITCH OF PLAY (2026-12-10) ──────────────────────────────────────
 # A switch is a deliberately LONG, LATERAL delivery over the block. Below
 # the distance/lateral floor it is an ordinary lateral square ball and must
@@ -926,7 +963,13 @@ class AttackingMatrix:
             # support term (freedom) raised to 0.45 so the ball circulates
             # more before trying the killer ball — still progressive, just
             # not direct-on-touch.
-            value = lane * (W["w_progress"] * progress + W["w_freedom"] * freedom + W["w_depth"] * depth + same_flank_bonus + winger_flank_bonus + midfield_coverage_bonus + false_nine_bonus + wide_push_bonus)
+            _core = (W["w_progress"] * progress
+                     + W["w_freedom"] * freedom
+                     + W["w_depth"] * depth
+                     + same_flank_bonus + winger_flank_bonus
+                     + midfield_coverage_bonus + false_nine_bonus
+                     + wide_push_bonus)
+            value = lane * _core
             # ── THE CROSS OPTION (2026-12-04) ────────────────────────
             # A wide carrier in the attacking half aiming INTO the box is
             # delivering a cross, and a cross is lofted: the ground `lane`
@@ -943,16 +986,26 @@ class AttackingMatrix:
             )
             if cross_opt:
                 _lane_used = _delivery_lane(x, y, defenders, position_engine)
-                value = _lane_used * (
-                    W["w_progress"] * progress
-                    + W["w_freedom"] * freedom
-                    + W["w_depth"] * depth
-                    + same_flank_bonus + winger_flank_bonus
-                    + midfield_coverage_bonus + false_nine_bonus
-                    + wide_push_bonus
-                    + W["w_cross_option"])
+                value = _lane_used * (_core + W["w_cross_option"])
             else:
                 _lane_used = lane
+            # ── FORWARD DELIVERY LANE (2026-12-20, OFF by default) ──
+            # Price a FAR forward option on the delivery lane, like a cross:
+            # a runner 15 m+ ahead is reached by a lofted/driven ball over the
+            # line, and the ground corridor zeroes the option as soon as any
+            # defender stands on the segment. Only the man who can charge the
+            # kick down blocks a delivery. Identity when disarmed.
+            if FWD_DELIVERY and not cross_opt:
+                _lead = (tx - x) if attacks_right else (x - tx)
+                _FWD_DELIVERY_PROBE["options"] += 1
+                if _lead > FWD_DELIVERY_MIN_M:
+                    _fwd_lane = _delivery_lane(x, y, defenders, position_engine)
+                    if _fwd_lane > _lane_used:
+                        _FWD_DELIVERY_PROBE["armed"] += 1
+                        _FWD_DELIVERY_PROBE["lane_gain_x1000"] += int(
+                            (_fwd_lane - _lane_used) * _core * 1000)
+                        _lane_used = _fwd_lane
+                        value = _fwd_lane * _core
             # ── CREATOR-HUB EXPERIMENT (env-gated, OFF by default) ──
             # Applied only to a receiver already in the ATTACKING THIRD, so
             # build-up circulation and recycling stay byte-identical when the
@@ -1010,14 +1063,7 @@ class AttackingMatrix:
                     ELLIPSE_COMPOSE_FLOOR + (1.0 - ELLIPSE_COMPOSE_FLOOR) * ellipse,
                 )
                 value = _switch_lane * (
-                    W["w_progress"] * progress
-                    + W["w_freedom"] * freedom
-                    + W["w_depth"] * depth
-                    + same_flank_bonus + winger_flank_bonus
-                    + midfield_coverage_bonus + false_nine_bonus
-                    + wide_push_bonus
-                    + W["w_switch_option"]
-                ) * _switch_ellipse
+                    _core + W["w_switch_option"]) * _switch_ellipse
 
             opts.append(_Option(
                 target=tm, lane=lane, progress=progress, freedom=freedom,
@@ -1322,6 +1368,44 @@ class AttackingMatrix:
             )
             if gk_opt is not None:
                 return _pass(gk_opt, "RECYCLE_PASS", "back_to_keeper_under_pressure")
+
+        # 7b. LINE-BREAK DELIVERY — the ball over the line into the final
+        # third (2026-12-20).  Rules 1-7 have declined the ball: there is no
+        # shot, counter, clean build-up pass, progressive close pass, switch
+        # or press-escape worth taking.  Rule 8 would then play the best
+        # close option (often backward) because a far receiver is measured on
+        # the GROUND lane, which a defender on the segment zeroes.  A ball
+        # lofted over the line to a free final-third receiver is how a
+        # possession side breaks that line: priced on the DELIVERY lane (only
+        # a man close enough to charge the kick down blocks it), requiring a
+        # real lead over the carrier, real separation from the nearest
+        # defender, and selection by delivery quality x forwardness.
+        if LINE_BREAK and far_opts:
+            _carrier_ax = x if attacks_right else 105.0 - x
+            _lb_best = None
+            _lb_score = 0.0
+            for _o in far_opts:
+                _tx, _ty = position_engine.get_position(_o.target.name)
+                _tax = _tx if attacks_right else 105.0 - _tx
+                if _tax < LINE_BREAK_MIN_X:
+                    continue
+                if _tax - _carrier_ax < LINE_BREAK_MIN_LEAD:
+                    continue
+                if _o.freedom < LINE_BREAK_MIN_FREEDOM:
+                    continue
+                _dl = _delivery_lane(x, y, defenders, position_engine)
+                if _dl < LINE_BREAK_MIN_DELIVERY:
+                    continue
+                _LINE_BREAK_PROBE["candidates"] += 1
+                _sc = _dl * (0.5 + 0.5 * _o.progress) * (0.5 + 0.5 * _o.freedom)
+                if _sc > _lb_score:
+                    _lb_score = _sc
+                    _lb_best = _o
+            if _lb_best is not None:
+                _LINE_BREAK_PROBE["fired"] += 1
+                if getattr(_lb_best.target, "position", "") in ("ST", "CF"):
+                    _LINE_BREAK_PROBE["st"] += 1
+                return _pass(_lb_best, "PROGRESSIVE_PASS", "line_break_delivery")
 
         # 8. RECYCLE — keep the ball through the best available option.
         target_opt = best_close if best_close is not None else best_far

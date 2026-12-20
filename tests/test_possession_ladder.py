@@ -11,6 +11,10 @@ The ladder is a CHAIN relative to the carrier, not a set of home posts:
    is taken from below.
 6. Hysteresis: the chain is held until the carrier moves 6 m.
 7. A real PositionEngine assigns every outfield man exactly once.
+8. Engine wiring: the ladder target IS the base in-possession shape target
+   (not a late blend), the per-tick cache follows `_offball_tick_seq` (the
+   match clock is constant inside a live window), and a disarmed ladder
+   leaves the shape target byte-identical.
 
 Run:  .venv\\Scripts\\python.exe -m pytest tests/test_possession_ladder.py -q
 """
@@ -175,3 +179,130 @@ def test_engine_chain_is_ordered(armed):
     cdm = max(by_pos["CDM"])
     cb = max(by_pos["CB"])
     assert st > cam > cdm > cb
+
+
+# ── 8. match-engine wiring (base target + per-tick cache) ───────────────
+
+def _match_engine():
+    from datetime import date
+    from match_engine import MatchEngine, MatchConfig
+
+    def _squad(team):
+        starters = [(f"{team} {pos} {i}", pos, specs, 26)
+                    for i, (pos, specs) in enumerate(ROLES)]
+        return SquadBuilder.build(team, starters)["starters"]
+
+    config = MatchConfig(home_team="Home FC", away_team="Away FC",
+                         match_date=date(2026, 9, 6), matchday=1)
+    profile = TeamProfile(name="Home FC", style=TeamStyle.BALANCED,
+                          playing_style=PlayingStyle.MIXED,
+                          intensity=Intensity.MEDIUM)
+    away_profile = TeamProfile(name="Away FC", style=TeamStyle.BALANCED,
+                               playing_style=PlayingStyle.MIXED,
+                               intensity=Intensity.MEDIUM)
+    eng = MatchEngine(config, profile, away_profile)
+    eng.set_squad("Home FC", _squad("Home FC"))
+    eng.set_squad("Away FC", _squad("Away FC"))
+    return eng
+
+
+def _prep_engine(eng, ball_x=50.0, ball_y=34.0):
+    pe = eng.position_engine
+    eng.state.match_clock_s = 0.0
+    eng.state.last_ball_x = ball_x
+    eng.state.last_ball_y = ball_y
+    eng.state.possession_team = "Home FC"
+    eng.state.cross_active = False
+    eng._ball_vx = eng._ball_vy = 0.0
+    eng._on_ball_this_minute = set()
+    eng._patrol = {}
+    eng._chase_state = {}
+    eng._minute_start_snapshot = {
+        n: (pe.states[n].current_x, pe.states[n].current_y)
+        for n in pe.team_rosters["Home FC"] + pe.team_rosters["Away FC"]}
+    eng._ladder_cache.clear()
+    eng._offball_tick_seq = 0
+    return pe
+
+
+def _mute_shape_preferences(eng, pe, monkeypatch):
+    monkeypatch.setattr(eng, "_striker_runs", lambda *a, **k: {})
+    monkeypatch.setattr(eng, "_rest_defence_violator", lambda *a, **k: None)
+    monkeypatch.setattr(eng, "_striker_press_targets", lambda *a, **k: {})
+    monkeypatch.setattr(pe, "depth_home_anchor_blend", lambda *a, **k: 0.0)
+    monkeypatch.setattr(pe, "wide_stretch_blend", lambda *a, **k: 0.0)
+    for meth in ("box_occupation", "midfielder_triangle_support",
+                 "backline_build_up_support", "backline_spread_pressure",
+                 "cover_target", "screen_target"):
+        monkeypatch.setattr(pe, meth, lambda *a, **k: {})
+    monkeypatch.setattr(pe, "live_spacing_redirect",
+                        lambda team, cx, cy, tx, ty: (tx, ty))
+
+
+def test_ladder_cache_tracks_offball_tick_not_frozen_clock(armed):
+    """match_clock_s is constant through `_offball_run_ticks`; the ladder
+    targets must still follow the ball tick by tick."""
+    eng = _match_engine()
+    pe = _prep_engine(eng)
+    eng._offball_tick_seq = 1
+    eng.state.match_clock_s = 12.0
+    first = eng._possession_ladder_targets("Home FC", 50.0, 34.0)
+    cb = next(n for n in pe.team_rosters["Home FC"]
+              if pe.states[n].position == "CB")
+    assert cb in first
+    eng._offball_tick_seq = 2
+    second = eng._possession_ladder_targets("Home FC", 60.0, 34.0)
+    assert eng.state.match_clock_s == 12.0
+    attacks_right = pe.team_attacks_right.get("Home FC", True)
+    moved = 10.0 if attacks_right else -10.0
+    assert second[cb][1] == pytest.approx(first[cb][1] + moved)
+
+
+def test_ladder_target_is_the_base_in_possession_shape(armed, monkeypatch):
+    eng = _match_engine()
+    pe = _prep_engine(eng)
+    _mute_shape_preferences(eng, pe, monkeypatch)
+    cm = next(n for n in pe.team_rosters["Home FC"]
+              if pe.states[n].position == "CM")
+    st = pe.states[cm]
+    st.current_x, st.current_y = 50.0, 34.0
+    captured = {}
+
+    def _cap(team, pname, tx, ty):
+        captured["tx"], captured["ty"] = tx, ty
+        return tx, ty
+
+    monkeypatch.setattr(pe, "separated_target", _cap)
+    eng._offball_tick_seq = 7
+    entry = eng._possession_ladder_targets("Home FC", 50.0, 34.0)[cm]
+    eng._offball_move_player(cm, "Home FC", 50.0, 34.0, True, 0.0, "", 0.1)
+    assert captured["tx"] == pytest.approx(entry[1])
+    assert captured["ty"] == pytest.approx(entry[2])
+    # It is the base target, not a 0.55 blend from the formation anchor.
+    base_x = st.home_x + (50.0 - st.home_x) * 0.14
+    assert abs(entry[1] - base_x) > 1.0
+
+
+def test_offball_target_identity_when_ladder_is_disarmed(monkeypatch):
+    monkeypatch.setattr(PE, "POSSESSION_LADDER", False)
+    eng = _match_engine()
+    pe = _prep_engine(eng)
+    _mute_shape_preferences(eng, pe, monkeypatch)
+    cm = next(n for n in pe.team_rosters["Home FC"]
+              if pe.states[n].position == "CM")
+    st = pe.states[cm]
+    st.current_x, st.current_y = 50.0, 34.0
+    captured = {}
+
+    def _cap(team, pname, tx, ty):
+        captured["tx"], captured["ty"] = tx, ty
+        return tx, ty
+
+    monkeypatch.setattr(pe, "separated_target", _cap)
+    import match_engine as ME
+    fires_before = ME._LADDER_PROBE["fires"]
+    eng._offball_move_player(cm, "Home FC", 50.0, 34.0, True, 0.0, "", 0.1)
+    assert ME._LADDER_PROBE["fires"] == fires_before
+    ax, ay = st.home_x, st.home_y
+    assert captured["tx"] == pytest.approx(ax + (50.0 - ax) * 0.14)
+    assert captured["ty"] == pytest.approx(ay + (34.0 - ay) * 0.07)
