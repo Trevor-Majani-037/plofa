@@ -58,8 +58,8 @@ def _wing_block():
     return role_block(carrier, 55.0, 34.0, mates, defs, pe, True)
 
 
-def test_states_are_hidden_by_default(monkeypatch):
-    monkeypatch.delenv("PLOFA_PERCEIVED_STATES", raising=False)
+def test_states_can_be_disarmed(monkeypatch):
+    monkeypatch.setenv("PLOFA_PERCEIVED_STATES", "0")
     pe = _PerceivedEngine(_Eng(), {}, 7)
     assert not hasattr(pe, "states"), (
         "the proxy must look exactly like the old one when disarmed")

@@ -306,7 +306,7 @@ class _PerceivedEngine:
 
     @property
     def states(self):
-        """The actors' spatial states - OFF by default (2026-12-17).
+        """The actors' spatial states - ON by owner decision (2026-12-21).
 
         ``role_features._wing_block`` reads ``pe.states`` for the
         defender-prediction slots (marker approach speed / commitment) and
@@ -314,16 +314,15 @@ class _PerceivedEngine:
         8 of the 19 WING slots are ZERO both in the collected corpus and in
         live play: the shipped WING brains were trained with those inputs
         constant, and their weights never received a gradient from them.
-        Feeding real values now would change behaviour with untrained
-        weights - so this is armed only for the NEXT corpus collection:
+        Feeding real values now changes behaviour with untrained weights -
+        the owner has decided realism comes first:
 
-            PLOFA_PERCEIVED_STATES=1   collect -> retrain -> gate
+            PLOFA_PERCEIVED_STATES=0   restores the zero-slot behaviour
 
-        Unset (default) raises exactly as before, and `_wing_block`'s
-        try/except keeps the slots at zero - byte-identical play.
+        ``_wing_block``'s try/except keeps the slots at zero if this raises.
         """
         import os
-        if os.environ.get("PLOFA_PERCEIVED_STATES") != "1":
+        if os.environ.get("PLOFA_PERCEIVED_STATES", "1") == "0":
             raise AttributeError("perceived engine has no states")
         return getattr(self._engine, "states", {})
 
@@ -354,38 +353,115 @@ class _ActorRecall:
     y: float
     t: float        # match SECOND of the sighting (match_clock_s)
     sigma: float    # sighting noise (m)
+    vx: float = 0.0  # velocity at the sighting (m/s), if it was known
+    vy: float = 0.0
+    vel_known: bool = False
 
 
 # position_engine -> {observer name -> {target name -> recall}}
 _ACTOR_MEM: Any = weakref.WeakKeyDictionary()
-# The decision layer receives only an INTEGER match minute (GameState is an
-# Enum, not a clock), so sub-minute ages are unresolvable.  One minute step
-# plus a small margin is the finest honest window available: a recalled man
-# is "seen in the previous minute", not "two seconds ago".  This limitation
-# is exactly what the gate is measuring.
-_ACTOR_MEMORY_WINDOW_S = 65.0
+# Diagnostics only (no decision reads this): sightings recorded, men recalled
+# into the scene, and recalls refused because the trace was too old, so a
+# match can answer "is the memory actually live" without an outcome diff.
+ACTOR_MEMORY_PROBE: Dict[str, int] = {"recorded": 0, "recalled": 0,
+                                     "expired": 0}
+# How long a sighting stays usable.  With a seconds clock this is a real
+# working-memory horizon.  The horizon scales with the observer's vision and
+# anticipation (`_recall_window`): a good reader keeps the map longer.  A
+# recalled man is restored as last-seen position + expected motion, and the
+# error grows far slower when that motion was known.
+_ACTOR_MEMORY_WINDOW_S = 5.0
+_ACTOR_MEMORY_WINDOW_DNA_S = 6.0
+#: Position-error growth per second of age.  With a known velocity the
+#: prediction absorbs the motion and only acceleration/turning is left; with
+#: no velocity it is the old random walk.
+_ACTOR_MEMORY_GROW_PRED_MPS = 0.30
+_ACTOR_MEMORY_GROW_MPS = 0.75
+#: How long a constant-velocity extrapolation is trusted before it decays
+#: (a footballer changes direction; a 5 s straight-line guess is fiction).
+_ACTOR_MEMORY_PREDICT_TAU_S = 1.5
+
+
+def _recall_window(player: Any) -> float:
+    """Memory horizon in seconds, scaled by vision and anticipation."""
+    mental = getattr(getattr(player, "dna", None), "mental", None)
+    vision = max(0.0, min(100.0, float(getattr(mental, "vision", 60.0) or 0.0)))
+    antic = max(0.0, min(100.0, float(getattr(mental, "anticipation", 60.0) or 0.0)))
+    engagement = (vision + antic) / 200.0
+    return _ACTOR_MEMORY_WINDOW_S + _ACTOR_MEMORY_WINDOW_DNA_S * engagement
 
 
 def actor_memory_armed() -> bool:
-    """``PLOFA_ACTOR_MEMORY=1``.  OFF by default, like the facing seam."""
-    return os.environ.get("PLOFA_ACTOR_MEMORY", "") == "1"
+    """PLOFA_ACTOR_MEMORY: actors leave a decaying trace (ON by default).
+
+    Owner decision 2026-12-21: the vision pipeline should remember what it
+    saw, not just the ball.  ``PLOFA_ACTOR_MEMORY=0`` restores the no-trace
+    scene.  The trace only ever re-serves a man at his LAST-SEEN position with
+    an error that grows with age -- never the true one.
+    """
+    return os.environ.get("PLOFA_ACTOR_MEMORY", "1") != "0"
 
 
 def clear_actor_memory() -> None:
     _ACTOR_MEM.clear()
 
 
+def _memory_key(pe: Any) -> Any:
+    """The stable object actor memory is stored under.
+
+    ``perceive`` is often handed a PERCEIVED wrapper (``_PerceivedEngine`` from
+    this module, ``_OnballPerceivedPitch`` from onball_vision), and those are
+    rebuilt on every touch.  Keying memory on the wrapper therefore drops it
+    between decisions -- measured: zero recalls in a match even with the whole
+    squad passed in.  Unwrap to the real PositionEngine.
+    """
+    seen = set()
+    cur = pe
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        inner = getattr(cur, "_engine", None)
+        if inner is None:
+            break
+        cur = inner
+    return cur
+
+
 def _recall_for(pe: Any, observer: str) -> Dict[str, _ActorRecall]:
     try:
-        return _ACTOR_MEM.setdefault(pe, {}).setdefault(observer, {})
+        return _ACTOR_MEM.setdefault(
+            _memory_key(pe), {}).setdefault(observer, {})
     except (TypeError, AttributeError):
         return {}
+
+
+def _served_from_memory(engine: Any, name: str) -> bool:
+    """Was this actor's position served by a memory override, not by sight?
+
+    Recording such a sighting would refresh the timestamp of a memory from
+    the memory itself -- the trace would never age.  One level unwrap is
+    enough for both perceived wrappers.
+    """
+    inner = getattr(engine, "_engine", None)
+    overrides = getattr(inner, "_overrides", None)
+    return bool(overrides) and name in overrides
+
+
+def _actor_velocity(pe: Any, name: str):
+    """(vx, vy, known) of an actor at a sighting, from the real engine."""
+    try:
+        st = getattr(_memory_key(pe), "states", {}).get(name)
+        if st is None:
+            return 0.0, 0.0, False
+        return (float(getattr(st, "velocity_x", 0.0)),
+                float(getattr(st, "velocity_y", 0.0)), True)
+    except Exception:
+        return 0.0, 0.0, False
 
 
 def _actor_memory_update_and_inject(
     pe: Any, observer: str, now_s: float,
     input_lists: tuple, seen_lists: tuple, engine: Any,
-    seed: int, sigma: float,
+    seed: int, sigma: float, window_s: float = _ACTOR_MEMORY_WINDOW_S,
 ):
     """Record what was seen; briefly restore what was seen moments ago.
 
@@ -401,11 +477,16 @@ def _actor_memory_update_and_inject(
     # Record fresh sightings at their PERCEIVED (noisy) positions.
     for actor in mates_seen + defs_seen:
         name = getattr(actor, "name", "")
+        if _served_from_memory(engine, name):
+            continue
         try:
             px, py = engine.get_position(name)
         except Exception:
             continue
-        mem[name] = _ActorRecall(float(px), float(py), float(now_s), float(sigma))
+        vx, vy, vel_known = _actor_velocity(pe, name)
+        mem[name] = _ActorRecall(float(px), float(py), float(now_s),
+                                 float(sigma), vx, vy, vel_known)
+        ACTOR_MEMORY_PROBE["recorded"] += 1
 
     # Restore actors that just left the cone.
     overrides: Dict[str, tuple] = {}
@@ -419,16 +500,28 @@ def _actor_memory_update_and_inject(
             if rec is None:
                 continue
             age_s = float(now_s) - rec.t
-            if age_s <= 0.0 or age_s > _ACTOR_MEMORY_WINDOW_S:
+            if age_s <= 0.0 or age_s > window_s:
+                ACTOR_MEMORY_PROBE["expired"] += 1
                 continue
-            # Memory degrades with time and with how noisy the sighting was.
-            grow = rec.sigma + 0.75 * age_s
+            # Belief, not truth: last-seen position carried forward by the
+            # motion he had when last seen.  The extrapolation decays (a
+            # player turns), and the residual error grows with age.
+            if rec.vel_known:
+                grow = rec.sigma + _ACTOR_MEMORY_GROW_PRED_MPS * age_s
+                eff = _ACTOR_MEMORY_PREDICT_TAU_S * (
+                    1.0 - math.exp(-age_s / _ACTOR_MEMORY_PREDICT_TAU_S))
+                base_x = rec.x + rec.vx * eff
+                base_y = rec.y + rec.vy * eff
+            else:
+                grow = rec.sigma + _ACTOR_MEMORY_GROW_MPS * age_s
+                base_x, base_y = rec.x, rec.y
             ident = f"{observer}:{name}:recall:{now_s:.2f}:{int(cfg_seed(seed))}"
             rng = np.random.default_rng(
                 zlib.crc32(ident.encode("utf-8")) & 0xFFFFFFFF)
-            mx = rec.x + float(rng.normal(0.0, grow))
-            my = rec.y + float(rng.normal(0.0, grow))
+            mx = base_x + float(rng.normal(0.0, grow))
+            my = base_y + float(rng.normal(0.0, grow))
             overrides[name] = (mx, my)
+            ACTOR_MEMORY_PROBE["recalled"] += 1
             # Restore the ORIGINAL actor, never a proxy: scene lists flow
             # downstream into _build_decision and the engine's movement code,
             # which read player.dna.  A SimpleNamespace proxy crashes a match.
@@ -688,6 +781,7 @@ def perceive(
     return_scene: bool = False,
     facing: Optional[float] = None,
     clamp_facing: bool = False,
+    now_s: Optional[float] = None,
 ):
     """24-d PERCEIVED sensor vector.  Disabled -> exact v1 identity.
 
@@ -813,20 +907,24 @@ def perceive(
     # the scene with a position error that grows with staleness.  With the
     # switch off this function is not called and the scene is unchanged.
     if actor_memory_armed():
-        # Match MINUTE is quantised, so age derived from it is either 0 s or
-        # >= 6 s — a 4 s recall window would never fire.  The engine's clock
-        # in SECONDS is the honest time base; minute is the fallback for
-        # callers without one (tests, offline corpus).
-        try:
-            now_s = float(getattr(game_state, "match_clock_s", 0.0))
-        except (TypeError, ValueError):
-            now_s = 0.0
-        if now_s <= 0.0:
-            now_s = float(minute) * 60.0
+        # The honest time base is the match clock in SECONDS.  `minute` is
+        # quantised to whole minutes on the live path (GameState is an enum,
+        # not a clock), which makes every age either 0 s or 60 s -- useless
+        # for a working-memory horizon.  Callers that have the continuous
+        # clock pass it as ``now_s``; without it the minute fallback keeps
+        # the old (coarse) behaviour rather than inventing precision.
+        _now_s = now_s
+        if _now_s is None:
+            try:
+                _now_s = float(getattr(game_state, "match_clock_s", 0.0))
+            except (TypeError, ValueError):
+                _now_s = 0.0
+            if _now_s <= 0.0:
+                _now_s = float(minute) * 60.0
         seen_tms, seen_defs, overrides = _actor_memory_update_and_inject(
-            position_engine, getattr(player, "name", ""), now_s,
+            position_engine, getattr(player, "name", ""), float(_now_s),
             (teammates, defenders), (seen_tms, seen_defs), noisy_engine,
-            cfg.seed, sigma)
+            cfg.seed, sigma, window_s=_recall_window(player))
         if overrides:
             noisy_engine = _PerceivedEngine(
                 position_engine, offsets, cfg.seed, overrides=overrides)

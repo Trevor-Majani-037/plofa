@@ -2832,12 +2832,28 @@ class PossessionChain(BaseChain):
             # never argmax, never 100% accurate, never identical across
             # players.  Each player's brain auto-loads from
             # BRAIN_DIR/<POSITION>.json on first touch.
+            # ONE VISION GATE (PLOFA_BELIEF_FEED, ON by owner decision
+            # 2026-12-21): hand the neural decision the FULL squad and let
+            # `perceive` decide what he can see (role cone, range, top-k) and
+            # what he remembers (actor memory).  The two cones are different
+            # (onball clear 74% vs actor FOV), so this is a watched experiment:
+            # on seed 123 it moved the score 1-1 -> 1-4 while memory recalls
+            # themselves flipped no decision.  `=0` restores the pre-gated
+            # feed.  Pass targets are unaffected either way: the matrix and
+            # receiver selectors read `vision_targets`.
+            if os.environ.get("PLOFA_BELIEF_FEED", "1") != "0":
+                _brain_mates = [p for p in players
+                                if p.name != last_player.name]
+            else:
+                _brain_mates = [p for p in vision_targets
+                                if p.name != last_player.name]
             active_decision = NeuralDecisionBrain.decide(
                 last_player, x, y,
-                [p for p in vision_targets if p.name != last_player.name],
+                _brain_mates,
                 def_players, vision_pe, team_profile, under_pressure,
                 attacks_right, game_state, minute=minute,
                 coach_instructions=coach_instructions,
+                match_clock_s=float(getattr(state, "match_clock_s", 0.0)),
             )
 
             # ── POLICY TARGET DEFERENCE (2026-10-19) — see the flag's note ──

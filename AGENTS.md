@@ -1,3 +1,116 @@
+## BELIEF STATE: ACTOR MEMORY ARMED, CLOCK FIXED - AND WHAT IT MEASURED (2026-12-21)
+
+Owner directive: wire what the player KNOWS, not just where his head points. A
+per-player, time-stamped perception state used by the whole decision pipeline.
+
+### What was already there
+
+`perception._ActorRecall` stores per-observer, per-target last sightings
+`(x, y, t, sigma)`, ages them and re-serves a man who left the cone at his
+LAST-SEEN position with error `sigma + 0.75 * age_s`. It was OFF, and its clock
+was `minute * 60` on the live path (the decision layer receives an integer
+minute), so ages were 0 s or 60 s and the window had been inflated to 65 s to
+match. Receiver selection (`AttackingMatrix._build_options`, both
+`_pick_receiver` sites) was already fed `vision_pe` - `onball_vision`'s
+perceived engine with its own 0.70-1.75 s working memory - so that half of the
+pipeline was already belief-based and needed no change.
+
+### What changed
+
+* `perception.actor_memory_armed()` is ON by default; `PLOFA_ACTOR_MEMORY=0`
+  disarms. `_ACTOR_MEMORY_WINDOW_S` 65 -> **5 s**: with real seconds, a man
+  last seen 5 s ago has moved 4-10 m and the growing error already says so.
+* The seconds clock is plumbed: `event_chain` passes
+  `state.match_clock_s` into `NeuralDecisionBrain.decide`, through
+  `_maybe_situational`, into `situational_decision.decide` and `perceive`'s
+  new `now_s`. Without it the minute fallback keeps the old coarse behaviour
+  rather than inventing precision.
+* Recall only ever serves remembered coordinates (through `_PerceivedEngine`
+  overrides), and the scene's perceived engine is what tokens, the 24-d state,
+  role, memory and plan all read - no separate path.
+
+### Measured (one match, seed 123, probe counters)
+
+`ACTOR_MEMORY_PROBE`: **4503 sightings recorded, 43 recalled**, 7465 refused
+as stale, in the shipped pre-gated feed. Before the predictive model it was 3
+recalled (fixed 5 s window, frozen last-seen position). Two defects had to be
+fixed before any recall happened at all:
+
+* **Memory was keyed on the perceived-engine wrapper**, which `onball_vision`
+  rebuilds on every touch, so the store was garbage-collected between
+  decisions (0 recalls measured). It is now keyed on the unwrapped real
+  `PositionEngine` (`_memory_key`).
+* **A sighting served from memory refreshed that memory** (the timestamp would
+  never age). `_served_from_memory` skips recording those.
+
+The belief is now PREDICTIVE, not frozen: a recall is
+`last_seen + v * tau * (1 - exp(-age/tau))` (`tau = 1.5 s`, velocity from the
+tracked state at the sighting), so a runner is remembered where he was going
+and the extrapolation decays because a footballer turns. Residual error grows
+`0.30 m/s` when the velocity was known (vs the old `0.75` random walk), and the
+memory horizon is per-observer: `5 + 6 * mean(vision, anticipation)/100`
+seconds, so a sharp reader keeps the map longer than a poor one.
+
+Effect, seed 123, n=1: score 1-1 -> 1-0, shots 32 -> 20, xG 0.07/1.77 ->
+0.18/1.52, clearances 23 -> 15. Memory now demonstrably matters; whether the
+football is better is NOT measured.
+
+3-seed paired gate (seeds 123/223/323, only `PLOFA_ACTOR_MEMORY` differing,
+learning held off): home GD -1.67 -> **-1.00** (2 better / 1 worse), shots
+25.0 -> 20.7, xG 1.36 -> 1.35, PRESS 371 -> 310 (all 3 seeds lower), possession
+-1.1. n=3: no quality gate is passed; the owner has decided realism comes
+first and the layer stays ON.
+
+`PLOFA_BELIEF_FEED` hands `perceive` the FULL squad so it is the one vision
+gate. Owner decision 2026-12-21: **ON by default** (`=0` restores the
+pre-gated feed). It is a watched experiment, not a validated gain: on seed 123
+it moved the score 1-1 -> 1-4 while the memory recalls themselves flipped no
+decision, and unifying the two cones (onball clear 74% vs actor FOV) remains
+the retrain question `AGENTS.md` already flagged.
+
+`PLOFA_PERCEIVED_STATES` is also **ON by owner decision** (`=0` disarms): the
+perceived-engine proxy now exposes the spatial-state store, so the WING
+marker/velocity role slots receive real values instead of constant zeros.
+Their weights were never trained on non-zero inputs (8 of 19 slots were zero
+in the corpus), so this changes behaviour with untrained weights - measured
+cost is owed, and the owner chose realism over it.
+
+### Steps 3-4 status
+
+* Step 3 (all decision inputs from the belief view): the situational decision's
+  tokens, 24-d state, role, memory and plan all read `scene["position_engine"]`
+  (the perceived engine with memory overrides) - verified in
+  `situational_decision.decide`. Receiver selection was already belief-based
+  (`vision_pe`) at both `_pick_receiver` sites and in
+  `AttackingMatrix._build_options`. Remaining true-position reads are
+  deliberate (opponents for lane clearance) or physical (contest/press
+  distances, GK positioning).
+* Step 4 (timing): the carrier's cone at reception is his held heading from
+  before the ball arrived (`PLOFA_CARRIER_FACING`, clamp arm, ON by owner
+  decision) and actor memory uses the continuous `match_clock_s`. Scan
+  duration/cadence already live in `ball_vision`.
+
+### What is NOT claimed
+
+* That arming actor memory changes matches. It does not measurably, and that
+  is the finding, not a hidden success.
+* That the decision pipeline has no true-position leaks. Opponents are
+  deliberately ungated in `onball_vision` (lane clearance must see the block),
+  and physical distances (contest, press engagement, GK positioning) still
+  read true coordinates.
+* That the 5 s window is optimal. It is a documented working-memory horizon.
+
+The next honest lever is a predictive belief (recall = last seen + expected
+motion, so error grows slower than the current 0.75 m/s), or gate unification
+with its own gate. Both are larger than this slice.
+
+### Files
+
+`perception.py` (`actor_memory_armed`, window, `now_s`, probe counters),
+`situational_decision.py`, `brain_integration.py`, `event_chain.py` (clock
+plumbing), `tests/test_actor_memory.py` (6 tests incl. the seconds-clock test),
+`tools/diag/_diag_def_vision_probe.py` (probe counters).
+
 ## LINE-BREAK DELIVERY: THE BALL NOW GOES OVER THE LINE (2026-12-20)
 
 The first lever after six shape/valuation arms that acts on the BALL rather

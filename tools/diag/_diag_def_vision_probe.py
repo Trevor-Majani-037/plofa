@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 
 from match_engine import EventType                       # noqa: E402
 from duel_audit import build_match, HOME, AWAY            # noqa: E402
+import perception                                        # noqa: E402
 
 
 def main() -> int:
@@ -113,6 +114,7 @@ def main() -> int:
         "zone_target": dict(zone_target),
         "def_danger_mean": (round(sum(danger_vals) / len(danger_vals), 1)
                             if danger_vals else None),
+        "actor_memory": dict(perception.ACTOR_MEMORY_PROBE),
         "per_team": per_team,
     }
     print(json.dumps(out, sort_keys=True))

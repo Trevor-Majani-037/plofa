@@ -89,23 +89,28 @@ def _token_source() -> str:
 def _carrier_facing_mode() -> str:
     """``off`` / ``clamp`` / ``raw`` — the A/B arms of the carrier-facing seam.
 
-    OFF BY DEFAULT.  The ball-carrier is the only player whose cone was
-    pinned to the attacking direction: `_facing_angle` returns the forward
-    constant whenever the ball is at his feet, so the one player making the
-    decision could not inherit the check he made two seconds earlier.
+    ON by default since 2026-12-21 (owner decision), in the ``clamp`` arm.
+    The ball-carrier is the only player whose cone was pinned to the attacking
+    direction: `_facing_angle` returns the forward constant whenever the ball
+    is at his feet, so the one player making the decision could not inherit
+    the check he made two seconds earlier.
 
-    ``raw`` is the first candidate: inherit the held head bearing exactly.
-    Its gate FAILED (xG 1.38 -> 0.83, chances 3.25 -> 2.00) because a ball
-    arriving from behind left the carrier facing backward with no forward
-    receivers.  ``clamp`` is the repair: the check survives, but the cone
-    still contains the attacking direction.
+    ``raw`` inherits the held head bearing exactly.  Its gate FAILED (xG per
+    team 1.38 -> 0.83, chances 3.25 -> 2.00) because a ball arriving from
+    behind left the carrier facing backward with no forward receivers.
+    ``clamp`` is the repair: the check survives, but the cone still contains
+    the attacking direction.  Its gate ALSO failed on outcomes (xG 1.38 ->
+    0.87, shots 9.25 -> 7.50, goals 6 -> 3) while turnovers improved
+    (58 -> 52.5) -- the brains were distilled on an exactly-forward cone and
+    the corpus has no held-heading examples.  The owner has promoted it
+    anyway; `PLOFA_CARRIER_FACING=0` restores the legacy forward cone.
     """
-    value = os.environ.get("PLOFA_CARRIER_FACING", "").strip().lower()
+    value = os.environ.get("PLOFA_CARRIER_FACING", "1").strip().lower()
     if value == "raw":
         return "raw"
-    if value in ("1", "clamp"):
-        return "clamp"
-    return "off"
+    if value in ("0", "off", "false", "no"):
+        return "off"
+    return "clamp"
 
 
 def _carrier_facing_armed() -> bool:
@@ -288,6 +293,7 @@ class SituationalDecisionBrain:
         soul: Any = None,
         record_trace: bool = False,
         coach_instructions: Any = None,
+        match_clock_s: Optional[float] = None,
     ):
         from brain_integration import (
             _apply_consequence, _apply_coach_bias, _build_decision,
@@ -361,6 +367,7 @@ class SituationalDecisionBrain:
             team_possession=True, score_diff=score_diff,
             return_scene=True, facing=carrier_facing,
             clamp_facing=(carrier_mode == "clamp"),
+            now_s=match_clock_s,
         )
         seen_teammates = scene.get("teammates", vis_teammates)
         seen_defenders = scene.get("defenders", vis_defenders)

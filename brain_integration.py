@@ -325,6 +325,7 @@ class NeuralDecisionBrain:
         soul: Any = None,
         record_trace: bool = False,
         coach_instructions: Any = None,
+        match_clock_s: Optional[float] = None,
     ) -> PlayerDecision:
         # A SITUATIONAL BRAIN (attention + recurrence + memory + a plan
         # head) takes a different route.  The route is chosen by the TYPE
@@ -335,6 +336,7 @@ class NeuralDecisionBrain:
             player, x, y, teammates, defenders, position_engine,
             team_profile, under_pressure, attacks_right, game_state,
             minute, soul, record_trace, coach_instructions,
+            match_clock_s=match_clock_s,
         )
         if situational is not None:
             return situational
@@ -432,6 +434,7 @@ def _maybe_situational(
     under_pressure: bool, attacks_right: bool, game_state: Any,
     minute: float, soul: Any, record_trace: bool,
     coach_instructions: Any = None,
+    match_clock_s: Optional[float] = None,
 ) -> Optional[PlayerDecision]:
     """The SITUATIONAL route -- a THIN delegate to ``situational_decision``.
 
@@ -487,6 +490,7 @@ def _maybe_situational(
             player, x, y, teammates, defenders, position_engine,
             team_profile, under_pressure, attacks_right, game_state,
             minute, soul, record_trace, coach_instructions,
+            match_clock_s=match_clock_s,
         )
     except Exception as e:
         import sys

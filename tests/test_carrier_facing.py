@@ -7,7 +7,8 @@ the check he made two seconds earlier.
 
 WHAT THIS FILE PINS
 -------------------
-1. OFF by default — no behaviour change until PLOFA_CARRIER_FACING=1.
+1. ON by default in the `clamp` arm since 2026-12-21 (owner decision,
+   overriding a failed outcome gate); `PLOFA_CARRIER_FACING=0` disarms.
 2. Ball vision RECORDS a held heading from its scans, published under the
    match's position engine so the decision path can read it with no plumbing.
 3. A ball at the feet does NOT erase the held heading (that is the point).
@@ -110,10 +111,10 @@ class CarrierFacingTests(unittest.TestCase):
             os.environ.pop("PLOFA_CARRIER_FACING", None)
         clear_caches()
 
-    # ── 1. default off ────────────────────────────────────────────
-    def test_switch_is_off_by_default(self):
-        self.assertEqual(situational_decision._carrier_facing_mode(), "off")
-        self.assertFalse(situational_decision._carrier_facing_armed())
+    # ── 1. default: clamp arm, disarmed only by an explicit 0 ─────
+    def test_switch_defaults_to_clamp_and_can_be_disarmed(self):
+        self.assertEqual(situational_decision._carrier_facing_mode(), "clamp")
+        self.assertTrue(situational_decision._carrier_facing_armed())
         os.environ["PLOFA_CARRIER_FACING"] = "1"
         self.assertEqual(situational_decision._carrier_facing_mode(), "clamp")
         self.assertTrue(situational_decision._carrier_facing_armed())

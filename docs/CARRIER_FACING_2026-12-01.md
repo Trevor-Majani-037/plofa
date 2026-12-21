@@ -1,5 +1,11 @@
 # CARRIER FACING — step 1 of "vision without looking" (2026-12-01)
 
+> **OWNER OVERRIDE 2026-12-21.** The gates below FAILED and this document's
+> conclusion was "keep OFF until a retrain". The owner has promoted it anyway:
+> `PLOFA_CARRIER_FACING` now defaults to the `clamp` arm (ON), with `=0` as the
+> off switch. This is a watched experiment, not a validated improvement - the
+> measured costs in the gate tables below still stand.
+
 ## The gap being closed
 
 `perception._facing_angle` returns the constant attacking direction whenever
