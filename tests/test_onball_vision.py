@@ -99,6 +99,34 @@ def test_short_pass_clear_cone_only(monkeypatch):
     assert meta["forward_hidden"] == 0
 
 
+def test_opponent_position_is_a_belief_not_truth(monkeypatch):
+    """A defender who left the cone is served at his last-seen spot.
+
+    The block stays in every list (lane clearance must face it), but the
+    position read through the perceived engine is what the carrier saw or
+    remembers, never the true coordinate.
+    """
+    monkeypatch.setattr(ov, "ONBALL_VISION", True)
+    ov.clear_state()
+    pe, carrier, squad = _setup([("Mate", 5, 0, "CM")])
+    pe.place("Marker", 60.0, 34.0)              # 10 m ahead, in the cone
+    opp = [_tm("Marker", "CB")]
+    _, meta, _ = ov.view_for_scene(
+        carrier, squad, 50.0, 34.0, True, 0.0, 10.0,
+        facing=0.0, under_pressure=True, flight_s=0.1,
+        position_engine=pe, opponents=opp)
+    assert meta["opp_seen"] == 1
+    pe.place("Marker", 10.0, 34.0)              # now 40 m behind him
+    _, meta2, vpe2 = ov.view_for_scene(
+        carrier, squad, 50.0, 34.0, True, 1.0, 10.02,
+        facing=0.0, under_pressure=True, flight_s=0.1,
+        position_engine=pe, opponents=opp)
+    assert meta2["opp_memory"] == 1
+    bx, by = vpe2.get_position("Marker")
+    assert abs(bx - 60.0) < 1e-6 and abs(by - 34.0) < 1e-6, (
+        "the carrier must read his memory, not the true (10, 34)")
+
+
 def test_nearby_teammate_is_known_without_a_check(monkeypatch):
     monkeypatch.setattr(ov, "ONBALL_VISION", True)
     ov.clear_state()

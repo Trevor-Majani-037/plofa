@@ -2489,6 +2489,7 @@ class PossessionChain(BaseChain):
                     under_pressure=under_pressure,
                     flight_s=_arrival_flight,
                     position_engine=position_engine,
+                    opponents=list(def_players or []),
                 )
                 vision_seen_names = {p.name for p in _seen}
                 # ── WORKING-MEMORY RECALL: THE MAN WHO JUST PASSED TO YOU ──

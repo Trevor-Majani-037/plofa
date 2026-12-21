@@ -20,6 +20,7 @@ ball-vision must NEVER kill a match.
 
 from __future__ import annotations
 
+import os
 import weakref
 import zlib
 from typing import Any, Dict, Optional, Tuple
@@ -49,7 +50,8 @@ class _BallTrack:
     """
 
     __slots__ = ("x", "y", "t", "seen", "last_scan_time", "scan_duration",
-                 "in_scan", "scan_busy_until", "facing")
+                 "in_scan", "scan_busy_until", "facing",
+                 "pending_found", "pending_facing")
 
     def __init__(self) -> None:
         self.x = 0.0
@@ -61,6 +63,10 @@ class _BallTrack:
         self.scan_duration: float = 0.35    # seconds a scan lasts (quick shoulder-check)
         self.in_scan: bool = False          # currently mid-sweep
         self.scan_busy_until: float = -1e9  # match-second until responsiveness returns
+        # A sweep is a movement of the head that TAKES TIME.  What it found is
+        # held here until the sweep completes (PLOFA_SCAN_COMMIT_DELAY).
+        self.pending_found: bool = False
+        self.pending_facing: float | None = None
         # HELD HEADING (2026-12-01, step 1 of the carrier-facing seam).
         # Absolute world bearing in radians of the direction this player's
         # head LAST checked.  It is a STATE, not a per-frame function:
@@ -273,6 +279,24 @@ def perceive_ball(
         # 0.6 times per minute instead.  Same formula, unit bug.
         fatigue_scan_mult = 1.0 - 0.50 * fatigue  # 0.5x at max fatigue
         scan_interval_s = 1.0 / max(0.05, (0.2 + power * 0.6) * fatigue_scan_mult)
+        # A scan is a movement of the head that TAKES TIME: the sweep's finding
+        # may only be used once the sweep has completed (scan_busy_until).  A
+        # decision made at the instant the sweep starts cannot already know
+        # what it found.  PLOFA_SCAN_COMMIT_DELAY=0 restores immediate use.
+        _commit_delay = os.environ.get("PLOFA_SCAN_COMMIT_DELAY", "1") != "0"
+        if track.in_scan and (now - track.last_scan_time >= track.scan_duration):
+            track.in_scan = False  # sweep complete
+            if _commit_delay:
+                if track.pending_found:
+                    _pb = _bearing_diff(rx, ry, true_x, true_y,
+                                        float(track.pending_facing))
+                    if abs(_pb) <= fov_rad / 2.0:
+                        visible = True
+                if _has_dna and track.pending_facing is not None:
+                    track.facing = float(track.pending_facing)
+                    _publish_facing(engine, pname, track)
+            track.pending_found = False
+            track.pending_facing = None
         if (not visible) and (now - track.last_scan_time >= scan_interval_s):
             # Start a scan: wider FOV sweep, costs forward responsiveness.
             track.last_scan_time = now
@@ -311,20 +335,24 @@ def perceive_ball(
             for _sw in _sweep_angles:
                 _sw_bearing = _bearing_diff(rx, ry, true_x, true_y, _sw)
                 if abs(_sw_bearing) <= scan_fov_half:
-                    visible = True
                     _found_sw = _sw
                     break
             # The head STAYS where the sweep ended.  If nothing was found it
             # remains at the natural check toward the last-known ball; if a
             # sweep found the ball it stays on that bearing.  This is the
-            # state the player carries into the next decision — including
-            # the moment he receives the ball.
-            if _has_dna:
-                track.facing = float(
-                    _found_sw if _found_sw is not None else (_forward + _natural_turn))
-                _publish_facing(engine, pname, track)
-        elif track.in_scan and (now - track.last_scan_time >= track.scan_duration):
-            track.in_scan = False  # scan sweep complete
+            # state the player carries into the next decision -- including
+            # the moment he receives the ball.  It is held as PENDING until
+            # the sweep completes, unless the timing gate is off.
+            _head_after = (_found_sw if _found_sw is not None
+                           else (_forward + _natural_turn))
+            track.pending_found = _found_sw is not None
+            track.pending_facing = float(_head_after)
+            if not _commit_delay:
+                if track.pending_found:
+                    visible = True
+                if _has_dna:
+                    track.facing = float(_head_after)
+                    _publish_facing(engine, pname, track)
     except Exception:
         visible = True  # no geometry confidence -> optimistically seen
 

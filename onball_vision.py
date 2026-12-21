@@ -286,13 +286,14 @@ def view_for_scene(
     flight_s: Optional[float] = None,
     position_engine: Any = None,
     cfg: Optional[PerceptionConfig] = None,
+    opponents: Optional[List[Any]] = None,
 ) -> Tuple[List[Any], Dict[str, Any], Any]:
-    """Gate ``teammates`` and return ``(seen, meta, perceived_position_engine)``.
+    """Gate ``teammates`` and believe ``opponents``.
 
-    ``perceived_position_engine`` wraps ``position_engine`` so selectors read
-    the carrier's working-memory coordinates and reading uncertainty rather than
-    omniscient pitch truth.  When disabled or lacking geometry, degrades safely
-    to ``(teammates, hidden_meta, position_engine)``.
+    ``opponents`` are never removed from any list -- lane clearance must
+    still account for the block -- but their POSITIONS served through the
+    returned perceived engine are what the carrier saw or remembers, not
+    true coordinates.
     """
     teammates = list(teammates or [])
     if not ONBALL_VISION or not teammates:
@@ -447,6 +448,42 @@ def view_for_scene(
 
             hidden.append(tm)
 
+        # ── OPPONENTS: believed, not hidden ──────────────────────────
+        # The block is always roughly known (shape, communication, the pass
+        # just played), but exact positions are beliefs.  A defender seen
+        # now is recorded; one who left the cone is served at his last-seen
+        # position for the short working-memory window.  Never removed from
+        # the list, so lane clearance still faces the block -- it just faces
+        # the block the carrier BELIEVES in.
+        opp_seen = opp_memory = 0
+        for op in opponents or []:
+            op_name = getattr(op, "name", "")
+            if not op_name or op_name == pname or position_engine is None:
+                continue
+            try:
+                ox, oy = position_engine.get_position(op_name)
+            except Exception:
+                continue
+            o_dist = math.hypot(ox - x, oy - y)
+            o_in_cone = _in_wedge(x, y, ox, oy, base_facing, half) or (
+                checked and _in_wedge(x, y, ox, oy,
+                                      float(check_facing), check_half))
+            o_in_near = o_dist <= near_m
+            if o_dist <= radius and (o_in_cone or o_in_near):
+                head.memory[op_name] = _MemoryEntry(
+                    ox, oy, now_s, 1.0 if o_in_cone else 0.85,
+                    "clear" if o_in_cone else "near")
+                opp_seen += 1
+                continue
+            o_mem = head.memory.get(op_name)
+            if o_mem is not None:
+                o_age = now_s - o_mem.seen_at_s
+                if 0.0 < o_age <= mem_window_s:
+                    overrides[op_name] = (o_mem.x, o_mem.y)
+                    clarities[op_name] = max(
+                        0.30, o_mem.clarity * (1.0 - 0.60 * o_age / mem_window_s))
+                    opp_memory += 1
+
         sign = 1.0 if attacks_right else -1.0
 
         def _is_fwd(tm: Any) -> bool:
@@ -475,6 +512,8 @@ def view_for_scene(
             "check_fov_deg": round(check_fov_deg, 1),
             "near_m": round(near_m, 1),
             "range_m": round(radius, 1),
+            "opp_seen": opp_seen,
+            "opp_memory": opp_memory,
         }
         perceived_pe = (
             _OnballPerceivedPitch(position_engine, overrides, offsets, clarities)
@@ -525,11 +564,12 @@ def view_for(
     flight_s: Optional[float] = None,
     position_engine: Any = None,
     cfg: Optional[PerceptionConfig] = None,
+    opponents: Optional[List[Any]] = None,
 ) -> Tuple[List[Any], Dict[str, Any]]:
     """Gate ``teammates`` by what this carrier sees and remembers."""
     seen, meta, _pe = view_for_scene(
         player, teammates, x, y, attacks_right, now_s, minute,
         facing=facing, under_pressure=under_pressure, flight_s=flight_s,
-        position_engine=position_engine, cfg=cfg,
+        position_engine=position_engine, cfg=cfg, opponents=opponents,
     )
     return seen, meta

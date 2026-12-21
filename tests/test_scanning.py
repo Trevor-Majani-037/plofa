@@ -17,8 +17,10 @@ Run:  python -u tests/test_scanning.py
 from __future__ import annotations
 
 import math
+import os
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -224,6 +226,40 @@ class ScanTests(unittest.TestCase):
                           50.0 + 12.0 * math.cos(math.radians(160.0)),
                           34.0 + 12.0 * math.sin(math.radians(160.0)),
                           minute)
+
+
+    def test_scan_finding_is_usable_only_after_the_sweep_completes(self):
+        """A sweep takes scan_duration; its result is not known at t=0."""
+        with mock.patch.dict(os.environ, {"PLOFA_SCAN_COMMIT_DELAY": "1"}):
+            engine, player, ball = self._sweep_setup()
+            _, _, seen_now, _ = perceive_ball(
+                engine, "P", player, True, ball[0], ball[1], 1801.2 / 60.0)
+            self.assertFalse(seen_now, "the sweep's result was used instantly")
+            _, _, seen_after, _ = perceive_ball(
+                engine, "P", player, True, ball[0], ball[1], 1801.7 / 60.0)
+            self.assertTrue(seen_after,
+                            "the completed sweep's finding was not committed")
+
+    def test_scan_commit_delay_can_be_disabled(self):
+        with mock.patch.dict(os.environ, {"PLOFA_SCAN_COMMIT_DELAY": "0"}):
+            engine, player, ball = self._sweep_setup()
+            _, _, seen_now, _ = perceive_ball(
+                engine, "P", player, True, ball[0], ball[1], 1801.2 / 60.0)
+            self.assertTrue(seen_now, "legacy arm must use the sweep at once")
+
+    def _sweep_setup(self):
+        """Ball first seen in front, then thrown to 140 deg: the head turn
+        toward the last-known ball cannot reach it, but a full sweep can."""
+        set_perception(PerceptionConfig(
+            enabled=True, ball_vision=True, role_blocks=False,
+            fov_deg=150.0, range_min=4.0, range_max=35.0))
+        engine = _Engine()
+        engine.register("P", 50.0, 34.0)
+        player = _player(vision=70.0, anticipation=70.0)
+        perceive_ball(engine, "P", player, True, 62.0, 34.0, 30.0)
+        ball = (50.0 + 12.0 * math.cos(math.radians(140.0)),
+                34.0 + 12.0 * math.sin(math.radians(140.0)))
+        return engine, player, ball
 
 
 if __name__ == "__main__":

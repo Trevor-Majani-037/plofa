@@ -75,6 +75,30 @@ Their weights were never trained on non-zero inputs (8 of 19 slots were zero
 in the corpus), so this changes behaviour with untrained weights - measured
 cost is owed, and the owner chose realism over it.
 
+### 8. Opponents and time ordering (2026-12-21)
+
+* **Opponents are believed, not hidden** (`onball_vision.view_for_scene` takes
+  `opponents`): the block stays in every list -- lane clearance must still
+  face it -- but the positions served through the perceived engine are seen
+  now or remembered at the last-seen spot for the working-memory window.
+  Meta records `opp_seen` / `opp_memory`. A pass into a blind-side block is
+  now possible; the physical resolution still uses true positions, so it is
+  still intercepted. That is the point: the DECISION can be wrong.
+* **Time-ordered belief** (`ball_vision`, `PLOFA_SCAN_COMMIT_DELAY` ON; `=0`
+  restores immediate use): a scan sweep takes `scan_duration` (~0.35 s), so
+  its finding is held in `pending_found` / `pending_facing` and only becomes
+  usable once the sweep has completed. A decision at the instant the sweep
+  starts cannot already know what it found. Same for the head heading it
+  publishes to the carrier-facing seam.
+* Same match, same config: recalls 62 (was 28 before these two changes),
+  10,338 stale refused. Score 1-2, shots 33, xG 0.49/4.47, 13 saves, one own
+  goal. n=1: no quality claim; the keeper's xG-faced jumped and that is worth
+  watching, not celebrating.
+
+Pins: `tests/test_onball_vision.py::test_opponent_position_is_a_belief_not_truth`,
+`tests/test_scanning.py::test_scan_finding_is_usable_only_after_the_sweep_completes`,
+`...::test_scan_commit_delay_can_be_disabled`.
+
 ### Steps 3-4 status
 
 * Step 3 (all decision inputs from the belief view): the situational decision's
@@ -82,9 +106,10 @@ cost is owed, and the owner chose realism over it.
   (the perceived engine with memory overrides) - verified in
   `situational_decision.decide`. Receiver selection was already belief-based
   (`vision_pe`) at both `_pick_receiver` sites and in
-  `AttackingMatrix._build_options`. Remaining true-position reads are
-  deliberate (opponents for lane clearance) or physical (contest/press
-  distances, GK positioning).
+  `AttackingMatrix._build_options`. Opponent positions are now believed too
+  (section 8); what still reads true coordinates is PHYSICAL proximity
+  (contest distance, press engagement, keeper positioning), where a player
+  in contact genuinely knows who is on him.
 * Step 4 (timing): the carrier's cone at reception is his held heading from
   before the ball arrived (`PLOFA_CARRIER_FACING`, clamp arm, ON by owner
   decision) and actor memory uses the continuous `match_clock_s`. Scan
