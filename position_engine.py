@@ -4098,7 +4098,8 @@ class PositionEngine:
                 line = prof.offside_line_nx(attacks_right, defenders, self)
                 target = prof.run_behind_target(attacks_right, st.home_y, line)
             elif m == "hold":
-                target = prof.hold_up_target(ball_x, ball_y, attacks_right)
+                target = prof.hold_up_target(ball_x, ball_y, attacks_right,
+                                             striker_x=st.current_x)
             else:   # "box"
                 target = prof.box_arrival_target(ball_x, ball_y, attacks_right)
             tx, ty = target
@@ -4694,7 +4695,8 @@ class PositionEngine:
                 target = prof.run_behind_target(attacks_right, anchor_y)
                 mode = "behind"
             elif m == "hold":
-                target = prof.hold_up_target(ball_x, ball_y, attacks_right)
+                target = prof.hold_up_target(ball_x, ball_y, attacks_right,
+                                             striker_x=x)
                 mode = "hold"
             elif m == "box":
                 target = prof.box_arrival_target(ball_x, ball_y, attacks_right)

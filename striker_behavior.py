@@ -30,6 +30,7 @@ Philosophy:
 """
 
 from __future__ import annotations
+import os
 import random
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
@@ -37,6 +38,12 @@ from typing import Dict, List, Optional, Tuple
 PITCH_Y = 68.0
 CENTER_Y = 34.0
 PITCH_X = 105.0
+
+#: Bound the link drop to the ball's actual reach (2026-12-20). Probed on
+#: Lige-8 v Natrican, seed 123, no season state: Lee Jordan went from 60
+#: passes (match high) to 26 when the striker stopped retreating to the
+#: halfway line. `PLOFA_HOLD_UP_TIGHT=0` restores the unconditional drop.
+HOLD_UP_TIGHT = os.environ.get("PLOFA_HOLD_UP_TIGHT", "1") in ("1", "true", "True")
 
 FINAL_THIRD_X_ATT = 70.0
 BOX_ENTRY_X_ATT = 82.0
@@ -176,10 +183,31 @@ class StrikerSpatialProfile:
         ty = anchor_y + ((CENTER_Y - anchor_y) * 0.4)
         return tx, ty
 
-    def hold_up_target(self, ball_x: float, ball_y: float, attacks_right: bool) -> Tuple[float, float]:
-        """Drop to link: come short, toward the ball, half-turned."""
+    #: A link drop is only a link if the ball is near enough to receive. When
+    #: the ball is further than this, "hold" means hold the LINE, not retreat
+    #: to the halfway line to become a spare midfielder.
+    HOLD_UP_LINK_M: float = 18.0
+
+    def hold_up_target(self, ball_x: float, ball_y: float, attacks_right: bool,
+                       striker_x: Optional[float] = None) -> Tuple[float, float]:
+        """Drop to link: come short, toward the ball, half-turned.
+
+        With ``striker_x`` given (the live call sites) the drop is bounded by
+        the LINK RANGE: he only checks toward the ball when it is within
+        ``HOLD_UP_LINK_M`` of him, otherwise he keeps his current depth. The
+        old unconditional ``ball_x - 6`` is what parked the striker at the
+        halfway line for the whole match (measured: Lige-8 ST 103 passes,
+        median origin x 55.8, 51 of them backward).
+        """
         sign = 1.0 if attacks_right else -1.0
         tx = max(35.0, min(62.0, ball_x - sign * 6.0))
+        if (HOLD_UP_TIGHT and striker_x is not None
+                and abs(ball_x - striker_x) > self.HOLD_UP_LINK_M):
+            # Keep the attack-frame depth he already has; never retreat.
+            ax = striker_x if attacks_right else PITCH_X - striker_x
+            t_ax = tx if attacks_right else PITCH_X - tx
+            t_ax = max(t_ax, ax)
+            tx = t_ax if attacks_right else PITCH_X - t_ax
         ty = ball_y + (CENTER_Y - ball_y) * 0.2
         return tx, ty
 
