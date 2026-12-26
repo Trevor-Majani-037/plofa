@@ -677,6 +677,7 @@ class WingerBehaviorEngine:
         y: float,
         attacks_right: bool,
         under_pressure: bool = False,
+        rng=None,
     ) -> bool:
         """
         Should this winger deliver a cross right now?
@@ -745,6 +746,7 @@ class WingerBehaviorEngine:
         attacks_right: bool,
         ball_on_opposite_flank: bool = False,
         stamina_pct: float = 100.0,
+        rng=None,
     ) -> bool:
         """
         Should this winger make a late run into the box from wide?
