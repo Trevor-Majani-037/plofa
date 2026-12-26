@@ -71,8 +71,11 @@ def test_offball_cognition_on_stores_intents(monkeypatch):
     monkeypatch.setenv("PLOFA_PERCEPTION", "1")
     e = _fake_engine()
     e._update_offball_cognition_tick(100.0, "H", "A", True, 52.5, 34.0)
-    # outfield only
-    assert set(e._offball_intents.keys()) == {"H1", "H2", "A1", "A2"}
+    # Only players near the play get a fresh cognition snapshot (ball is at 52.5,34).
+    # H1(30,34)=22.5m and A1(40,34)=12.5m are near; H2(20,20)=35.4m and A2(80,50)=31.8m are far.
+    assert set(e._offball_intents.keys()) == {"H1", "A1"}
+    assert "H2" not in e._offball_intents
+    assert "A2" not in e._offball_intents
     for name, it in e._offball_intents.items():
         assert it["ts"] == 100.0
         assert it["intent"] in {"press", "cover", "show", "hold"}

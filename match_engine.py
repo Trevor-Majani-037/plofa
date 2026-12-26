@@ -4826,6 +4826,10 @@ class MatchEngine:
         Sequential loop, independent per-player state: each outfield player gets
         an own-eyes+memory scene and a small support intent snapshot. No ball
         events emitted; data only. Deterministic order.
+
+        Only players near the play are updated (like real footballers: you read
+        the game when the play is around you). Far players keep their last
+        snapshot until play comes close.
         """
         if not self._offball_cognition_on():
             return
@@ -4845,6 +4849,7 @@ class MatchEngine:
             pe._offball_intents_ts = float(tick_t)
         except Exception:
             pass
+        near_play_m = float(os.environ.get("PLOFA_OFFBALL_COGNITION_NEAR_M", "28.0"))
         for team in (home, away):
             has_ball = (team == home) == home_has_ball
             opp_team = away if team == home else home
@@ -4863,6 +4868,10 @@ class MatchEngine:
                 player = by_name.get(pname)
                 if player is None:
                     continue
+                # Cheap proximity gate: only read when play is nearby.
+                ball_dist = math.hypot(float(st.current_x) - float(ball_x), float(st.current_y) - float(ball_y))
+                if ball_dist > near_play_m:
+                    continue
                 try:
                     seen_tms, known_defs, perceived, meta = _scene(
                         player, float(st.current_x), float(st.current_y),
@@ -4871,7 +4880,6 @@ class MatchEngine:
                         match_minute=minute, now_s=float(tick_t))
                 except Exception:
                     continue
-                ball_dist = math.hypot(float(st.current_x) - float(ball_x), float(st.current_y) - float(ball_y))
                 under_pressure = False
                 for d in (known_defs or []):
                     dname = getattr(d, 'name', '')
