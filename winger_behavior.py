@@ -537,6 +537,7 @@ class WingerBehaviorEngine:
         under_pressure: bool = False,
         defenders: Optional[List] = None,
         position_engine=None,
+        rng=None,
         winger_name: Optional[str] = None,
         stamina_pct: float = 100.0,
         anchor_y: Optional[float] = None,
