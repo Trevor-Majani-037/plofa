@@ -94,6 +94,18 @@ _OFFBALL_POS_BRAIN_WIRED = True
 #   PLOFA_TRANSITION_RUN_FLOOR    fraction of top speed (default 0.60)
 PLOFA_TRANSITION_RUN = os.environ.get("PLOFA_TRANSITION_RUN", "0") in ("1", "true", "True")
 TRANSITION_RUN_FLOOR = float(os.environ.get("PLOFA_TRANSITION_RUN_FLOOR", "0.60") or 0.0)
+
+# Smart CB support: in possession build-up, CBs offer a recycle angle inside
+# the carrier's view. Default OFF (byte-identical when off).
+PLOFA_CB_SUPPORT_SHOW = os.environ.get("PLOFA_CB_SUPPORT_SHOW", "0") in ("1", "true", "True")
+CB_SUPPORT_MAX_NUDGE_W = float(os.environ.get("PLOFA_CB_SUPPORT_MAX_NUDGE_W", "0.35") or 0.0)
+# Coordinated CB support: one CB shows, other covers. Default OFF.
+PLOFA_CB_SUPPORT_COORD = os.environ.get("PLOFA_CB_SUPPORT_COORD", "0") in ("1", "true", "True")
+# V2: lane openness + perceived partner memory cue. Default OFF.
+PLOFA_CB_SUPPORT_V2 = os.environ.get("PLOFA_CB_SUPPORT_V2", "0") in ("1", "true", "True")
+
+# Fullback autonomous support/overlap/underlap decisions. Default OFF.
+PLOFA_FB_SUPPORT_DECIDE = os.environ.get("PLOFA_FB_SUPPORT_DECIDE", "1") not in ("0", "false", "False", "no")
 TRANSITION_RUN_MAX_X = 65.0        # only while still short of the final third
 TRANSITION_RUN_BALL_AHEAD_M = 5.0  # and only when the ball is ahead of him
 
@@ -531,13 +543,24 @@ def _def_action_sensors(engine: Any, defending_team: str, attacking_team: str,
     )
 
 
+def _def_ownership_on() -> bool:
+    """PLOFA_DEF_OWNERSHIP gate, read lazily so A/B children/tests flip it."""
+    try:
+        import defensive_ownership as _do
+        return _do.ownership_enabled()
+    except Exception:
+        return False
+
+
 def _def_action_choice(engine: Any, defending_team: str, attacking_team: str,
                        danger_level: float, ctx_x: float, ctx_y: float,
                        ball_aerial: bool, opponent_distance: Optional[float],
                        attacks_right: bool, ball_x: float, ball_y: float,
                        press_occurred: bool = False,
                        fallback: Optional[str] = None,
-                       site: str = "contest") -> str:
+                       site: str = "contest",
+                       owner_name: Optional[str] = None,
+                       perception_mult: float = 1.0) -> str:
     """Pick the defensive action type for a contest moment.
 
     Neural brain engaged -> softmax argmax over
@@ -547,6 +570,12 @@ def _def_action_choice(engine: Any, defending_team: str, attacking_team: str,
     goal (feasibility); if refused, the pick narrows to tackle/interception.
     ``site`` labels the call origin ("contest", "direct_clearance",
     "recovery") for collector probes -- not a decision input.
+
+    With PLOFA_DEF_OWNERSHIP=1 the acting OWNER's DNA multiplies the prior
+    (learned brain probabilities when loaded, else the danger weights) and
+    the act is sampled for that actor; with PLOFA_DEF_CONTAIN=1 the owner may
+    instead choose to contain/jockey on a tackle or interception decision at
+    an allowed site.  Gate off -> the legacy path is byte-identical.
     """
     _ensure_def_action_loaded()
     feasible_fn = _DEF_ACTION_FEASIBLE.get(bool(attacks_right))
@@ -558,6 +587,7 @@ def _def_action_choice(engine: Any, defending_team: str, attacking_team: str,
     proj = abs(ctx_x - own_goal_x) / 105.0 if ctx_x is not None else 1.0
 
     action = None
+    sens = None
     brain = _DEF_ACTION_BRAIN
     if brain is not None:
         try:
@@ -568,6 +598,31 @@ def _def_action_choice(engine: Any, defending_team: str, attacking_team: str,
             action = brain.predict(sens)
         except Exception:
             action = None
+    if _def_ownership_on():
+        try:
+            import defensive_ownership as _do
+            actor = _do.resolve_actor(
+                engine, defending_team, ctx_x, ctx_y,
+                owner_name=owner_name)
+            if actor is not None:
+                base = None
+                if brain is not None and sens is not None:
+                    try:
+                        probs = brain.forward(sens)
+                        base = [float(p) for p in probs]
+                    except Exception:
+                        base = None
+                if base is None or len(base) != 4:
+                    if fallback in _do.ACTION_NAMES:
+                        base = [0.0, 0.0, 0.0, 0.0]
+                        base[_do.ACTION_NAMES.index(fallback)] = 1.0
+                    else:
+                        base = _danger_scaled_action_weights_static(danger_level)
+                return _do.choose_actor_action(
+                    engine, defending_team, actor, danger_level, feasible,
+                    base, perception_mult=perception_mult, site=site)
+        except Exception:
+            pass
     if action is None:
         if fallback is not None:
             action = fallback
@@ -2376,6 +2431,7 @@ class MatchEngine:
             merged.update(self.position_engine.offball_run_targets(
                 team, ball_x, ball_y, has_ball, attacks_right,
                 opp_block, minute,
+                now_s=float(getattr(self.state, "match_clock_s", 0.0) or 0.0),
             ))
             # Record the DECISION here, on the cache miss, which is exactly
             # once per real decision rather than once per 10 Hz tick. The
@@ -3628,7 +3684,9 @@ class MatchEngine:
             self.position_engine.depth_home_anchor_blend(pname)
         if depth_w > 0.0:
             tx += (getattr(st, "home_x", tx) - tx) * depth_w
-        stretch_w = 0.0 if _in_block else self.position_engine.wide_stretch_blend(
+        # Yield width-stretch when a live run target owns this player (same
+        # rationale as depth_home_anchor above: a run is a deliberate break).
+        stretch_w = 0.0 if (_in_block or pname_run is not None) else self.position_engine.wide_stretch_blend(
             pname, ball_y)
         if stretch_w > 0.0:
             ty += (getattr(st, "home_y", ty) - ty) * stretch_w
@@ -3747,6 +3805,279 @@ class MatchEngine:
                 _nx_ln = tx if _ar_ln else _position_engine.PITCH_X - tx
                 _nx_ln = _position_engine.line_target_nx(pos, _nx_ln, _lm)
                 tx = _nx_ln if _ar_ln else _position_engine.PITCH_X - _nx_ln
+        # -- SMART CB SUPPORT SHOW / COORD (2026-12-26, OFF by default) --------
+        # Build-up: CBs offer a recycle angle inside carrier's likely view.
+        # Coord mode (PLOFA_CB_SUPPORT_COORD=1): the two CBs read the same
+        # situation + each other's position and split roles (one shows, one
+        # covers). V2 (PLOFA_CB_SUPPORT_V2=1): lane openness + perceived
+        # partner memory/confidence cue. No omniscience: on-pitch cues,
+        # actor-memory recall (when available), deterministic hysteresis.
+        if (PLOFA_CB_SUPPORT_SHOW and has_ball and pos == "CB"
+                and not _pending_active
+                and pname != getattr(self, "_dead_ball_owner", None)):
+            _cb_carrier = None
+            _cb_cdist = 999.0
+            for _tn in self.position_engine.team_rosters.get(team, []):
+                if _tn == pname:
+                    continue
+                _tst = self.position_engine.states.get(_tn)
+                if _tst is None:
+                    continue
+                _d = math.hypot(_tst.current_x - ball_x, _tst.current_y - ball_y)
+                if _d < _cb_cdist:
+                    _cb_cdist = _d
+                    _cb_carrier = _tn
+            if _cb_carrier is not None and _cb_cdist <= 3.5:
+                _cst = self.position_engine.states[_cb_carrier]
+                _cxp, _cyp = _cst.current_x, _cst.current_y
+                _bnx = ball_x if _attacks_right else (105.0 - ball_x)
+                _cnx = _cxp if _attacks_right else (105.0 - _cxp)
+                # Build-up/recycle context: not a final-third rush.
+                if _bnx < 75.0 and _cnx < 80.0:
+                    # Pressure proxy: nearest opponent close to carrier.
+                    _press = 99.0
+                    _opp_team = cross_team
+                    for _on in self.position_engine.team_rosters.get(_opp_team, []):
+                        _ost = self.position_engine.states.get(_on)
+                        if _ost is None:
+                            continue
+                        _od = math.hypot(_ost.current_x - _cxp, _ost.current_y - _cyp)
+                        if _od < _press:
+                            _press = _od
+                    _need_support = _press < 8.0 or _bnx < 55.0
+                    if _need_support:
+                        try:
+                            from ball_vision import facing_for as _bv_facing_for
+                            _facing = _bv_facing_for(self.position_engine, _cb_carrier)
+                        except Exception:
+                            _facing = None
+                        if _facing is None:
+                            _facing = 0.0 if _attacks_right else math.pi
+
+                        def _seg_dist(_px, _py, _ax, _ay, _bx, _by):
+                            _vx, _vy = _bx - _ax, _by - _ay
+                            _wx, _wy = _px - _ax, _py - _ay
+                            _vv = _vx * _vx + _vy * _vy
+                            if _vv <= 1e-9:
+                                return math.hypot(_px - _ax, _py - _ay)
+                            _t = max(0.0, min(1.0, (_wx * _vx + _wy * _vy) / _vv))
+                            _qx = _ax + _t * _vx
+                            _qy = _ay + _t * _vy
+                            return math.hypot(_px - _qx, _py - _qy)
+
+                        def _lane_open(_sx, _sy):
+                            _near_pt = 999.0
+                            _near_lane = 999.0
+                            for _on in self.position_engine.team_rosters.get(_opp_team, []):
+                                _ost = self.position_engine.states.get(_on)
+                                if _ost is None:
+                                    continue
+                                _ox, _oy = _ost.current_x, _ost.current_y
+                                _dpt = math.hypot(_ox - _sx, _oy - _sy)
+                                if _dpt < _near_pt:
+                                    _near_pt = _dpt
+                                _dl = _seg_dist(_ox, _oy, _cxp, _cyp, _sx, _sy)
+                                if _dl < _near_lane:
+                                    _near_lane = _dl
+                            _pt_score = max(0.0, min(1.0, (_near_pt - 2.0) / 6.0))
+                            _lane_score = max(0.0, min(1.0, (_near_lane - 1.2) / 4.0))
+                            return 0.45 * _pt_score + 0.55 * _lane_score
+
+                        def _cb_support_candidate(_cb_state, _side_sign):
+                            _ang = _facing + _side_sign * math.radians(55.0)
+                            _dist = 12.0
+                            _sx = _cxp + math.cos(_ang) * _dist
+                            _sy = _cyp + math.sin(_ang) * _dist
+                            _snx = _sx if _attacks_right else (105.0 - _sx)
+                            _max_nx = max(_cnx - 2.0, min(_bnx + 6.0, 68.0))
+                            _min_nx = 8.0
+                            _snx = max(_min_nx, min(_max_nx, _snx))
+                            _sx = _snx if _attacks_right else (105.0 - _snx)
+                            _sy = max(6.0, min(62.0, _sy))
+                            _hx, _hy = getattr(_cb_state, "home_x", _sx), getattr(_cb_state, "home_y", _sy)
+                            _home_dist = math.hypot(_sx - _hx, _sy - _hy)
+                            _self_dist = math.hypot(_sx - _cb_state.current_x, _sy - _cb_state.current_y)
+                            _ang_to = math.atan2(_sy - _cyp, _sx - _cxp)
+                            _dang = abs((_ang_to - _facing + math.pi) % (2 * math.pi) - math.pi)
+                            _view = max(0.0, 1.0 - (_dang / math.radians(90.0)))
+                            _access = max(0.0, 1.0 - (_self_dist / 28.0))
+                            _shape_ok = _home_dist <= 24.0
+                            _open = _lane_open(_sx, _sy) if PLOFA_CB_SUPPORT_V2 else 0.5
+                            return _sx, _sy, _view, _access, _home_dist, _shape_ok, _open
+
+                        _role = "show"
+                        _partner_name = None
+                        _use_coord = False
+                        if PLOFA_CB_SUPPORT_COORD:
+                            _cbs = []
+                            for _tn in self.position_engine.team_rosters.get(team, []):
+                                _tst = self.position_engine.states.get(_tn)
+                                if _tst is None or getattr(_tst, "position", "") != "CB":
+                                    continue
+                                _cbs.append((_tn, _tst))
+                            _cbs.sort(key=lambda it: it[0])
+                            if len(_cbs) == 2:
+                                _use_coord = True
+                                _me_name = pname
+                                _other = [n for n, _ in _cbs if n != _me_name]
+                                _partner_name = _other[0] if _other else None
+                                _scores = {}
+                                for _n, _stc in _cbs:
+                                    _side_sign = -1.0 if (getattr(_stc, "home_y", 34.0) <= 34.0) else 1.0
+                                    _sx, _sy, _view, _access, _home_dist, _shape_ok, _open = _cb_support_candidate(_stc, _side_sign)
+                                    _cnx_st = _stc.current_x if _attacks_right else (105.0 - _stc.current_x)
+                                    _depth_cover = max(0.0, 1.0 - (_cnx_st / 80.0))
+                                    _central_cover = max(0.0, 1.0 - (abs(_stc.current_y - 34.0) / 34.0))
+                                    _cover = 0.55 * _depth_cover + 0.45 * _central_cover
+                                    _open_bonus = (0.20 * (_open - 0.5)) if PLOFA_CB_SUPPORT_V2 else 0.0
+                                    _show_score = (0.50 * _view + 0.35 * _access + 0.15 * _open) - (0.20 * max(0.0, (_home_dist - 18.0) / 10.0)) + _open_bonus
+                                    if not _shape_ok:
+                                        _show_score -= 0.35
+                                    _scores[_n] = {
+                                        "show_score": _show_score,
+                                        "cover_score": _cover,
+                                        "sx": _sx, "sy": _sy,
+                                        "shape_ok": _shape_ok,
+                                        "open": _open,
+                                    }
+                                _n1, _n2 = _cbs[0][0], _cbs[1][0]
+                                _s1 = _scores[_n1]["show_score"] - 0.25 * _scores[_n1]["cover_score"]
+                                _s2 = _scores[_n2]["show_score"] - 0.25 * _scores[_n2]["cover_score"]
+                                # V2: perceived partner memory cue (human-like, no omniscience).
+                                _partner_conf = 0.40
+                                if PLOFA_CB_SUPPORT_V2 and _partner_name is not None:
+                                    try:
+                                        import perception as _per
+                                        if _per.actor_memory_armed():
+                                            _mem = _per._recall_for(self.position_engine, _me_name)
+                                            _rec = _mem.get(_partner_name)
+                                            _now_s = float(getattr(self.state, "match_clock_s", 0.0) or 0.0)
+                                            if _rec is not None:
+                                                _age = max(0.0, _now_s - float(_rec.t))
+                                                _partner_conf = max(0.0, min(1.0, 1.0 - (_age / 4.0)))
+                                                # If partner was last seen already advanced/wide into support,
+                                                # treat that as a show cue and bias self toward cover.
+                                                _px, _py = float(_rec.x), float(_rec.y)
+                                                _pnx = _px if _attacks_right else (105.0 - _px)
+                                                _partner_advanced = _pnx > (_cnx + 1.5)
+                                                _partner_wide = abs(_py - 34.0) > abs(_cyp - 34.0) + 2.0
+                                                if _partner_seen := (_age <= 3.5):
+                                                    if _partner_advanced or _partner_wide:
+                                                        if _me_name == _n1:
+                                                            _s1 -= 0.10 * _partner_conf
+                                                        else:
+                                                            _s2 -= 0.10 * _partner_conf
+                                            else:
+                                                _partner_conf = 0.20
+                                    except Exception:
+                                        _partner_conf = 0.35
+                                # Uncertainty: when partner read is poor, prefer safer cover.
+                                if PLOFA_CB_SUPPORT_V2 and _partner_conf < 0.35:
+                                    # bias toward the deeper/central CB as cover (i.e. show the other)
+                                    _c1 = _scores[_n1]["cover_score"]
+                                    _c2 = _scores[_n2]["cover_score"]
+                                    if abs(_c1 - _c2) > 0.05:
+                                        _show_name = _n1 if _c1 < _c2 else _n2
+                                    else:
+                                        _show_name = _n1 if _n1 <= _n2 else _n2
+                                else:
+                                    if abs(_s1 - _s2) < 1e-6:
+                                        _show_name = _n1 if _n1 <= _n2 else _n2
+                                    else:
+                                        _show_name = _n1 if _s1 > _s2 else _n2
+                                # Hysteresis: keep previous show CB briefly to avoid jitter.
+                                _cache = getattr(self, "_cb_support_cache", None)
+                                if _cache is None:
+                                    _cache = {}
+                                    self._cb_support_cache = _cache
+                                _ck = team
+                                _now = float(getattr(self.state, "match_clock_s", 0.0) or 0.0)
+                                _prev = _cache.get(_ck)
+                                if isinstance(_prev, dict):
+                                    _prev_name = _prev.get("show")
+                                    _prev_t = float(_prev.get("t", -999.0) or -999.0)
+                                    if (_prev_name in (_n1, _n2)
+                                            and (_now - _prev_t) < 2.0
+                                            and abs(_s1 - _s2) < 0.12):
+                                        _show_name = _prev_name
+                                _cache[_ck] = {"show": _show_name, "t": _now}
+                                _role = "show" if _me_name == _show_name else "cover"
+
+                        if not _use_coord:
+                            # Simple natural-side split (v1).
+                            _side = -1.0 if (getattr(st, "home_y", ty) <= 34.0) else 1.0
+                            _sx, _sy, _view, _access, _home_dist, _shape_ok, _open = _cb_support_candidate(st, _side)
+                            if _shape_ok and (not PLOFA_CB_SUPPORT_V2 or _open >= 0.20):
+                                _w = max(0.0, min(0.60, CB_SUPPORT_MAX_NUDGE_W))
+                                tx = tx + (_sx - tx) * _w
+                                ty = ty + (_sy - ty) * _w
+                        else:
+                            _me_st = st
+                            _side = -1.0 if (getattr(_me_st, "home_y", ty) <= 34.0) else 1.0
+                            _sx, _sy, _view, _access, _home_dist, _shape_ok, _open = _cb_support_candidate(_me_st, _side)
+                            if _role == "show" and _shape_ok and (not PLOFA_CB_SUPPORT_V2 or _open >= 0.20):
+                                _w = max(0.0, min(0.60, CB_SUPPORT_MAX_NUDGE_W))
+                                tx = tx + (_sx - tx) * _w
+                                ty = ty + (_sy - ty) * _w
+                            elif _role == "cover":
+                                # Hold/cover: read partner showing, stay central+deep.
+                                _hx, _hy = getattr(_me_st, "home_x", tx), getattr(_me_st, "home_y", ty)
+                                _cover_x = _hx
+                                _cover_y = _hy + (34.0 - _hy) * 0.20
+                                _cover_nx = (_cover_x if _attacks_right else (105.0 - _cover_x))
+                                _ball_nx = ball_x if _attacks_right else (105.0 - ball_x)
+                                _cover_nx = min(_cover_nx, max(8.0, _ball_nx - 6.0))
+                                _cover_x = _cover_nx if _attacks_right else (105.0 - _cover_nx)
+                                _w = max(0.0, min(0.40, CB_SUPPORT_MAX_NUDGE_W * 0.75))
+                                tx = tx + (_cover_x - tx) * _w
+                                ty = ty + (_cover_y - ty) * _w
+
+        # -- FULLBACK AUTONOMOUS SUPPORT/OVERLAP/UNDERLAP (2026-12-26, OFF) ----
+        # Player reads: carrier/ball, lane openness, teammate position, cover,
+        # stamina. Decides: show-to-view / hold width / overlap / underlap.
+        # No RNG, no script. Engine only moves body.
+        # OWN EYES (2026-12-26): every actor in the read comes from
+        # fullback_support.build_fb_read -> perception.perceive_offball_scene
+        # (cone/range/top-k + actor memory) and ball_vision.perceive_ball.
+        # The fullback never reads true opponent/teammate states here; only
+        # his own body/home/stamina and what he currently sees or remembers.
+        if (PLOFA_FB_SUPPORT_DECIDE and has_ball and pos in ("LB", "RB")
+                and not _pending_active
+                and pname != getattr(self, "_dead_ball_owner", None)):
+            try:
+                from fullback_support import (
+                    build_fb_read as _fb_build_read,
+                    decide_fb_support_nudge as _fb_decide_nudge,
+                )
+                _fb_now_s = float(getattr(self.state, "match_clock_s", 0.0) or 0.0)
+                _fb_players = {}
+                for _ap in self.active_players.get(team, ()):
+                    _an = getattr(_ap, "name", "")
+                    if _an:
+                        _fb_players[_an] = _ap
+                _fb_opp = list(self.active_players.get(cross_team, ()))
+                _fb_read = _fb_build_read(
+                    self, team, cross_team, pname, pos,
+                    ball_x, ball_y, _attacks_right,
+                    _fb_now_s, _fb_now_s / 60.0,
+                    players_by_name=_fb_players,
+                    opp_players=_fb_opp,
+                )
+                if _fb_read is not None:
+                    _fb_hx = getattr(st, "home_x", tx)
+                    _fb_hy = getattr(st, "home_y", ty)
+                    _fb_stam = getattr(st, "stamina_pct", 100.0) or 100.0
+                    tx, ty, _fb_choice = _fb_decide_nudge(
+                        _fb_read, pos, _attacks_right, tx, ty,
+                        _fb_hx, _fb_hy, _fb_stam,
+                    )
+            except Exception:
+                try:
+                    import fullback_support as _fbs_probe
+                    _fbs_probe._FB_PROBE["errors"] += 1
+                except Exception:
+                    pass
+
         # ── STRIKER PIN (2026-12-20, OFF by default) ────────────────
         # In possession the striker holds the shoulder of the second-last
         # opponent (onside) instead of dropping to link: the hold-up run
@@ -3860,7 +4191,9 @@ class MatchEngine:
         # recovering into an attack that has moved past him is running, not
         # jogging. Attack-frame coordinates make this direction-safe.
         _transition_run = False
-        if (PLOFA_TRANSITION_RUN and pname != getattr(self, "_dead_ball_owner", None)
+        _winger_read = str(os.environ.get("PLOFA_WINGER_READ", "1")).strip().lower() not in ("0", "false", "no")
+        if (PLOFA_TRANSITION_RUN and (not _winger_read)
+                and pname != getattr(self, "_dead_ball_owner", None)
                 and pos in ("LW", "RW")):
             _ar_tr = self.position_engine.team_attacks_right.get(team, True)
             _me_ax = cx if _ar_tr else (105.0 - cx)
@@ -4794,6 +5127,7 @@ class MatchEngine:
             def_avg_stamina=None,
             fallback="clearance", site="second_ball",
             read_meta=read_meta,
+            read=_read,
         )
 
     def _run_minute(self, minute: int):
@@ -6692,11 +7026,20 @@ class MatchEngine:
                         else self.state.last_ball_x
                     _read_by = read.perceived_y if read is not None \
                         else self.state.last_ball_y
+                    # DEFENSIVE CONTEST OWNERSHIP: the deterministic owner is
+                    # the actor for the facing, tightness, action choice and
+                    # chain execution (None when the gate is off).
+                    _owner = self._owner_name_for(
+                        defending_team, ctx_x, ctx_y, read)
                     _face_x, _face_y = self._defender_facing_at(
                         defending_team,
                         read.perceived_x if read is not None else ctx_x,
                         read.perceived_y if read is not None else ctx_y,
-                        own_goal_x)
+                        own_goal_x,
+                        defender_name=_owner)
+                    _opp_dist = self._contest_distance(
+                        defending_team, attacking_team, ctx_x, ctx_y,
+                        defender_name=_owner)
                     # Action type: learned DefensiveActionBrain when engaged,
                     # else the heuristic danger-scaled weights.  The physical
                     # clearance/block feasibility grip lives inside
@@ -6706,35 +7049,42 @@ class MatchEngine:
                         self, defending_team, attacking_team,
                         danger, ctx_x, ctx_y,
                         self._infer_aerial_ball(poss_result.events, last_evt),
-                        self._contest_distance(defending_team, attacking_team,
-                                               ctx_x, ctx_y),
+                        _opp_dist,
                         attacks_right,
                         _read_bx, _read_by,
                         press_occurred=pressure_occurred,
-                    )
-                    def_result = ChainDispatcher.defensive_action(
-                        minute, defending_team, attacking_team,
-                        def_players, att_players, self.state, action_type,
-                        context_x=ctx_x, context_y=ctx_y,
-                        attacks_right=attacks_right,
-                        danger_level=danger,
+                        site="contest",
+                        owner_name=_owner,
                         perception_mult=perception_mult,
-                        ball_aerial=self._infer_aerial_ball(poss_result.events, last_evt),
-                        own_goal_x=own_goal_x,
-                        position_engine=self.position_engine,
-                        ball_z=self._infer_ball_height(poss_result.events, last_evt),
-                        defender_facing_x=_face_x,
-                        defender_facing_y=_face_y,
-                        opponent_distance=self._contest_distance(
-                            defending_team, attacking_team, ctx_x, ctx_y),
-                        stamina=def_avg_stamina,
-                        referee_strictness=self.config.referee_strictness,
-                        def_read_meta=read_meta,
                     )
-                    if self._absorb_chain(def_result, minute): break
-                    if def_result.possession_lost:
-                        self._arm_possession_winner(defending_team, def_result)
-                        continue  # Defense won the ball -- next sequence is theirs
+                    if action_type == "contain":
+                        # Owner chose to jockey: no event, no phantom duel;
+                        # the attacking sequence simply continues.
+                        pass
+                    else:
+                        def_result = ChainDispatcher.defensive_action(
+                            minute, defending_team, attacking_team,
+                            def_players, att_players, self.state, action_type,
+                            context_x=ctx_x, context_y=ctx_y,
+                            attacks_right=attacks_right,
+                            danger_level=danger,
+                            perception_mult=perception_mult,
+                            ball_aerial=self._infer_aerial_ball(poss_result.events, last_evt),
+                            own_goal_x=own_goal_x,
+                            position_engine=self.position_engine,
+                            ball_z=self._infer_ball_height(poss_result.events, last_evt),
+                            defender_facing_x=_face_x,
+                            defender_facing_y=_face_y,
+                            opponent_distance=_opp_dist,
+                            stamina=def_avg_stamina,
+                            referee_strictness=self.config.referee_strictness,
+                            def_read_meta=read_meta,
+                            owner_name=_owner,
+                        )
+                        if self._absorb_chain(def_result, minute): break
+                        if def_result.possession_lost:
+                            self._arm_possession_winner(defending_team, def_result)
+                            continue  # Defense won the ball -- next sequence is theirs
 
             # ── DIRECT CLEARANCE (even without press) ─────────────
             if not poss_result.possession_lost:
@@ -6752,11 +7102,17 @@ class MatchEngine:
                         self._perceived_danger(
                             defending_team, ctx_x, ctx_y, attacks_right)
                     _own_goal_x = 105.0 if attacks_right else 0.0
+                    _owner = self._owner_name_for(
+                        defending_team, ctx_x, ctx_y, read)
                     _face_x, _face_y = self._defender_facing_at(
                         defending_team,
                         read.perceived_x if read is not None else ctx_x,
                         read.perceived_y if read is not None else ctx_y,
-                        _own_goal_x)
+                        _own_goal_x,
+                        defender_name=_owner)
+                    _opp_dist = self._contest_distance(
+                        defending_team, attacking_team, ctx_x, ctx_y,
+                        defender_name=_owner)
                     _calm = read is not None and danger_now < 35.0
                     # Same learned action controller as the open-play contest:
                     # the trigger (dead ball in our third) is a material FEASIBILITY
@@ -6766,38 +7122,44 @@ class MatchEngine:
                         self, defending_team, attacking_team,
                         danger_now, ctx_x, ctx_y,
                         self._infer_aerial_ball(poss_result.events, last_evt),
-                        self._contest_distance(defending_team, attacking_team,
-                                               ctx_x, ctx_y),
+                        _opp_dist,
                         attacks_right,
                         read.perceived_x if read is not None else self.state.last_ball_x,
                         read.perceived_y if read is not None else self.state.last_ball_y,
                         press_occurred=pressure_occurred,
                         fallback=None if _calm else "clearance",
                         site="direct_clearance",
-                    )
-                    def_result = ChainDispatcher.defensive_action(
-                        minute, defending_team, attacking_team,
-                        def_players, att_players, self.state, action_type,
-                        context_x=ctx_x, context_y=ctx_y,
-                        attacks_right=attacks_right,
-                        danger_level=danger_now,
+                        owner_name=_owner,
                         perception_mult=perception_mult,
-                        ball_aerial=self._infer_aerial_ball(poss_result.events, last_evt),
-                        own_goal_x=_own_goal_x,
-                        position_engine=self.position_engine,
-                        ball_z=self._infer_ball_height(poss_result.events, last_evt),
-                        defender_facing_x=_face_x,
-                        defender_facing_y=_face_y,
-                        opponent_distance=self._contest_distance(
-                            defending_team, attacking_team, ctx_x, ctx_y),
-                        stamina=def_avg_stamina,
-                        referee_strictness=self.config.referee_strictness,
-                        def_read_meta=read_meta,
                     )
-                    if self._absorb_chain(def_result, minute): break
-                    if def_result.possession_lost:
-                        self._arm_possession_winner(defending_team, def_result)
-                        continue
+                    if action_type == "contain":
+                        # Owner chose to jockey: no event, no phantom duel;
+                        # the attacking sequence simply continues.
+                        pass
+                    else:
+                        def_result = ChainDispatcher.defensive_action(
+                            minute, defending_team, attacking_team,
+                            def_players, att_players, self.state, action_type,
+                            context_x=ctx_x, context_y=ctx_y,
+                            attacks_right=attacks_right,
+                            danger_level=danger_now,
+                            perception_mult=perception_mult,
+                            ball_aerial=self._infer_aerial_ball(poss_result.events, last_evt),
+                            own_goal_x=_own_goal_x,
+                            position_engine=self.position_engine,
+                            ball_z=self._infer_ball_height(poss_result.events, last_evt),
+                            defender_facing_x=_face_x,
+                            defender_facing_y=_face_y,
+                            opponent_distance=_opp_dist,
+                            stamina=def_avg_stamina,
+                            referee_strictness=self.config.referee_strictness,
+                            def_read_meta=read_meta,
+                            owner_name=_owner,
+                        )
+                        if self._absorb_chain(def_result, minute): break
+                        if def_result.possession_lost:
+                            self._arm_possession_winner(defending_team, def_result)
+                            continue
 
             # ── GAME STATE: shot volume and quality modifiers ────────
             gd = self.state.home_goals - self.state.away_goals
@@ -7141,6 +7503,7 @@ class MatchEngine:
             def_avg_stamina=def_avg_stamina,
             fallback="clearance", site="recovery",
             read_meta=read_meta,
+            read=_read,
         )
 
     def _defensive_act_at(self, minute, attacking_team, defending_team,
@@ -7148,7 +7511,7 @@ class MatchEngine:
                           ctx_x, ctx_y, ball_aerial, ball_z,
                           danger, perception_mult, def_avg_stamina,
                           fallback="clearance", site="contest",
-                          read_meta=None) -> bool:
+                          read_meta=None, read=None) -> bool:
         """Resolve ONE defensive act at ``(ctx_x, ctx_y)`` through the same
         brain/chain pipeline, and absorb it onto the timeline.
 
@@ -7159,8 +7522,13 @@ class MatchEngine:
         (``_def_action_choice``), with ``fallback`` applied when no brain is
         loaded and ``site`` recorded only for collector probes.
         """
+        # DEFENSIVE CONTEST OWNERSHIP: the same owner reads/decides/executes.
+        # Contain is never allowed here (recovery / second_ball are forced
+        # material get-it-away acts; defensive_ownership.can_contain_at).
+        owner = self._owner_name_for(defending_team, ctx_x, ctx_y, read)
         opponent_distance = self._contest_distance(
-            defending_team, attacking_team, ctx_x, ctx_y)
+            defending_team, attacking_team, ctx_x, ctx_y,
+            defender_name=owner)
         action_type = _def_action_choice(
             self, defending_team, attacking_team,
             danger, ctx_x, ctx_y,
@@ -7171,7 +7539,12 @@ class MatchEngine:
             press_occurred=False,
             fallback=fallback,
             site=site,
+            owner_name=owner,
+            perception_mult=perception_mult,
         )
+        # Defensive guard: contain is not a legal act at the forced sites.
+        if action_type == "contain":
+            action_type = fallback or "clearance"
         # The turnover already happened: the ball is loose or defensive. A
         # "tackle"/"interception" here is a phantom contest against a man who
         # no longer has the ball (duel_audit: a second duel loss for one
@@ -7182,7 +7555,8 @@ class MatchEngine:
         own_goal_x = 105.0 if attacks_right else 0.0
         from event_chain import ChainDispatcher
         facing_x, facing_y = self._defender_facing_at(
-            defending_team, ctx_x, ctx_y, own_goal_x)
+            defending_team, ctx_x, ctx_y, own_goal_x,
+            defender_name=owner)
         def_result = ChainDispatcher.defensive_action(
             minute, defending_team, attacking_team,
             def_players, att_players, self.state, action_type,
@@ -7200,6 +7574,7 @@ class MatchEngine:
             stamina=def_avg_stamina,
             referee_strictness=self.config.referee_strictness,
             def_read_meta=read_meta,
+            owner_name=owner,
         )
         # Tag the act with its call site so a census can tell a deep
         # recovery from a box second ball. Engine-internal metadata only.
@@ -7217,9 +7592,35 @@ class MatchEngine:
     # replaces it with the acting defender's own ball estimate (FOV cone,
     # scan cadence, head turn, last-known memory) and his own DNA-derived
     # reading quality.  The legacy path is untouched when PLOFA_DEF_VISION=0.
+    def _owner_name_for(self, defending_team: str, ctx_x: float,
+                        ctx_y: float, read: Any = None) -> Optional[str]:
+        """Acting contest owner name when PLOFA_DEF_OWNERSHIP is ON, else None.
+
+        The owner must be the same man across the read, the action choice and
+        the chain execution.  When a read exists it already names the owner;
+        otherwise (e.g. DEF_VISION off) select deterministically here.
+        """
+        if not _def_ownership_on():
+            return None
+        if read is not None:
+            nm = getattr(read, "name", None)
+            if nm:
+                return str(nm)
+        try:
+            import defensive_ownership as _do
+            own = _do.select_owner(self, defending_team, ctx_x, ctx_y)
+            return own.owner if own is not None else None
+        except Exception:
+            return None
+
     def _def_vision_read(self, defending_team: str, ctx_x: float,
                          ctx_y: float, attacks_right: bool):
-        """Nearest outfield defender's own read of the ball, or None."""
+        """Nearest outfield defender's own read of the ball, or None.
+
+        With PLOFA_DEF_OWNERSHIP=1 this is the deterministic CONTEST OWNER's
+        own read (the man who will decide and execute), not merely the
+        nearest tracked body.
+        """
         try:
             import defensive_vision as _dv
         except Exception:
@@ -7229,20 +7630,31 @@ class MatchEngine:
         pe = getattr(self, "position_engine", None)
         if pe is None:
             return None
-        nearest = None
-        try:
-            for pn in pe.team_rosters.get(defending_team, []):
-                st = pe.states.get(pn)
-                if st is None or getattr(st, "position", "") == "GK":
-                    continue
-                d = (st.current_x - ctx_x) ** 2 + (st.current_y - ctx_y) ** 2
-                if nearest is None or d < nearest[0]:
-                    nearest = (d, pn)
-        except Exception:
-            return None
-        if nearest is None:
-            return None
-        pname = nearest[1]
+        ownership = None
+        if _def_ownership_on():
+            try:
+                import defensive_ownership as _do
+                ownership = _do.select_owner(
+                    self, defending_team, float(ctx_x), float(ctx_y))
+            except Exception:
+                ownership = None
+        if ownership is not None:
+            pname = ownership.owner
+        else:
+            nearest = None
+            try:
+                for pn in pe.team_rosters.get(defending_team, []):
+                    st = pe.states.get(pn)
+                    if st is None or getattr(st, "position", "") == "GK":
+                        continue
+                    d = (st.current_x - ctx_x) ** 2 + (st.current_y - ctx_y) ** 2
+                    if nearest is None or d < nearest[0]:
+                        nearest = (d, pn)
+            except Exception:
+                return None
+            if nearest is None:
+                return None
+            pname = nearest[1]
         player = next(
             (p for p in self.active_players.get(defending_team, [])
              if getattr(p, "name", "") == pname), None)
@@ -7256,10 +7668,16 @@ class MatchEngine:
         except Exception:
             own_dir = not attacks_right
         clock_s = float(getattr(self.state, "match_clock_s", 0.0) or 0.0)
-        return _dv.perceive_defensive_threat(
+        read = _dv.perceive_defensive_threat(
             self, player, defending_team, float(ctx_x), float(ctx_y),
             clock_s / 60.0, attacks_right=own_dir,
         )
+        if ownership is not None:
+            try:
+                read.extra["ownership"] = ownership.as_meta()
+            except Exception:
+                pass
+        return read
 
     def _perceived_danger(self, defending_team: str, ctx_x: float,
                           ctx_y: float, attacks_right: bool):
@@ -7276,7 +7694,17 @@ class MatchEngine:
             danger, mult = self._modulate_danger_perception(
                 base, defending_team, ctx_x, ctx_y)
             return danger, mult, None, None
-        return read.danger, read.perception_mult, read.as_meta(), read
+        meta = read.as_meta()
+        own_meta = None
+        try:
+            own_meta = (getattr(read, "extra", None) or {}).get("ownership")
+        except Exception:
+            own_meta = None
+        if own_meta:
+            meta.update(own_meta)
+            meta["def_true_x"] = round(float(read.true_x), 1)
+            meta["def_true_y"] = round(float(read.true_y), 1)
+        return read.danger, read.perception_mult, meta, read
 
     def _attempt_danger(self, defending_team: str, belief: float) -> float:
         """Danger that triggers a defensive ATTEMPT (not the choice).
@@ -7428,7 +7856,8 @@ class MatchEngine:
         return round(random.uniform(0.2, 1.1), 2)
 
     def _defender_facing_at(self, def_team: str, bx: float, by: float,
-                            own_goal_x: float) -> Tuple[float, float]:
+                            own_goal_x: float,
+                            defender_name: Optional[str] = None) -> Tuple[float, float]:
         """
         Checkpoint 10 -- which way is the nearest defender facing when they
         react to the ball? A defender still goal-side of the ball faces the
@@ -7436,8 +7865,24 @@ class MatchEngine:
         their own goalpost xy than they are) is sprinting back and faces their
         own goal -- the Blind/Panic zone where sliced clearances and own goals
         live.
+
+        With defender_name (ownership ON) the facing belongs to the ACTING
+        owner instead of the nearest tracked body.
         """
         from threat_engine import defender_facing_point
+        if defender_name:
+            for p in self.active_players.get(def_team, []):
+                if getattr(p, "name", "") != defender_name:
+                    continue
+                st = self.position_engine.states.get(defender_name)
+                if st is not None:
+                    dx, dy = st.current_x, st.current_y
+                else:
+                    try:
+                        dx, dy = self.position_engine.get_position(defender_name)
+                    except Exception:
+                        break
+                return defender_facing_point(dx, dy, bx, by, own_goal_x)
         best = None
         for p in self.active_players.get(def_team, []):
             if getattr(p, "position", "") == "GK":
@@ -7451,23 +7896,38 @@ class MatchEngine:
         return defender_facing_point(best[1], best[2], bx, by, own_goal_x)
 
     def _contest_distance(self, def_team: str, att_team: str,
-                          bx: float, by: float) -> Optional[float]:
+                          bx: float, by: float,
+                          defender_name: Optional[str] = None) -> Optional[float]:
         """
         Checkpoint 10 -- how CONTESTED is the clearing defender? The distance
         (metres) from the defender nearest the ball to the nearest attacking
         player. 0.5m = fully contested (spec); under ~2m it starts amplifying
         P_fail. None when there's no attacker near enough to care.
+
+        With defender_name (ownership ON) the tightness is measured for the
+        ACTING owner, matching the actor who reads and decides.
         """
-        near_def = []
-        for p in self.active_players.get(def_team, []):
-            if getattr(p, "position", "") == "GK":
-                continue
-            dx, dy = self.position_engine.get_position(p.name)
-            if (dx - bx) ** 2 + (dy - by) ** 2 <= 225.0:   # within 15m of ball
-                near_def.append((dx, dy))
-        if not near_def:
-            return None
-        dx, dy = min(near_def, key=lambda q: (q[0] - bx) ** 2 + (q[1] - by) ** 2)
+        dx = dy = None
+        if defender_name:
+            st = self.position_engine.states.get(defender_name)
+            if st is not None:
+                dx, dy = st.current_x, st.current_y
+            else:
+                try:
+                    dx, dy = self.position_engine.get_position(defender_name)
+                except Exception:
+                    dx = dy = None
+        if dx is None:
+            near_def = []
+            for p in self.active_players.get(def_team, []):
+                if getattr(p, "position", "") == "GK":
+                    continue
+                px, py = self.position_engine.get_position(p.name)
+                if (px - bx) ** 2 + (py - by) ** 2 <= 225.0:   # within 15m of ball
+                    near_def.append((px, py))
+            if not near_def:
+                return None
+            dx, dy = min(near_def, key=lambda q: (q[0] - bx) ** 2 + (q[1] - by) ** 2)
         best = None
         for p in self.active_players.get(att_team, []):
             if getattr(p, "position", "") == "GK":

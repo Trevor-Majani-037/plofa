@@ -377,6 +377,7 @@ class MidfielderBehaviorEngine:
         position_engine=None,
         anchor_y: float = CENTER_Y,
         stamina_pct: float = 100.0,
+        rng=None,
     ) -> bool:
         """Drop between the CBs to offer a build-up outlet."""
         if not profile.in_build_zone(x, attacks_right) and not profile.in_build_zone(ball_x, attacks_right):
@@ -392,7 +393,7 @@ class MidfielderBehaviorEngine:
         # Under pressure even a high build-duty pivot hesitates (press-risk).
         pressure_mult = 0.6 if under_pressure else 1.0
         prob = (profile.build_duty * 0.7 + profile.delivery_instinct * 0.15) * stam * pressure_mult
-        return random.random() < prob
+        return (rng or random.random)() < prob
 
     @staticmethod
     def should_carry_forward(
@@ -402,13 +403,14 @@ class MidfielderBehaviorEngine:
         position_engine=None,
         anchor_y: float = CENTER_Y,
         stamina_pct: float = 100.0,
+        rng=None,
     ) -> bool:
         """Drive through the lines into the half-space ahead."""
         stam = _stamina_mult(stamina_pct)
         open_ahead = profile.space_ahead(x, y, attacks_right, defenders, position_engine) \
             if (defenders and position_engine) else 0.6
         prob = (profile.carry_forward_instinct * 0.6 + open_ahead * 0.3) * stam
-        return random.random() < prob
+        return (rng or random.random)() < prob
 
     @staticmethod
     def should_arrive_late(
@@ -416,13 +418,14 @@ class MidfielderBehaviorEngine:
         x: float, y: float, attacks_right: bool,
         ball_in_final_third: bool = False,
         stamina_pct: float = 100.0,
+        rng=None,
     ) -> bool:
         """Time a late run into the box from deep."""
         if not ball_in_final_third:
             return False
         stam = _stamina_mult(stamina_pct)
         prob = profile.late_box_instinct * 0.7 * stam
-        return random.random() < prob
+        return (rng or random.random)() < prob
 
     @staticmethod
     def should_orbit(
@@ -433,6 +436,7 @@ class MidfielderBehaviorEngine:
         position_engine=None,
         block_channels: Optional[List] = None,
         stamina_pct: float = 100.0,
+        rng=None,
     ) -> bool:
         """Drift to the far-side open channel — the orbital node duty.
 
@@ -473,7 +477,7 @@ class MidfielderBehaviorEngine:
         prob = profile.orbit_instinct * 0.55 * stam
         if same_side:
             prob *= 1.35  # Stronger pull when player mirrors the ball
-        return random.random() < prob
+        return (rng or random.random)() < prob
 
     @staticmethod
     def decide_run(
@@ -488,6 +492,7 @@ class MidfielderBehaviorEngine:
         anchor_y: float = CENTER_Y,
         stamina_pct: float = 100.0,
         block_channels: Optional[List] = None,
+        rng=None,
     ) -> Optional[str]:
         """
         Which run does this midfielder make right now?
@@ -506,10 +511,10 @@ class MidfielderBehaviorEngine:
         if profile.role == "cam":
             # Classic #10: pocket-first; shadow striker leans late box.
             if ball_final and profile.late_box_instinct > 0.45:
-                if random.random() < profile.late_box_instinct * 0.7 * stam:
+                if (rng or random.random)() < profile.late_box_instinct * 0.7 * stam:
                     return "late"
             if profile.pocket_instinct > 0.30:
-                if random.random() < (profile.pocket_instinct * 0.6 + 0.2) * stam:
+                if (rng or random.random)() < (profile.pocket_instinct * 0.6 + 0.2) * stam:
                     return "pocket"
             return None
 
@@ -582,6 +587,7 @@ class MidfielderBehaviorEngine:
         ball_x: float, ball_y: float,
         attackers: Optional[List], position_engine,
         stamina_pct: float = 100.0,
+        rng=None,
     ) -> str:
         """
         Out-of-possession assignment for a CM/CAM:
@@ -594,11 +600,11 @@ class MidfielderBehaviorEngine:
         stam = _stamina_mult(stamina_pct)
         triggered = profile.press_trigger(x, y, attackers, position_engine, attacks_right)
         if triggered and profile.press_instinct > 0.45:
-            if random.random() < profile.press_instinct * 0.85 * stam:
+            if (rng or random.random)() < profile.press_instinct * 0.85 * stam:
                 return "press"
         own_half = (ball_x < 52.5) if attacks_right else (ball_x > 52.5)
         if profile.recovery_instinct >= profile.press_instinct and own_half:
-            if random.random() < profile.recovery_instinct * 0.70 * stam:
+            if (rng or random.random)() < profile.recovery_instinct * 0.70 * stam:
                 return "recover"
         return "hold"
 
@@ -611,6 +617,7 @@ class MidfielderBehaviorEngine:
         stamina_pct: float = 100.0,
         pitch_control_result=None,
         pitch_control_field=None,
+        rng=None,
     ) -> bool:
         """Does this midfielder's delivery instinct + an open forward lane
         favour a through ball right now?"""
@@ -620,7 +627,7 @@ class MidfielderBehaviorEngine:
             pitch_control_result, pitch_control_field) \
             if (defenders and position_engine) else 0.6
         prob = (profile.delivery_instinct * 0.6 + lane * 0.3) * stam
-        return random.random() < prob
+        return (rng or random.random)() < prob
 
     @staticmethod
     def should_switch(
@@ -629,11 +636,12 @@ class MidfielderBehaviorEngine:
         defenders: Optional[List] = None,
         position_engine=None,
         stamina_pct: float = 100.0,
+        rng=None,
     ) -> bool:
         """A patient playmaker switching the point of attack."""
         stam = _stamina_mult(stamina_pct)
         prob = profile.delivery_instinct * 0.5 * stam
-        return random.random() < prob
+        return (rng or random.random)() < prob
 
     @staticmethod
     def cam_pocket_target(

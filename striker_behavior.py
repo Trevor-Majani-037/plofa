@@ -189,15 +189,16 @@ class StrikerSpatialProfile:
     HOLD_UP_LINK_M: float = 18.0
 
     def hold_up_target(self, ball_x: float, ball_y: float, attacks_right: bool,
-                       striker_x: Optional[float] = None) -> Tuple[float, float]:
+                       striker_x: Optional[float] = None,
+                       pin_floor_nx: Optional[float] = None) -> Tuple[float, float]:
         """Drop to link: come short, toward the ball, half-turned.
 
         With ``striker_x`` given (the live call sites) the drop is bounded by
         the LINK RANGE: he only checks toward the ball when it is within
-        ``HOLD_UP_LINK_M`` of him, otherwise he keeps his current depth. The
-        old unconditional ``ball_x - 6`` is what parked the striker at the
-        halfway line for the whole match (measured: Lige-8 ST 103 passes,
-        median origin x 55.8, 51 of them backward).
+        ``HOLD_UP_LINK_M`` of him, otherwise he keeps his current depth.
+        When ``pin_floor_nx`` is supplied (e.g. ``66.0`` for non-false-nine
+        modern strikers), he stays ahead of that line near the opponent's
+        backline rather than retreating to midfield.
         """
         sign = 1.0 if attacks_right else -1.0
         tx = max(35.0, min(62.0, ball_x - sign * 6.0))
@@ -207,6 +208,12 @@ class StrikerSpatialProfile:
             ax = striker_x if attacks_right else PITCH_X - striker_x
             t_ax = tx if attacks_right else PITCH_X - tx
             t_ax = max(t_ax, ax)
+            tx = t_ax if attacks_right else PITCH_X - t_ax
+        if pin_floor_nx is not None:
+            # Modern #9: stay ahead of the ball / pinned near the last line.
+            b_nx = ball_x if attacks_right else PITCH_X - ball_x
+            t_ax = tx if attacks_right else PITCH_X - tx
+            t_ax = max(t_ax, float(pin_floor_nx), min(86.0, b_nx + 4.0))
             tx = t_ax if attacks_right else PITCH_X - t_ax
         ty = ball_y + (CENTER_Y - ball_y) * 0.2
         return tx, ty
@@ -254,8 +261,10 @@ class StrikerBehaviorEngine:
         """Drop off the front to link play (target man / DLS)."""
         if not in_possession:
             return False
-        # Only drop when the ball is in the build/middle third (not already in the box).
-        if profile.in_final_third(ball_x, attacks_right):
+        # Only drop when the ball is in the attacking half's build/middle zone
+        # (not in our own half and not already in the final third).
+        ball_nx = ball_x if attacks_right else PITCH_X - ball_x
+        if ball_nx < 52.5 or profile.in_final_third(ball_x, attacks_right):
             return False
         prob = profile.hold_up_instinct * 0.6
         return (rng or random.random)() < prob

@@ -59,7 +59,7 @@ from winger_behavior import (
     LEFT_TOUCHLINE_ANCHOR_Y,
     RIGHT_TOUCHLINE_ANCHOR_Y,
 )
-from fullback_behavior import FullbackRegistry, FullbackBehaviorEngine
+from fullback_behavior import (FullbackRegistry, FullbackBehaviorEngine, _attacks_right_advance_gate_x, _attacks_right_overlap_zone_x)
 from midfielder_behavior import MidfieldRegistry, MidfielderBehaviorEngine
 from striker_behavior import StrikerRegistry, StrikerBehaviorEngine
 from block_awareness import HalfSpaceMagnet
@@ -4078,6 +4078,7 @@ class PositionEngine:
         if ball_x is None or ball_y is None:
             return {}
         defenders = self._opponent_shape_shims(team_name)
+        _st_read_flag = str(os.environ.get("PLOFA_STRIKER_READ", "1")).strip().lower() not in ("0", "false", "no")
         out: Dict[str, Tuple[float, float, float, str]] = {}
         for name in self.team_rosters.get(team_name, []):
             st = self.states.get(name)
@@ -4086,28 +4087,47 @@ class PositionEngine:
             prof = self.striker_registry.get(name)
             if prof is None:
                 continue
+            _d_use = defenders
+            _pe_use = self
+            _bx, _by = ball_x, ball_y
+            _rng = self._deterministic_rng(team_name, name, minute)
+            if _st_read_flag:
+                try:
+                    from fullback_support import build_player_read as _pr, perceived_opponents as _po, deterministic_rng as _dr
+                    _now = float(getattr(self, "_match_clock_s", 0.0) or 0.0)
+                    _read = _pr(self, team_name, None, name, getattr(st, "position", "ST"),
+                                ball_x, ball_y, attacks_right, _now, _now / 60.0,
+                                players_by_name=None, opp_players=list(defenders))
+                except Exception:
+                    _read = None
+                if _read is not None:
+                    _d_use = _po(_read)
+                    _pe_use = _read
+                    _bx, _by = _read.ball_x, _read.ball_y
+                    _rng = _dr(name, int(minute or 0), "st")
             m = StrikerBehaviorEngine.decide_run(
-                prof, st.current_x, st.current_y, attacks_right, ball_x, ball_y,
-                in_possession=True, defenders=defenders, position_engine=self,
+                prof, st.current_x, st.current_y, attacks_right, _bx, _by,
+                in_possession=True, defenders=_d_use, position_engine=_pe_use,
                 anchor_y=st.home_y, stamina_pct=stamina_pct,
-                rng=self._deterministic_rng(team_name, name, minute),
+                rng=_rng,
             )
             if m is None:
                 continue
             if m == "behind":
-                line = prof.offside_line_nx(attacks_right, defenders, self)
+                line = prof.offside_line_nx(attacks_right, _d_use, _pe_use)
                 target = prof.run_behind_target(attacks_right, st.home_y, line)
             elif m == "hold":
-                target = prof.hold_up_target(ball_x, ball_y, attacks_right,
-                                             striker_x=st.current_x)
+                target = prof.hold_up_target(_bx, _by, attacks_right,
+                                             striker_x=st.current_x,
+                                             pin_floor_nx=66.0)
             else:   # "box"
-                target = prof.box_arrival_target(ball_x, ball_y, attacks_right)
+                target = prof.box_arrival_target(_bx, _by, attacks_right)
             tx, ty = target
             # Same pressure-bend the per-minute step used: a run into a
             # pressed pocket is abandoned for the safer anchor, so a striker
             # does not jog into three men every time the channel is nominally open.
             press = self._opponent_pressure_at(
-                tx, ty, defenders, ball_x, ball_y, attacks_right)
+                tx, ty, _d_use, _bx, _by, attacks_right)
             if press > 0.55:
                 tx += (st.home_x - tx) * 0.35
                 ty += (st.home_y - ty) * 0.30
@@ -4272,6 +4292,7 @@ class PositionEngine:
         self, team_name: str, ball_x: Optional[float], ball_y: Optional[float],
         has_ball: bool, attacks_right: bool = True,
         opp_block=None, minute: Optional[int] = None,
+        now_s: Optional[float] = None,
     ) -> Dict[str, Tuple[float, float, float, str]]:
         """{name: (blend, tx, ty, mode)} for every non-striker run, live.
 
@@ -4293,7 +4314,8 @@ class PositionEngine:
         rng_state = random.getstate()
         try:
             for name, (mode, tx, ty) in self._wide_run_targets(
-                    team_name, ball_x, ball_y, attacks_right, defenders).items():
+                    team_name, ball_x, ball_y, attacks_right, defenders,
+                    now_s=now_s).items():
                 out[name] = (self.OFFBALL_RUN_BLEND_WIDE, tx, ty, mode)
             for name, (mode, tx, ty) in self._midfield_run_targets(
                     team_name, ball_x, ball_y, attacks_right, defenders,
@@ -4316,6 +4338,7 @@ class PositionEngine:
     def _wide_run_targets(
         self, team_name: str, ball_x: float, ball_y: float,
         attacks_right: bool, opponent_players: Optional[List],
+        now_s: Optional[float] = None,
     ) -> Dict[str, Tuple[str, float, float]]:
         """{name: (mode, tx, ty)} for LW/RW/LB/RB runs - DECISION ONLY.
 
@@ -4349,11 +4372,37 @@ class PositionEngine:
             if pos in ("LW", "RW"):
                 wp = self.winger_registry.get(name)
                 if wp is not None:
+                    _wg_decide = str(os.environ.get("PLOFA_WINGER_READ", "1")).strip().lower() not in ("0", "false", "no")
                     x, y = state.current_x, state.current_y
+                    _wg_defenders = opponent_players
+                    _wg_pe = self
+                    _wg_ball_x, _wg_ball_y = ball_x, ball_y
+                    _wg_rng = None
+                    if _wg_decide:
+                        try:
+                            from fullback_support import build_player_read as _wg_build, perceived_opponents as _wg_opps, deterministic_rng as _wg_drng
+                            _wg_clock = now_s
+                            if _wg_clock is None:
+                                _wg_clock = float(getattr(self, "_match_clock_s", 0.0) or 0.0)
+                            _wg_clock = float(_wg_clock or 0.0)
+                            _wg_read = _wg_build(
+                                self, team_name, None, name, pos,
+                                ball_x, ball_y, attacks_right,
+                                _wg_clock, _wg_clock / 60.0,
+                                players_by_name=None,
+                                opp_players=list(opponent_players or []),
+                            )
+                        except Exception:
+                            _wg_read = None
+                        if _wg_read is not None:
+                            _wg_defenders = _wg_opps(_wg_read)
+                            _wg_pe = _wg_read
+                            _wg_ball_x, _wg_ball_y = _wg_read.ball_x, _wg_read.ball_y
+                            _wg_rng = _wg_drng(name, int(_wg_clock / 60.0), "wg")
                     if WingerBehaviorEngine.should_drive_byline(
                             wp, x, y, attacks_right,
-                            defenders=opponent_players, position_engine=self,
-                            anchor_y=anchor_y):
+                            defenders=_wg_defenders, position_engine=_wg_pe,
+                            anchor_y=anchor_y, rng=_wg_rng):
                         mode = "byline"
                         tx = min(max(x + sign * 14.0, 70.0), 98.0) if attacks_right \
                             else max(min(x + sign * 14.0, 35.0), 7.0)
@@ -4361,8 +4410,8 @@ class PositionEngine:
                         target = (tx, ty)
                     elif WingerBehaviorEngine.should_cut_inside(
                             wp, x, y, attacks_right,
-                            defenders=opponent_players, position_engine=self,
-                            anchor_y=anchor_y):
+                            defenders=_wg_defenders, position_engine=_wg_pe,
+                            anchor_y=anchor_y, rng=_wg_rng):
                         mode = "cut"
                         tx = min(x + sign * 10.0, 92.0) if attacks_right \
                             else max(x + sign * 10.0, 13.0)
@@ -4370,13 +4419,20 @@ class PositionEngine:
                         target = (tx, half_y)
                     elif WingerBehaviorEngine.should_enter_box(
                             wp, x, y, attacks_right,
-                            ball_on_opposite_flank=abs(ball_y - anchor_y) > 18.0):
+                            ball_on_opposite_flank=abs(_wg_ball_y - anchor_y) > 18.0,
+                            rng=_wg_rng):
                         mode = "box"
                         tx = min(max(x + sign * 6.0, 80.0), 96.0) if attacks_right \
                             else max(min(x + sign * 6.0, 25.0), 9.0)
-                        ty = WingerBehaviorEngine.back_post_target_y(wp, ball_y)
+                        ty = WingerBehaviorEngine.back_post_target_y(wp, _wg_ball_y)
                         target = (tx, ty)
             else:  # LB / RB
+                _fb_decide = str(os.environ.get("PLOFA_FB_SUPPORT_DECIDE", "1")).strip().lower() not in ("0", "false", "no")
+                if _fb_decide:
+                    # Single owner when flag ON: match_engine._offball_move_player
+                    # makes the perceived-read support decision and nudges the body.
+                    # Do not emit a competing advance target here.
+                    continue
                 fb = self.fullback_registry.get(name)
                 if fb is not None:
                     tucking = (fb.tuck_instinct > 0.30
@@ -4417,6 +4473,7 @@ class PositionEngine:
         team_name: str, minute: int,
         ball_x: Optional[float], ball_y: Optional[float],
         attacks_right: bool, opponent_players: Optional[List],
+        now_s: Optional[float] = None,
     ) -> None:
         """
         Checkpoint 32b - CONTINUOUS, SHAPE-AWARE wide runs.
@@ -4444,7 +4501,8 @@ class PositionEngine:
                 state.run_mode = None
                 continue
             entry = self._wide_run_targets(
-                team_name, ball_x, ball_y, attacks_right, opponent_players
+                team_name, ball_x, ball_y, attacks_right, opponent_players,
+                now_s=now_s if now_s is not None else float(minute) * 60.0,
             ).get(name)
             if entry is None:
                 state.run_mode = None
@@ -4493,6 +4551,7 @@ class PositionEngine:
         sign = 1.0 if attacks_right else -1.0
         committed_carry = False
         block_channels = getattr(opp_block, "channels", None) if opp_block else None
+        _mf_read_flag = str(os.environ.get("PLOFA_MIDFIELD_READ", "1")).strip().lower() not in ("0", "false", "no")
         for name in self.team_rosters.get(team_name, []):
             state = self.states.get(name)
             if state is None or state.position != "CM":
@@ -4504,12 +4563,31 @@ class PositionEngine:
             x, y = state.current_x, state.current_y
             target = None
             mode = None
+            _d_use = opponent_players
+            _pe_use = self
+            _bx, _by = ball_x, ball_y
+            _rng = None
+            if _mf_read_flag:
+                try:
+                    from fullback_support import build_player_read as _pr, perceived_opponents as _po, deterministic_rng as _dr
+                    _now = float(getattr(self, "_match_clock_s", 0.0) or 0.0)
+                    _read = _pr(self, team_name, None, name, "CM",
+                                ball_x, ball_y, attacks_right, _now, _now / 60.0,
+                                players_by_name=None, opp_players=list(opponent_players or []))
+                except Exception:
+                    _read = None
+                if _read is not None:
+                    _d_use = _po(_read)
+                    _pe_use = _read
+                    _bx, _by = _read.ball_x, _read.ball_y
+                    _rng = _dr(name, int(_now / 60.0), "cm")
 
             m = MidfielderBehaviorEngine.decide_run(
-                prof, x, y, attacks_right, ball_x, ball_y,
-                in_possession=True, defenders=opponent_players,
-                position_engine=self, anchor_y=anchor_y,
+                prof, x, y, attacks_right, _bx, _by,
+                in_possession=True, defenders=_d_use,
+                position_engine=_pe_use, anchor_y=anchor_y,
                 block_channels=block_channels,
+                rng=_rng,
             )
             # Coordination: only ONE midfielder commits a carry per tick so
             # the pivot isn't vacated by two runners at once.
@@ -4532,17 +4610,17 @@ class PositionEngine:
             elif m == "carry":
                 target = MidfielderBehaviorEngine.carry_target(
                     prof, x, y, attacks_right, anchor_y,
-                    defenders=opponent_players, position_engine=self)
+                    defenders=_d_use, position_engine=_pe_use)
                 mode = "carry"
                 committed_carry = True
             elif m == "late":
-                target = prof.box_arrival_target(ball_x, ball_y, attacks_right)
+                target = prof.box_arrival_target(_bx, _by, attacks_right)
                 mode = "late"
             elif m == "orbit":
                 target = prof.orbit_target(
-                    x, y, ball_x, ball_y, attacks_right, anchor_y,
+                    x, y, _bx, _by, attacks_right, anchor_y,
                     block_channels=block_channels,
-                    defenders=opponent_players, position_engine=self)
+                    defenders=_d_use, position_engine=_pe_use)
                 mode = "orbit"
 
             if target is None:
@@ -4696,7 +4774,8 @@ class PositionEngine:
                 mode = "behind"
             elif m == "hold":
                 target = prof.hold_up_target(ball_x, ball_y, attacks_right,
-                                             striker_x=x)
+                                             striker_x=x,
+                                             pin_floor_nx=66.0)
                 mode = "hold"
             elif m == "box":
                 target = prof.box_arrival_target(ball_x, ball_y, attacks_right)
@@ -5510,6 +5589,32 @@ class PositionEngine:
                     defenders, attackers, own_goal_x, ball_x, ball_y,
                     danger_level=danger_level,
                 )
+                try:
+                    import defensive_authority as _da
+                    if _da.authority_enabled():
+                        _filtered_assign: Dict[str, MarkAssignment] = {}
+                        _clk_min = _da._clock_min(engine=self)
+                        for _dname, _mark in assignments.items():
+                            if not getattr(_mark, "covers_someone", False):
+                                continue
+                            _dst = self.states.get(_dname)
+                            if _dst is None:
+                                continue
+                            _dobj = getattr(_dst, "player", None) or _dst
+                            _ok, _m_md = _da.marking_claim_decision(
+                                self, team_name, _dobj,
+                                float(getattr(_mark, "attacker_x", ball_x)),
+                                float(getattr(_mark, "attacker_y", ball_y)),
+                                _clk_min,
+                                own_dir=(own_goal_x < 52.5),
+                                own_goal_x=own_goal_x,
+                                runner_threat=min(1.0, max(0.0, float(getattr(_mark, "priority", 0.5)))),
+                            )
+                            if _ok:
+                                _filtered_assign[_dname] = _mark
+                        assignments = _filtered_assign
+                except Exception:
+                    pass
 
         # ── P5 COMPACTNESS DIAL ───────────────────────────────────────
         # A narrow/packed team (compactness→1.0) keeps its back four hugged
@@ -5713,11 +5818,17 @@ class PositionEngine:
         back_post_y = 39.5 if ball_low else 28.5
 
         out: Dict[str, Tuple[float, float, float]] = {}
+        _wg_read = str(os.environ.get("PLOFA_WINGER_READ", "1")).strip().lower() not in ("0", "false", "no")
+        _st_read = str(os.environ.get("PLOFA_STRIKER_READ", "1")).strip().lower() not in ("0", "false", "no")
         for name in roster:
             if name == carrier_name:
                 continue
             st = self.states.get(name)
             if st is None or st.position not in self.BOX_OCCUPATION_ROLES:
+                continue
+            if _wg_read and st.position in ("LW", "RW"):
+                continue
+            if _st_read and st.position in ("ST", "CF"):
                 continue
             if st.position in ("ST", "CF"):
                 out[name] = (0.90, goal_x + into * 9.0, CENTER_Y)

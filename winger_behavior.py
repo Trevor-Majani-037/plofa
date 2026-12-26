@@ -598,7 +598,7 @@ class WingerBehaviorEngine:
         byline_dist = profile.byline_distance(x, attacks_right)
         territory_bonus = max(0.0, 1.0 - byline_dist / 40.0) * 0.25
         prob = (profile.byline_instinct * 0.55 + territory_bonus) * stam_mult
-        return random.random() < prob
+        return (rng or random.random)() < prob
 
     @staticmethod
     def should_cut_inside(
@@ -666,7 +666,7 @@ class WingerBehaviorEngine:
         if half_space_open:
             cut_prob += 0.25
         cut_prob *= _stamina_mult(stamina_pct)
-        return random.random() < cut_prob
+        return (rng or random.random)() < cut_prob
 
     @staticmethod
     def should_cross(
