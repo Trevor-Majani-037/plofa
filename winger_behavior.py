@@ -613,6 +613,7 @@ class WingerBehaviorEngine:
         pitch_control_result: Optional["PitchControlResult"] = None,
         pitch_control_field: Optional["PitchControlField"] = None,
         stamina_pct: float = 100.0,
+        rng=None,
         anchor_y: Optional[float] = None,
     ) -> bool:
         """
