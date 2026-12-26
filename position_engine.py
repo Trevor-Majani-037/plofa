@@ -4093,6 +4093,14 @@ class PositionEngine:
             return {}
         defenders = self._opponent_shape_shims(team_name)
         _st_read_flag = str(os.environ.get("PLOFA_STRIKER_READ", "1")).strip().lower() not in ("0", "false", "no")
+        # Caller may pass a cache key tuple (team, minute, zone) as `minute`.
+        if isinstance(minute, (tuple, list)):
+            _minute_val = int(minute[1]) if len(minute) > 1 and minute[1] is not None else 0
+        else:
+            try:
+                _minute_val = int(minute or 0)
+            except Exception:
+                _minute_val = 0
         out: Dict[str, Tuple[float, float, float, str]] = {}
         for name in self.team_rosters.get(team_name, []):
             st = self.states.get(name)
@@ -4118,7 +4126,7 @@ class PositionEngine:
                     _d_use = _po(_read)
                     _pe_use = _read
                     _bx, _by = _read.ball_x, _read.ball_y
-                    _rng = _dr(name, int(minute or 0), "st")
+                    _rng = _dr(name, _minute_val, "st")
             m = StrikerBehaviorEngine.decide_run(
                 prof, st.current_x, st.current_y, attacks_right, _bx, _by,
                 in_possession=True, defenders=_d_use, position_engine=_pe_use,
