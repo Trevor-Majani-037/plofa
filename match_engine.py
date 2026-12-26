@@ -4949,7 +4949,10 @@ class MatchEngine:
                     elif _bkind == "fetch":
                         self._send_retriever(ball_x, ball_y, home_has_ball)
             # Logical-parallel offball cognition layer (data only, flagged).
-            self._update_offball_cognition_tick(_tick_t, home, away, home_has_ball, ball_x, ball_y)
+            # Throttled to every 3rd offball tick (real-life tick cadence
+            # is 10 Hz; cognition is a low-rate layer).
+            if i % 3 == 0:
+                self._update_offball_cognition_tick(_tick_t, home, away, home_has_ball, ball_x, ball_y)
             for team in (home, away):
                 has_ball = (team == home) == home_has_ball
                 for pname in self.position_engine.team_rosters.get(team, []):
