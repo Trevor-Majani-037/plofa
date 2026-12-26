@@ -4817,7 +4817,7 @@ class MatchEngine:
 
     def _offball_cognition_on(self) -> bool:
         import os
-        return os.environ.get("PLOFA_OFFBALL_COGNITION", "1") == "1"
+        return os.environ.get("PLOFA_OFFBALL_COGNITION", "0") == "1"
 
     def _update_offball_cognition_tick(self, tick_t: float, home: str, away: str,
                                        home_has_ball: bool, ball_x: float, ball_y: float) -> None:
