@@ -1,0 +1,39 @@
+{
+  "reports": {
+    "CB": {
+      "position": "CB",
+      "sequences": 816,
+      "steps": 2970,
+      "epochs": 2,
+      "seed": 123,
+      "loss_first": 2.5383900290747707,
+      "loss_last": 2.129797685246882,
+      "agreement_first": 0.2175084175084175,
+      "agreement": 0.2791245791245791,
+      "mix": {
+        "DRIBBLE": 0.001,
+        "PROGRESSIVE_PASS": 0.0013,
+        "RECYCLE": 0.9842,
+        "THROUGH_BALL": 0.0135
+      },
+      "mix_heldout": {
+        "DRIBBLE": 0.0042,
+        "PROGRESSIVE_PASS": 0.0028,
+        "RECYCLE": 0.9819,
+        "THROUGH_BALL": 0.0112
+      },
+      "train_sequences": 816,
+      "eval_sequences": 203,
+      "family": "CB",
+      "census_flags": [
+        "CB: only 4 intents",
+        "CB: RECYCLE at 98%"
+      ]
+    }
+  },
+  "flags": [
+    "CB: CB: only 4 intents",
+    "CB: CB: RECYCLE at 98%"
+  ],
+  "out_dir": "brains_v9_smoke"
+}

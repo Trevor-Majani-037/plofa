@@ -8,21 +8,25 @@
       "experience_years": 12,
       "bias_home": 0.02,
       "bias_away": -0.01,
-      "matches_officiated": 2,
+      "matches_officiated": 3,
       "matchdays_refd": [
         1,
-        3
+        3,
+        15
       ],
       "teams_seen": {
-        "Avada Zenith": 3,
-        "Claw": 1,
+        "Avada Zenith": 2,
         "Red Wolves": 1,
         "Tryox City": 1,
         "Telbey": 1,
-        "Triumpher": 1,
-        "Natrican": 1
+        "Triumpher": 2,
+        "Natrican": 1,
+        "Seafcea": 3,
+        "Lige-8": 1,
+        "Club Chovers": 2,
+        "Play City": 1
       },
-      "last_matchday": 3
+      "last_matchday": 15
     },
     {
       "name": "Juri Yuresh",
@@ -39,11 +43,16 @@
       ],
       "teams_seen": {
         "Justice": 2,
-        "Ganester": 1,
+        "Ganester": 3,
         "Avada Zenith": 2,
-        "Club Chovers": 1,
+        "Club Chovers": 2,
         "Play City": 2,
-        "Telbey": 1
+        "Natrican": 2,
+        "Uditon": 1,
+        "Claw": 1,
+        "Rodice": 1,
+        "Pearls": 1,
+        "Tryox City": 1
       },
       "last_matchday": 4
     },
@@ -62,10 +71,13 @@
       ],
       "teams_seen": {
         "Claw": 1,
-        "Triumpher": 1,
+        "Triumpher": 2,
         "Ganester": 1,
         "Red Wolves": 1,
-        "Justice": 1
+        "Pearls": 1,
+        "Telbey": 1,
+        "Justice": 1,
+        "Avada Zenith": 1
       },
       "last_matchday": 4
     },
@@ -77,22 +89,24 @@
       "experience_years": 9,
       "bias_home": 0.01,
       "bias_away": -0.02,
-      "matches_officiated": 2,
+      "matches_officiated": 3,
       "matchdays_refd": [
         2,
-        4
+        4,
+        14
       ],
       "teams_seen": {
         "Rodice": 1,
-        "Telbey": 1,
-        "Claw": 2,
+        "Telbey": 2,
+        "Claw": 3,
         "Red Wolves": 1,
-        "Oxton": 1,
-        "Lige-8": 1,
-        "Trendboys": 1,
-        "Seafcea": 1
+        "Oxton": 2,
+        "Pearls": 2,
+        "Play City": 2,
+        "Justice": 2,
+        "Lige-8": 1
       },
-      "last_matchday": 4
+      "last_matchday": 14
     },
     {
       "name": "Ashley Mantu",
@@ -133,12 +147,15 @@
         4
       ],
       "teams_seen": {
-        "Red Wolves": 1,
+        "Red Wolves": 3,
         "Club Chovers": 1,
         "Uditon": 2,
         "Triumpher": 1,
         "Natrican": 1,
-        "Seafcea": 1
+        "Seafcea": 1,
+        "Tryox City": 1,
+        "Avada Zenith": 1,
+        "Claw": 1
       },
       "last_matchday": 4
     },
@@ -206,12 +223,15 @@
       ],
       "teams_seen": {
         "Uditon": 1,
-        "Lige-8": 1,
-        "Red Wolves": 1,
+        "Lige-8": 2,
         "Play City": 2,
-        "Triumpher": 2,
+        "Triumpher": 1,
         "Tryox City": 1,
-        "Claw": 1
+        "Club Chovers": 2,
+        "Ganester": 1,
+        "Trendboys": 1,
+        "Justice": 1,
+        "Natrican": 1
       },
       "last_matchday": 4
     },
@@ -223,23 +243,27 @@
       "experience_years": 10,
       "bias_home": 0.01,
       "bias_away": -0.01,
-      "matches_officiated": 2,
+      "matches_officiated": 3,
       "matchdays_refd": [
         1,
-        3
+        3,
+        11
       ],
       "teams_seen": {
         "Natrican": 1,
-        "Telbey": 2,
+        "Telbey": 1,
         "Red Wolves": 1,
         "Pearls": 1,
         "Uditon": 1,
         "Trendboys": 1,
         "Club Chovers": 1,
-        "Lige-8": 1,
-        "Ganester": 1
+        "Lige-8": 2,
+        "Ganester": 1,
+        "Triumpher": 1,
+        "Rodice": 1,
+        "Justice": 1
       },
-      "last_matchday": 3
+      "last_matchday": 11
     },
     {
       "name": "Semi Okarfor",
@@ -249,19 +273,21 @@
       "experience_years": 9,
       "bias_home": -0.01,
       "bias_away": 0.02,
-      "matches_officiated": 2,
+      "matches_officiated": 3,
       "matchdays_refd": [
         2,
-        4
+        4,
+        12
       ],
       "teams_seen": {
         "Iron FC": 1,
         "Rock FC": 1,
         "Lige-8": 1,
-        "Ganester": 1,
-        "Red Wolves": 1
+        "Ganester": 2,
+        "Red Wolves": 1,
+        "Telbey": 1
       },
-      "last_matchday": 4
+      "last_matchday": 12
     },
     {
       "name": "Tomasz Bier",
@@ -277,12 +303,15 @@
         3
       ],
       "teams_seen": {
-        "Ganester": 1,
-        "Uditon": 1,
+        "Uditon": 2,
         "Tryox City": 2,
         "Club Chovers": 1,
-        "Telbey": 1,
-        "Trendboys": 1
+        "Trendboys": 1,
+        "Seafcea": 1,
+        "Red Wolves": 2,
+        "Triumpher": 1,
+        "Oxton": 1,
+        "Avada Zenith": 1
       },
       "last_matchday": 3
     },
@@ -294,21 +323,23 @@
       "experience_years": 8,
       "bias_home": 0.02,
       "bias_away": -0.01,
-      "matches_officiated": 2,
+      "matches_officiated": 3,
       "matchdays_refd": [
         1,
-        3
+        3,
+        13
       ],
       "teams_seen": {
-        "Rodice": 1,
         "Oxton": 2,
-        "Triumpher": 1,
-        "Justice": 1,
-        "Natrican": 1,
-        "Uditon": 1,
-        "Avada Zenith": 1
+        "Triumpher": 2,
+        "Uditon": 2,
+        "Avada Zenith": 1,
+        "Lige-8": 1,
+        "Trendboys": 1,
+        "Tryox City": 1,
+        "Claw": 1
       },
-      "last_matchday": 3
+      "last_matchday": 13
     },
     {
       "name": "Daisuke Tanaka",
@@ -324,12 +355,15 @@
         3
       ],
       "teams_seen": {
-        "Lige-8": 2,
         "Ganester": 2,
-        "Seafcea": 1,
+        "Seafcea": 2,
         "Claw": 2,
         "Tryox City": 1,
-        "Justice": 1
+        "Telbey": 2,
+        "Trendboys": 2,
+        "Oxton": 2,
+        "Uditon": 1,
+        "Rodice": 1
       },
       "last_matchday": 3
     },
@@ -373,10 +407,11 @@
         "Rock FC": 1,
         "Iron FC": 1,
         "Play City": 1,
-        "Lige-8": 1,
-        "Seafcea": 1,
-        "Pearls": 2,
-        "Natrican": 1
+        "Pearls": 3,
+        "Natrican": 1,
+        "Rodice": 1,
+        "Trendboys": 1,
+        "Uditon": 1
       },
       "last_matchday": 5
     },

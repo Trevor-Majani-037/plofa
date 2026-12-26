@@ -1,0 +1,77 @@
+{
+ "blend10": {
+  "arm": "blend10",
+  "matches": 3,
+  "harness": [
+   "full"
+  ],
+  "record": "0W-0D-3L",
+  "gf": 0,
+  "ga": 5,
+  "goals_both": 1.67,
+  "shots_both": 17.7,
+  "xg_both": 1.71,
+  "possession": 46.4,
+  "men_mean": 5.18,
+  "men_max": 12,
+  "zero_pct": 4.23,
+  "blind_pct": 0.0,
+  "blind_n": 0,
+  "stamped": 2787,
+  "empty_sight_pct": 7.97,
+  "valve_pct": 8.11,
+  "passes": 408.3,
+  "pass_pct": 86.0,
+  "prog": 35.3,
+  "through": 1.7,
+  "switches": 8.3,
+  "carries": 226.3,
+  "turnovers": 65.7,
+  "interceptions": 12.3,
+  "shots": 3.3,
+  "on_target": 1.0,
+  "xg": 0.18,
+  "chances": 0.3,
+  "per_seed": [
+   [
+    123,
+    "0-2"
+   ],
+   [
+    223,
+    "0-2"
+   ],
+   [
+    323,
+    "0-1"
+   ]
+  ],
+  "spread": {
+   "empty_sight": [
+    8.88,
+    7.32,
+    7.68
+   ],
+   "zero_token": [
+    4.08,
+    3.97,
+    4.59
+   ],
+   "men": [
+    5.07,
+    5.36,
+    5.13
+   ],
+   "pass_pct": [
+    87.4,
+    86.5,
+    84.4
+   ],
+   "through": [
+    1.0,
+    0.0,
+    4.0
+   ]
+  }
+ }
+}

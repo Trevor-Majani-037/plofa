@@ -2260,6 +2260,10 @@ class MatchEngine:
         # team and resolving them per player would give different answers
         # inside one tick (positions move as the tick integrates).
         self._offball_tick_seq: int = 0
+        # Logical-parallel offball cognition layer (flagged): per-player seen/
+        # remembered read + simple support intent, updated on offball ticks.
+        self._offball_intents: Dict[str, Dict[str, Any]] = {}
+        self._offball_cognition_seq: int = -1
         self._rest_defence_seq: int = -1
         self._rest_defence_cache: Dict[str, Optional[str]] = {}
         # The striker-press assignment is also per-TICK per-team: the two CBs
@@ -2378,10 +2382,29 @@ class MatchEngine:
             self._striker_press_seq = seq
             self._striker_press_cache = {}
         if team not in self._striker_press_cache:
+            perceived_pe = None
+            try:
+                pe = self.position_engine
+                attacks_right = pe.team_attacks_right.get(team, True)
+                # Build a perceived scene from one CB's eyes for marking read.
+                cbs = [n for n in pe.team_rosters.get(team, []) if getattr(pe.states.get(n), 'position', '') == 'CB']
+                obs_name = cbs[0] if cbs else None
+                obs_player = next((p for p in self.active_players.get(team, []) if getattr(p, 'name', '') == obs_name), None)
+                opp_team = self.config.away_team if team == self.config.home_team else self.config.home_team
+                if obs_player is not None and obs_name is not None:
+                    from fullback_support import build_player_read as _bpr
+                    _r = _bpr(self, team, opp_team, obs_name, 'CB', float(ball_x or 0.0), float(ball_y or 0.0), attacks_right,
+                              float(getattr(self.state, 'match_clock_s', 0.0) or 0.0), float(getattr(self.state, 'current_minute', 0.0) or 0.0),
+                              players_by_name=None, opp_players=None)
+                    if _r is not None:
+                        perceived_pe = _r
+            except Exception:
+                perceived_pe = None
             self._striker_press_cache[team] = \
                 self.position_engine.striker_press_target(
                     team, ball_x, ball_y, has_ball,
                     self.position_engine.team_attacks_right.get(team, True),
+                    perceived_pe=perceived_pe,
                 )
         return self._striker_press_cache[team]
 
@@ -4183,6 +4206,37 @@ class MatchEngine:
         # also separates two players handed the identical pending target by
         # the same event (a duel writes actor and secondary to one metre).
         tx, ty = self.position_engine.separated_target(team, pname, tx, ty)
+        # Offball cognition intent (flagged): weak support nudge, no owner override.
+        # Explicit precedence: skip roles/contexts owned by active role owners.
+        try:
+            if (self._offball_cognition_on() and has_ball
+                    and getattr(st, "pending_x", None) is None
+                    and not self.position_engine.setpiece_active()):
+                _owner_active = False
+                if pos in ("LB", "RB"):
+                    _owner_active = bool(PLOFA_FB_SUPPORT_DECIDE)
+                elif pos in ("LW", "RW"):
+                    _owner_active = str(os.environ.get("PLOFA_WINGER_READ", "1")).strip().lower() not in ("0", "false", "no")
+                elif pos in ("ST", "CF"):
+                    _owner_active = str(os.environ.get("PLOFA_STRIKER_READ", "1")).strip().lower() not in ("0", "false", "no")
+                elif pos == "CM":
+                    _owner_active = str(os.environ.get("PLOFA_MIDFIELD_READ", "1")).strip().lower() not in ("0", "false", "no")
+                elif pos == "CAM":
+                    _owner_active = True  # CAM pocket owner active
+                elif pos == "GK":
+                    _owner_active = True
+                if not _owner_active:
+                    _it = self._offball_intents.get(pname)
+                    if isinstance(_it, dict) and _it.get("intent") == "show" and not _it.get("under_pressure"):
+                        _bx2, _by2 = float(ball_x), float(ball_y)
+                        _dx2, _dy2 = _bx2 - tx, _by2 - ty
+                        _d2 = math.hypot(_dx2, _dy2)
+                        if _d2 > 1e-6:
+                            _step = min(2.0, _d2 * 0.12)
+                            tx += _dx2 / _d2 * _step
+                            ty += _dy2 / _d2 * _step
+        except Exception:
+            pass
         dx, dy = tx - cx, ty - cy
         dist = math.hypot(dx, dy)
         tgt = self._top_speed_cache.get(pname, 7.0)
@@ -4761,6 +4815,102 @@ class MatchEngine:
         finally:
             self._frozen_players = None
 
+    def _offball_cognition_on(self) -> bool:
+        import os
+        return os.environ.get("PLOFA_OFFBALL_COGNITION", "1") == "1"
+
+    def _update_offball_cognition_tick(self, tick_t: float, home: str, away: str,
+                                       home_has_ball: bool, ball_x: float, ball_y: float) -> None:
+        """Logical-parallel offball cognition layer (flagged).
+
+        Sequential loop, independent per-player state: each outfield player gets
+        an own-eyes+memory scene and a small support intent snapshot. No ball
+        events emitted; data only. Deterministic order.
+        """
+        if not self._offball_cognition_on():
+            return
+        if self._offball_cognition_seq == self._offball_tick_seq:
+            return
+        self._offball_cognition_seq = self._offball_tick_seq
+        try:
+            from perception import perceive_offball_scene as _scene
+        except Exception:
+            return
+        pe = self.position_engine
+        minute = float(getattr(self.state, "current_minute", 0.0) or 0.0)
+        intents = self._offball_intents
+        # Expose to decision layers (read-only consumption) without signature churn.
+        try:
+            pe._offball_intents = intents
+            pe._offball_intents_ts = float(tick_t)
+        except Exception:
+            pass
+        for team in (home, away):
+            has_ball = (team == home) == home_has_ball
+            opp_team = away if team == home else home
+            attacks_right = bool(pe.team_attacks_right.get(team, True))
+            roster = list(pe.team_rosters.get(team, []))
+            players = list(self.active_players.get(team, []))
+            opp_players = list(self.active_players.get(opp_team, []))
+            by_name = {getattr(p, "name", ""): p for p in players}
+            for pname in roster:
+                st = pe.states.get(pname)
+                if st is None or st.current_x is None:
+                    continue
+                pos = str(getattr(st, "position", "") or "")
+                if pos == "GK":
+                    continue
+                player = by_name.get(pname)
+                if player is None:
+                    continue
+                try:
+                    seen_tms, known_defs, perceived, meta = _scene(
+                        player, float(st.current_x), float(st.current_y),
+                        players, opp_players, pe, attacks_right,
+                        return_meta=True, ball_x=float(ball_x), ball_y=float(ball_y),
+                        match_minute=minute, now_s=float(tick_t))
+                except Exception:
+                    continue
+                ball_dist = math.hypot(float(st.current_x) - float(ball_x), float(st.current_y) - float(ball_y))
+                under_pressure = False
+                for d in (known_defs or []):
+                    dname = getattr(d, 'name', '')
+                    if not dname:
+                        continue
+                    try:
+                        dx, dy = perceived.get_position(dname)
+                        if math.hypot(float(dx) - float(st.current_x), float(dy) - float(st.current_y)) <= 3.0:
+                            under_pressure = True
+                            break
+                    except Exception:
+                        continue
+                if not has_ball:
+                    intent = "press" if ball_dist < 12.0 else "cover"
+                else:
+                    if under_pressure:
+                        intent = "hold"
+                    elif ball_dist < 25.0:
+                        intent = "show"
+                    else:
+                        intent = "hold"
+                motion = (0.0, 0.0, 0.0)
+                try:
+                    motion = perceived.motion_cue(pname)
+                except Exception:
+                    pass
+                intents[pname] = {
+                    "ts": float(tick_t),
+                    "team": team,
+                    "has_ball": bool(has_ball),
+                    "intent": intent,
+                    "ball_dist": round(ball_dist, 2),
+                    "seen_tms": len(seen_tms or []),
+                    "known_defs": len(known_defs or []),
+                    "under_pressure": bool(under_pressure),
+                    "motion": motion,
+                    "memory": int((meta or {}).get("memory", 0) or 0),
+                }
+
     def _offball_run_ticks(self, duration_s, DT, ticks, t0, home, away,
                            home_has_ball, track, danger, cross_team,
                            skip, frozen) -> None:
@@ -4798,6 +4948,8 @@ class MatchEngine:
                         self._pull_carrier(ball_x, ball_y, DT)
                     elif _bkind == "fetch":
                         self._send_retriever(ball_x, ball_y, home_has_ball)
+            # Logical-parallel offball cognition layer (data only, flagged).
+            self._update_offball_cognition_tick(_tick_t, home, away, home_has_ball, ball_x, ball_y)
             for team in (home, away):
                 has_ball = (team == home) == home_has_ball
                 for pname in self.position_engine.team_rosters.get(team, []):
@@ -4854,21 +5006,43 @@ class MatchEngine:
 
         Returns ``(name, distance)`` -- the man who goes and gets it. Falls
         back to the other side so a loose ball is never left unattended.
+        Prefers a player with a usable own-eyes ball read when available.
         """
         home, away = self.config.home_team, self.config.away_team
         pref = home if home_has_ball else away
         other = away if pref == home else home
+        try:
+            from ball_vision import perceive_ball as _pb
+        except Exception:
+            _pb = None
+        pe = self.position_engine
+        minute = float(getattr(self.state, "current_minute", 0.0) or 0.0)
         for team in (pref, other):
-            best = None
-            for n in self.position_engine.team_rosters.get(team, []):
-                st = self.position_engine.states.get(n)
+            ranked = []
+            for n in pe.team_rosters.get(team, []):
+                st = pe.states.get(n)
                 if st is None or getattr(st, "position", "") == "GK":
                     continue
                 d = math.hypot(st.current_x - ball_x, st.current_y - ball_y)
-                if best is None or d < best[1]:
-                    best = (n, d)
-            if best is not None:
-                return best
+                ranked.append((d, n, st))
+            ranked.sort(key=lambda t: t[0])
+            if not ranked:
+                continue
+            best = (ranked[0][1], ranked[0][0])
+            if _pb is not None:
+                attacks_right = bool(pe.team_attacks_right.get(team, True))
+                for d, n, st in ranked[:6]:
+                    player = next((p for p in self.active_players.get(team, []) if getattr(p, "name", "") == n), None)
+                    if player is None:
+                        continue
+                    try:
+                        _bx, _by, seen, _sig = _pb(self, n, player, attacks_right, float(ball_x), float(ball_y), minute)
+                    except Exception:
+                        seen = True
+                    if seen:
+                        best = (n, d)
+                        break
+            return best
         return None
 
     def _continuous_offball_phase(self, minute: int, home_has_ball: bool,
@@ -7638,28 +7812,6 @@ class MatchEngine:
                     self, defending_team, float(ctx_x), float(ctx_y))
             except Exception:
                 ownership = None
-        if ownership is not None:
-            pname = ownership.owner
-        else:
-            nearest = None
-            try:
-                for pn in pe.team_rosters.get(defending_team, []):
-                    st = pe.states.get(pn)
-                    if st is None or getattr(st, "position", "") == "GK":
-                        continue
-                    d = (st.current_x - ctx_x) ** 2 + (st.current_y - ctx_y) ** 2
-                    if nearest is None or d < nearest[0]:
-                        nearest = (d, pn)
-            except Exception:
-                return None
-            if nearest is None:
-                return None
-            pname = nearest[1]
-        player = next(
-            (p for p in self.active_players.get(defending_team, [])
-             if getattr(p, "name", "") == pname), None)
-        if player is None:
-            return None
         # ``perceive_ball`` wants the player's OWN attacking direction; the
         # ``attacks_right`` passed around the engine is the ATTACKING team's.
         try:
@@ -7668,10 +7820,42 @@ class MatchEngine:
         except Exception:
             own_dir = not attacks_right
         clock_s = float(getattr(self.state, "match_clock_s", 0.0) or 0.0)
-        read = _dv.perceive_defensive_threat(
-            self, player, defending_team, float(ctx_x), float(ctx_y),
-            clock_s / 60.0, attacks_right=own_dir,
-        )
+
+        if ownership is not None:
+            pname = ownership.owner
+            player = next(
+                (p for p in self.active_players.get(defending_team, [])
+                 if getattr(p, "name", "") == pname), None)
+            if player is None:
+                return None
+            read = _dv.perceive_defensive_threat(
+                self, player, defending_team, float(ctx_x), float(ctx_y),
+                clock_s / 60.0, attacks_right=own_dir,
+            )
+        else:
+            def_names = [n for n in pe.team_rosters.get(defending_team, [])
+                         if getattr(pe.states.get(n), "position", "") != "GK"]
+            if not def_names:
+                return None
+            nearest = min(
+                def_names,
+                key=lambda n: (
+                    math.hypot(
+                        self.position_engine.states[n].current_x - ctx_x,
+                        self.position_engine.states[n].current_y - ctx_y)
+                    if self.position_engine.states.get(n) and
+                    self.position_engine.states[n].current_x is not None
+                    else 999
+                ),
+            )
+            pname = nearest
+            player = next((p for p in self.active_players.get(defending_team, []) if p.name == nearest), None)
+            if player is None:
+                return None
+            read = _dv.perceive_defensive_threat(
+                self, player, defending_team, float(ctx_x), float(ctx_y),
+                clock_s / 60.0, attacks_right=own_dir,
+            )
         if ownership is not None:
             try:
                 read.extra["ownership"] = ownership.as_meta()

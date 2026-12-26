@@ -1,0 +1,37 @@
+{
+  "architecture": "situational",
+  "sensor_schema": "v5_situational",
+  "training_method": "bptt_situational",
+  "generations": 80,
+  "population": 32,
+  "states": 300,
+  "seed": 123,
+  "surrogate": "brains/surrogate_pos_v8_situational.json",
+  "role_families": [
+    "GK",
+    "CB",
+    "FB",
+    "DM",
+    "CM",
+    "AM",
+    "WING",
+    "ST"
+  ],
+  "position_files": {
+    "GK": "brains/GK.json",
+    "CB": "brains/CB.json",
+    "LB": "brains/LB.json",
+    "RB": "brains/RB.json",
+    "CDM": "brains/CDM.json",
+    "CM": "brains/CM.json",
+    "CAM": "brains/CAM.json",
+    "LW": "brains/LW.json",
+    "RW": "brains/RW.json",
+    "ST": "brains/ST.json",
+    "CF": "brains/CF.json"
+  },
+  "hidden_size": 32,
+  "input_size": 47,
+  "params_per_position": 14000,
+  "timestamp": "2026-10-23T14:54:34.448149"
+}

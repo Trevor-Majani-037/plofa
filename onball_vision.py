@@ -119,15 +119,17 @@ FORWARD_MIN_M = 3.6
 class _MemoryEntry:
     """Remembered teammate sighting in the carrier's short-term mental map."""
 
-    __slots__ = ("x", "y", "seen_at_s", "clarity", "via")
+    __slots__ = ("x", "y", "seen_at_s", "clarity", "via", "vx", "vy")
 
     def __init__(self, x: float, y: float, seen_at_s: float,
-                 clarity: float, via: str) -> None:
+                 clarity: float, via: str, vx: float = 0.0, vy: float = 0.0) -> None:
         self.x = float(x)
         self.y = float(y)
         self.seen_at_s = float(seen_at_s)
         self.clarity = float(clarity)
         self.via = via
+        self.vx = float(vx)
+        self.vy = float(vy)
 
 
 class _Head:
@@ -159,11 +161,13 @@ class _OnballPerceivedPitch:
         overrides: Dict[str, Tuple[float, float]],
         offsets: Dict[str, Tuple[float, float]],
         clarities: Dict[str, float],
+        motions: Optional[Dict[str, Tuple[float, float, float]]] = None,
     ) -> None:
         self._engine = engine
         self._overrides = overrides
         self._offsets = offsets
         self._clarities = clarities
+        self._motions = motions or {}
 
     def get_position(self, name: str) -> Tuple[float, float]:
         if name in self._overrides:
@@ -176,6 +180,24 @@ class _OnballPerceivedPitch:
 
     def clarity_for(self, name: str) -> float:
         return self._clarities.get(name, 1.0)
+
+    def motion_cue(self, name: str) -> Tuple[float, float, float]:
+        """Perceived motion cue (vx,vy,confidence) in m/s-like pitch units.
+
+        Derived from seen position change over time (not true engine velocity).
+        Confidence fades when memory is stale or actor is not seen.
+        """
+        m = self._motions.get(name)
+        if m is not None:
+            return m
+        return (0.0, 0.0, 0.0)
+
+    def get_velocity(self, name: str) -> Tuple[float, float]:
+        # Perceived velocity cue only; unknown -> zero.
+        vx, vy, conf = self.motion_cue(name)
+        if conf <= 0.0:
+            return (0.0, 0.0)
+        return (vx * conf, vy * conf)
 
     def __getattr__(self, item: str) -> Any:
         return getattr(self._engine, item)
@@ -271,6 +293,72 @@ def _hidden_meta(total: int) -> Dict[str, Any]:
         "near_m": 0.0,
         "range_m": 0.0,
     }
+
+
+def offball_scan_gaze(
+    player: Any,
+    x: float,
+    y: float,
+    attacks_right: bool,
+    now_s: float,
+    minute: float,
+    under_pressure: bool = False,
+    position_engine: Any = None,
+    cfg: Optional[PerceptionConfig] = None,
+    flight_s: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Shoulder-check/head-state routine for an off-ball observer.
+
+    Reuses the same scan cadence, side choice and held-facing publication as
+    the carrier path, but does not filter pass options. Returns gaze/meta so
+    perception.perceive_offball_scene can share one head/scan state.
+    """
+    if not ONBALL_VISION:
+        return {"gaze": None, "checked": False, "check_side": None}
+    try:
+        cfg = cfg or get_perception_config()
+        fatigue = _fatigue(player, minute)
+        power, _acc = _mental_scale(player, fatigue=fatigue)
+        prof = _resolve_profile(getattr(player, "position", ""), cfg)
+        fov_deg = _tunnel_vision_fov(float(prof["fov_deg"]) * CLEAR_FOV_SCALE, 0.0, under_pressure)
+        half = math.radians(fov_deg) / 2.0
+        min_flight_s = 0.72 - 0.34 * _clamp(power)
+        min_gap_s = 1.45 - 0.70 * _clamp(power)
+
+        pname = getattr(player, "name", "")
+        heads = _heads_for(position_engine)
+        head = heads.setdefault(pname, _Head())
+        fwd = _forward(attacks_right)
+        held = (ball_vision.facing_for(position_engine, pname, default=None)
+                if position_engine is not None else None)
+        base_facing = fwd if held is None else float(held)
+
+        checked = False
+        check_side = None
+        check_facing = None
+        if (not under_pressure and (flight_s is None or flight_s >= min_flight_s)):
+            if now_s - head.last_check_s >= min_gap_s:
+                side = _choose_check_side(y, attacks_right, base_facing, fwd, head)
+                head.last_side = side
+                head.count += 1
+                head.last_check_s = now_s
+                check_facing = _wrap(fwd + side * CHECK_FLANK_RAD)
+                check_side = "right" if side > 0 else "left"
+                checked = True
+
+        active_gaze = check_facing if checked and check_facing is not None else base_facing
+        head.last_gaze = float(active_gaze)
+        if position_engine is not None and pname:
+            ball_vision.set_held_facing(position_engine, pname, active_gaze)
+        return {
+            "gaze": float(active_gaze),
+            "checked": checked,
+            "check_side": check_side,
+            "base_facing": float(base_facing),
+            "half_rad": half,
+        }
+    except Exception:
+        return {"gaze": None, "checked": False, "check_side": None}
 
 
 def view_for_scene(
@@ -371,6 +459,7 @@ def view_for_scene(
         overrides: Dict[str, Tuple[float, float]] = {}
         offsets: Dict[str, Tuple[float, float]] = {}
         clarities: Dict[str, float] = {}
+        motions: Dict[str, Tuple[float, float, float]] = {}
 
         for tm in teammates:
             tm_name = getattr(tm, "name", "")
@@ -413,8 +502,16 @@ def view_for_scene(
             if dist <= radius and (in_cone or in_near):
                 via = "clear" if in_cone else "near"
                 clarity = 1.0 if in_cone else 0.85
+                prev = head.memory.get(tm_name)
+                vx = vy = 0.0
+                if prev is not None:
+                    dt = now_s - prev.seen_at_s
+                    if 0.2 <= dt <= 3.0:
+                        vx = (tx - prev.x) / dt
+                        vy = (ty - prev.y) / dt
                 head.memory[tm_name] = _MemoryEntry(
-                    tx, ty, now_s, clarity, via)
+                    tx, ty, now_s, clarity, via, vx=vx, vy=vy)
+                motions[tm_name] = (vx, vy, clarity)
                 # Subtle deterministic positional reading noise for distant
                 # teammates when accuracy < 1.0 (0.0 m for elite readers).
                 sigma = max(0.0, 1.0 - _clamp(acc)) * (
@@ -442,6 +539,10 @@ def view_for_scene(
                             0.30, mem.clarity * (1.0 - 0.60 * age / mem_window_s))
                         overrides[tm_name] = (mem.x, mem.y)
                         clarities[tm_name] = rec_clarity
+                        # Motion cue decays with memory age (no true tracking).
+                        mvx = float(getattr(mem, 'vx', 0.0)) * max(0.0, 1.0 - age / mem_window_s)
+                        mvy = float(getattr(mem, 'vy', 0.0)) * max(0.0, 1.0 - age / mem_window_s)
+                        motions[tm_name] = (mvx, mvy, rec_clarity * 0.7)
                         memory_seen += 1
                         seen.append(tm)
                         continue
@@ -456,9 +557,11 @@ def view_for_scene(
         # the list, so lane clearance still faces the block -- it just faces
         # the block the carrier BELIEVES in.
         opp_seen = opp_memory = 0
+        known_opps: List[Any] = []
         for op in opponents or []:
             op_name = getattr(op, "name", "")
             if not op_name or op_name == pname or position_engine is None:
+                known_opps.append(op)
                 continue
             try:
                 ox, oy = position_engine.get_position(op_name)
@@ -470,10 +573,20 @@ def view_for_scene(
                                       float(check_facing), check_half))
             o_in_near = o_dist <= near_m
             if o_dist <= radius and (o_in_cone or o_in_near):
+                _prev = head.memory.get(op_name)
+                _vx = _vy = 0.0
+                if _prev is not None:
+                    _dt = now_s - _prev.seen_at_s
+                    if 0.2 <= _dt <= 3.0:
+                        _vx = (ox - _prev.x) / _dt
+                        _vy = (oy - _prev.y) / _dt
+                _oc = 1.0 if o_in_cone else 0.85
                 head.memory[op_name] = _MemoryEntry(
-                    ox, oy, now_s, 1.0 if o_in_cone else 0.85,
-                    "clear" if o_in_cone else "near")
+                    ox, oy, now_s, _oc,
+                    "clear" if o_in_cone else "near", vx=_vx, vy=_vy)
+                motions[op_name] = (_vx, _vy, _oc)
                 opp_seen += 1
+                known_opps.append(op)
                 continue
             o_mem = head.memory.get(op_name)
             if o_mem is not None:
@@ -482,7 +595,11 @@ def view_for_scene(
                     overrides[op_name] = (o_mem.x, o_mem.y)
                     clarities[op_name] = max(
                         0.30, o_mem.clarity * (1.0 - 0.60 * o_age / mem_window_s))
+                    _mvx = float(getattr(o_mem, 'vx', 0.0)) * max(0.0, 1.0 - o_age / mem_window_s)
+                    _mvy = float(getattr(o_mem, 'vy', 0.0)) * max(0.0, 1.0 - o_age / mem_window_s)
+                    motions[op_name] = (_mvx, _mvy, clarities[op_name] * 0.7)
                     opp_memory += 1
+                    known_opps.append(op)
 
         sign = 1.0 if attacks_right else -1.0
 
@@ -499,6 +616,7 @@ def view_for_scene(
 
         meta = {
             "enabled": True,
+            "known_opponents": known_opps,
             "seen": len(seen),
             "hidden": len(hidden),
             "memory_seen": memory_seen,
@@ -516,7 +634,7 @@ def view_for_scene(
             "opp_memory": opp_memory,
         }
         perceived_pe = (
-            _OnballPerceivedPitch(position_engine, overrides, offsets, clarities)
+            _OnballPerceivedPitch(position_engine, overrides, offsets, clarities, motions)
             if position_engine is not None else position_engine
         )
         return seen, meta, perceived_pe

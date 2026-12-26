@@ -1,0 +1,76 @@
+{
+  "surrogate": "brains_v9/surrogate_pos_v9_situational.json",
+  "thin": [],
+  "degenerate_margin": [],
+  "no_positive_shot": [],
+  "gaps": {
+    "GK": {
+      "buckets": 45,
+      "degenerate": 3,
+      "share": 0.06666666666666667
+    },
+    "CB": {
+      "buckets": 129,
+      "degenerate": 28,
+      "share": 0.21705426356589147
+    },
+    "LB": {
+      "buckets": 122,
+      "degenerate": 41,
+      "share": 0.3360655737704918
+    },
+    "RB": {
+      "buckets": 117,
+      "degenerate": 31,
+      "share": 0.26495726495726496
+    },
+    "CDM": {
+      "buckets": 92,
+      "degenerate": 25,
+      "share": 0.2717391304347826
+    },
+    "CM": {
+      "buckets": 105,
+      "degenerate": 28,
+      "share": 0.26666666666666666
+    },
+    "CAM": {
+      "buckets": 74,
+      "degenerate": 20,
+      "share": 0.2702702702702703
+    },
+    "LW": {
+      "buckets": 73,
+      "degenerate": 30,
+      "share": 0.410958904109589
+    },
+    "RW": {
+      "buckets": 66,
+      "degenerate": 23,
+      "share": 0.3484848484848485
+    },
+    "ST": {
+      "buckets": 81,
+      "degenerate": 23,
+      "share": 0.2839506172839506
+    },
+    "CF": {
+      "buckets": 45,
+      "degenerate": 16,
+      "share": 0.35555555555555557
+    }
+  },
+  "shot": {
+    "ST": {
+      "priced_cells": 4,
+      "positive_cells": 2,
+      "best_value": 0.05836561111111111
+    },
+    "CF": {
+      "priced_cells": 4,
+      "positive_cells": 4,
+      "best_value": 0.05777066666666667
+    }
+  },
+  "passes": true
+}

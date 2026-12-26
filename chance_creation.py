@@ -94,6 +94,8 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from match_engine import MatchEvent, EventType
 
+import shot_accounting
+
 
 # ─────────────────────────────────────────────
 # EVENT VOCABULARY
@@ -138,7 +140,9 @@ SCA_ACTION_EVENTS = {
 }
 
 #: A shot is a "big chance" when its xG is at this floor (clear 1v1 / tap-in).
-BIG_CHANCE_XG_FLOOR: float = 0.45
+#: Defined once in `shot_accounting` so the canonical record and the ledger
+#: can never disagree about which shots are big.
+BIG_CHANCE_XG_FLOOR: float = shot_accounting.BIG_CHANCE_XG_FLOOR
 
 #: Maximum events to look forward from a save/block/woodwork for a rebound
 #: goal by the same team (Fantasy Assist).
@@ -336,7 +340,15 @@ class ChanceCreationLedger:
         the events are adjacent (SHOT_ON_TARGET → GOAL, or HIT_WOODWORK →
         GOAL). A rebound tap-in by a DIFFERENT player after a SAVE / block
         is its own shot — the original shooter earns a Fantasy Assist
-        instead. A SAVE is never a shot itself."""
+        instead. A SAVE is never a shot itself.
+
+        With PLOFA_SHOT_ACCOUNTING_V2 the grouping is delegated to
+        `shot_accounting.canonical_shots`, the same pure pairing the
+        exporter uses, so the ledger and the export cannot disagree about
+        which row is a shot. The legacy scan below is unchanged when the
+        flag is OFF."""
+        if shot_accounting.enabled():
+            return self._collect_canonical_shots()
         shots: List["_ShotCandidate"] = []
         last: Optional["_ShotCandidate"] = None
         for i, e in enumerate(self.timeline):
@@ -361,6 +373,28 @@ class ChanceCreationLedger:
             last = cand
         return shots
 
+    def _collect_canonical_shots(self) -> List["_ShotCandidate"]:
+        """The V2 shot population: one candidate per canonical record.
+
+        The candidate's `event` is the record's outcome row (the SHOT_* row,
+        penalty, or orphan goal), so the assist scan below starts where the
+        shot actually was, and `record` carries the canonical outcome,
+        situation, xG and big-chance flag so none of them is re-derived."""
+        shots: List["_ShotCandidate"] = []
+        for rec in shot_accounting.canonical_shots(self.timeline):
+            e = self._idx.get(rec.source_event_index)
+            if e is None:
+                continue
+            cand = _ShotCandidate(rec.source_event_index, e)
+            cand.record = rec
+            if rec.outcome == shot_accounting.OUTCOME_GOAL:
+                cand.goaled = True
+                cand.goal_event = (
+                    self._idx.get(rec.goal_event_index)
+                    if rec.goal_event_index is not None else e)
+            shots.append(cand)
+        return shots
+
     # ── PER-SHOT ANALYSIS ────────────────────────────
 
     def _analyze_shot(self, shot: "_ShotCandidate") -> ChanceRecord:
@@ -373,8 +407,18 @@ class ChanceCreationLedger:
         situation_str = situation.name if situation is not None else ""
         is_big = self._is_big_chance(e, xg)
 
+        # With PLOFA_SHOT_ACCOUNTING_V2 the canonical record already resolved
+        # the shot's outcome, situation, xG and big-chance flag with the same
+        # pairing the exporter uses. Re-deriving them from the single outcome
+        # row here is exactly how the two consumers drifted apart.
+        canon = getattr(shot, "record", None)
+        if canon is not None:
+            xg = canon.xg
+            situation_str = canon.situation
+            is_big = canon.is_big_chance
+            outcome = canon.outcome
         # Outcome classification.
-        if shot.goaled:
+        elif shot.goaled:
             outcome = "goal"
         elif e.event_type in (EventType.PENALTY_SCORED, EventType.GOAL):
             outcome = "goal"
@@ -668,7 +712,7 @@ class ChanceCreationLedger:
 
 # Internal shot candidate with mutable "scored" flag.
 class _ShotCandidate:
-    __slots__ = ("index", "event", "goaled", "goal_event")
+    __slots__ = ("index", "event", "goaled", "goal_event", "record")
 
     def __init__(self, index: int, event: MatchEvent):
         self.index = index
@@ -676,6 +720,9 @@ class _ShotCandidate:
         self.goaled = False
         #: The GOAL event that finished this shot (upgrade or direct goal).
         self.goal_event: Optional[MatchEvent] = None
+        #: The canonical ShotRecord when PLOFA_SHOT_ACCOUNTING_V2 is on
+        #: (shot_accounting.ShotRecord); None on the legacy path.
+        self.record = None
 
     def __getattr__(self, item):
         if item == "goaled":

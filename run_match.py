@@ -151,9 +151,9 @@ HOME_STYLE = TeamProfile(
 
 AWAY_STYLE = TeamProfile(
     name=AWAY_TEAM,
-    style=TeamStyle.FLUID_COUNTER,
-    playing_style=PlayingStyle.COUNTER,
-    intensity=Intensity.MEDIUM,
+    style=TeamStyle.ULTRA_DEFENSIVE,
+    playing_style=PlayingStyle.LOW_BLOCK,
+    intensity=Intensity.VERY_HIGH,
 )
 
 
@@ -364,6 +364,20 @@ def run():
         wire_zachery(player=zachery_player, train_if_missing=False)
     else:
         print("  ⚠️  Zachery not found in squads — chosen-one brain not wired.")
+
+    # ── Danso Potwemi — The Creator ──
+    # Wire Danso's creator brain and never-forgetting mind so he's active in
+    # this runner for testing.  KDB/Bruno identity: progressive and through
+    # ball first, shoot only when the geometry is real.
+    from danso_the_chosen import wire_danso
+    danso_player = next(
+        (p for p in all_players_flat if p.name in ("Danso Potwemi", "Danso")),
+        None,
+    )
+    if danso_player is not None:
+        wire_danso(player=danso_player, train_if_missing=False)
+    else:
+        print("  ⚠️  Danso not found in squads — creator brain not wired.")
 
     # ── Match config ──────────────────────────────────────────
     config = MatchConfig(

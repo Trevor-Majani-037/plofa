@@ -328,6 +328,13 @@ def _press_read_on() -> bool:
     return os.environ.get("PLOFA_PRESS_READ", "1") != "0"
 
 
+def _def_authority_on() -> bool:
+    """PLOFA_DEF_AUTHORITY: every defensive act is owned by the player's own
+    eyes + DNA (Step 2).  Default ON (set PLOFA_DEF_AUTHORITY=0 for legacy)."""
+    return str(os.environ.get("PLOFA_DEF_AUTHORITY", "1")).strip().lower() in (
+        "1", "true", "yes", "on")
+
+
 def _individual_press(def_players, x: float, y: float, position_engine,
                       zone_prob: float, team_mult: float,
                       engage_range: float, own_goal_x: float = None):
@@ -439,6 +446,146 @@ def _gk_read_error(gk) -> float:
 def _gk_penalty_plan_on() -> bool:
     """PLOFA_GK_PENALTY_PLAN: the keeper gets a plan for a spot kick."""
     return os.environ.get("PLOFA_GK_PENALTY_PLAN", "1") != "0"
+
+
+def _shot_situation_stamp_on() -> bool:
+    """PLOFA_SHOT_SITUATION_STAMP: shot rows carry the situation they came from.
+
+    Default OFF (Phase 0 evaluation flag). The chain's saved/goal/woodwork
+    branches already passed `situation=situation`, but the blocked and
+    off-target branches omitted it, so every fast-break miss was exported as
+    open play - which is why stored "fast break" rows look supernaturally
+    clinical. With the flag ON every shot row of one attempt carries the same
+    situation, and direct free-kick outcomes carry DIRECT_FREEKICK.
+    """
+    return os.environ.get("PLOFA_SHOT_SITUATION_STAMP", "0") in ("1", "true", "True")
+
+
+def _shot_situation_kwargs(situation) -> Dict[str, Any]:
+    """The `situation` kwarg for a shot row, or nothing when the flag is OFF.
+
+    Returning an EMPTY dict (not `situation=OPEN_PLAY`) is what keeps the OFF
+    path byte-identical: `MatchEvent`'s default is untouched.
+    """
+    if _shot_situation_stamp_on() and situation is not None:
+        return {"situation": situation}
+    return {}
+
+
+def _creator_through_v2_on() -> bool:
+    """PLOFA_CREATOR_THROUGH_V2: a THROUGH_BALL intent gets its step, and the
+    through ball it plays is a real one.
+
+    Why this flag exists (measured, seed 123, creator arm): Danso sampled
+    THROUGH_BALL on 29 steps and the engine produced 28 ordinary passes and
+    one progressive pass - ZERO through balls.  The through-ball section is
+    step 5 of the touch and the generic pass branch is step 3, so the pass
+    consumed the verb first.  When the section DID run (for other intents'
+    final steps) the lane opportunity was positive on 21 of 21 calls, so the
+    geometry is not the blocker; the ordering is.
+
+    With this ON:
+      * a THROUGH_BALL intent in the through zone defers the generic pass for
+        its step, so section 5 owns the action (if section 5 does not produce
+        a through ball the step ends rather than turning into a dribble);
+      * the through ball's receiver must be genuinely AHEAD of the ball and
+        not the carrier himself.  Measured after the deferral: of 28 through
+        balls in one match, most went to a man BEHIND or level with the
+        passer (e.g. 52 -> 34.9 m) and one was played by the receiver to
+        himself (the section runs after a pass in the same step, so
+        `last_player` had changed but `vision_targets` had not), and only 1
+        of 28 was followed by a shot within 8 events.
+
+    Default OFF; `=0` is the legacy order byte-for-byte.
+    """
+    return os.environ.get("PLOFA_CREATOR_THROUGH_V2", "0") in ("1", "true", "True")
+
+
+#: How far ahead of the ball a through-ball receiver must be, metres.
+TB_MIN_AHEAD_M = 2.0
+
+
+def _through_target_ahead(receiver_x: float, ball_x: float,
+                          attacks_right: bool) -> bool:
+    """Is the receiver genuinely AHEAD of the ball?
+
+    Mirror-invariant: attacking right the receiver must be at a larger x,
+    attacking left at a smaller one.  A through ball played backwards is not
+    a through ball, whatever the event is called.
+    """
+    ahead = (receiver_x - ball_x) if attacks_right else (ball_x - receiver_x)
+    return ahead >= TB_MIN_AHEAD_M
+
+
+def _shot_origin_v2_on() -> bool:
+    """PLOFA_SHOT_ORIGIN_V2: a shot starts where the shooter stands.
+
+    `AttackChain.generate()` first computes a state-bound origin from the
+    shooter's tracked position, then a hard-coded 30 % branch overwrites it
+    with a synthetic 20-28 m point and FORCES `"shoot"`, bypassing
+    `_select_action_from_position` - so the geometry selector never sees the
+    shot it is supposed to vet, and a striker standing in the box can be
+    teleported back to 25 m.
+
+    With this ON, the range settlement is suppressed whenever the shooter has
+    a live tracked position: the real position (plus the small strike pocket)
+    is the origin, and the geometry selector decides shoot / cross / pass as
+    usual.  It stays as the fallback when no tracked position exists.  The
+    OFF path is byte-identical (same draws, same forced shot).
+
+    Default OFF.
+    """
+    return os.environ.get("PLOFA_SHOT_ORIGIN_V2", "0") in ("1", "true", "True")
+
+
+def _control_v2_on() -> bool:
+    """PLOFA_CONTROL_V2: a miscontrol is a LOOSE BALL, not an automatic turnover.
+
+    Measured on one cold-process match (seed 31, no creator wiring): 286
+    possessions, mean 2.67 passes each, 94.4 % ending with the ball lost, and
+    **26 % of possessions ended on a MISCONTROL** (~1 in 8 receptions).  At the
+    measured 84 % pass completion a possession that could only die on a failed
+    pass would last ~6.25 passes; it lasts 2.67, so the extra attrition -
+    miscontrol first - is what makes possessions short, and short possessions
+    are why only 40 % of shots have a chance-creating pass behind them.
+
+    The engine already has `PossessionEpisode.resolve_loose_ball`, whose own
+    docstring says it resolves "saved, blocked, miscontrolled" balls by racing
+    the nearby players on the shared 0.1 s clock.  The miscontrol path simply
+    never called it: it emitted MISCONTROL and set `possession_lost`.  With
+    this flag ON the recovered ball is a real race - the attacking side may
+    pick it up (a BALL_RECOVERY, play continues) or the defence may win it
+    (turnover, exactly as today).  The miscontrol PROBABILITY is unchanged, so
+    the A/B isolates one thing: whether losing the first touch loses the ball.
+
+    ON by owner decision (2026-12-21) after the paired 4-seed gate: passes
+    769 -> 1005 (per team 384.5 -> 502.4), chances created 9.75 -> 13.5, SOT
+    share 28.5 -> 39.6 %, xG/shot 0.090 -> 0.119.  Recorded caveats: pass
+    accuracy rose to 87.4 % (still above the band - a separate lever),
+    inside-box share did not improve (45.6 -> 43.7 %), and one seed produced
+    an 8-goal 4-4.  `PLOFA_CONTROL_V2=0` restores the legacy turnover
+    byte-for-byte.
+    """
+    return os.environ.get("PLOFA_CONTROL_V2", "1") != "0"
+
+
+def _through_v2_defers(
+    *,
+    flag_on: bool,
+    intent_is_through: bool,
+    tb_step_ok: bool,
+    tb_done: bool,
+    possession_lost: bool,
+    in_through_zone: bool,
+) -> bool:
+    """Pure predicate: may this step's generic pass be deferred?
+
+    Every term is a fact the possession chain already knows at the pass
+    branch.  Extracted so the rule is pinned by a unit test instead of only
+    by a four-minute match.
+    """
+    return bool(flag_on and intent_is_through and tb_step_ok and not tb_done
+                and not possession_lost and in_through_zone)
 
 
 def _penalty_side(y: float) -> str:
@@ -1578,6 +1725,39 @@ class BaseChain:
         return max(0.02, min(0.45, base))
 
     @classmethod
+    def _loose_ball_recoverer(
+        cls,
+        episode: "PossessionEpisode",
+        att_players: List[PlayerProfile],
+        def_players: List[PlayerProfile],
+        position_engine: Optional[PositionEngine],
+        ball_x: float,
+        ball_y: float,
+    ) -> Optional[PlayerProfile]:
+        """Who picks up a miscontrolled ball?  (PLOFA_CONTROL_V2)
+
+        The existing continuous loose-ball resolver races every attacker and
+        defender toward the ball on the shared 0.1 s clock and returns the
+        winning side.  This returns the nearest attacker when the attacking
+        side wins it, else None (the defence gets the ball, as today).
+
+        Called only when a position engine is live, so the race is over real
+        positions rather than the default standing spot every player shares.
+        """
+        attackers = [cls._moving_player(p, position_engine) for p in att_players]
+        defenders = [cls._moving_player(p, position_engine) for p in def_players]
+        if episode.resolve_loose_ball(ball_x, ball_y, attackers, defenders) != "attack":
+            return None
+        best: Optional[PlayerProfile] = None
+        best_d = float("inf")
+        for p in att_players:
+            px, py = position_engine.get_position(p.name)
+            d = math.hypot(px - ball_x, py - ball_y)
+            if d < best_d:
+                best, best_d = p, d
+        return best
+
+    @classmethod
     def _carry_distance_advance(
         cls, player: PlayerProfile, x: float, profile,
         is_micro: bool = False, is_counter: bool = False
@@ -2251,6 +2431,7 @@ class PossessionChain(BaseChain):
                 # visibly travels AND race-to-ball decides the outcome).
                 micro_lost = False
                 _mc_tackler = None
+                _mc_auth_meta = None
                 if position_engine is not None:
                     mover = cls._moving_player(last_player, position_engine)
                     _pool = (
@@ -2259,6 +2440,26 @@ class PossessionChain(BaseChain):
                         [d for d in (def_players or [])
                          if getattr(d, "position", "") != "GK"]
                     )
+                    if _def_authority_on() and _pool:
+                        try:
+                            import defensive_authority as _da
+                            _mc_team = (getattr(_pool[0], "team_name", "")
+                                        or getattr(def_players[0], "team_name", "")
+                                        if def_players else "")
+                            _mc_pool, _mc_reads = _da.filter_race_defenders(
+                                position_engine, _mc_team, _pool,
+                                x, y, _da._clock_min(state, minute),
+                                own_dir=not bool(attacks_right),
+                                own_goal_x=(105.0 if attacks_right else 0.0),
+                                mode="race")
+                            _pool = _mc_pool
+                            _mc_auth_meta = {
+                                "seam": "micro_carry_race",
+                                "kept": [getattr(p, "name", "") for p in _pool],
+                                "reads": _mc_reads,
+                            }
+                        except Exception:
+                            _mc_auth_meta = None
                     defs = [cls._moving_player(d, position_engine) for d in _pool]
                     mc_res = episode.resolve_dribble(
                         Vec2(x, y), Vec2(end_cx, end_cy), mover, defs
@@ -2284,6 +2485,8 @@ class PossessionChain(BaseChain):
                         "progressive": False,
                         "distance": round(carry_dist, 1),
                         "micro_carry": True,
+                        **({"def_authority": _mc_auth_meta}
+                           if _mc_auth_meta else {}),
                     }
                 ))
                 if micro_lost:
@@ -2302,7 +2505,9 @@ class PossessionChain(BaseChain):
                         # duel NEVER feeds back into the simulation.
                         metadata={"micro_carry": True,
                                   "duel_winner": (_mc_tackler.name
-                                                  if _mc_tackler else None)},
+                                                  if _mc_tackler else None),
+                                  **({"def_authority": _mc_auth_meta}
+                                     if _mc_auth_meta else {})},
                     ))
                     result.possession_lost = True
                     break
@@ -2366,63 +2571,114 @@ class PossessionChain(BaseChain):
                     # becomes each defender's own propensity, and the man who
                     # goes is the one whose read and legs say he can.
                     _press_cands = None
-                    if _press_read_on():
-                        # VOLUME is the team's instruction; the individual
-                        # weights only decide WHO commits.  The first cut let
-                        # them scale the volume too: a 5-seed A/B measured
-                        # presses 357 -> 319 and home GD -1.80 -> -3.20 (4 of
-                        # 5 seeds worse).  Selectivity is the goal, not fewer
-                        # presses.
-                        _press_cands, _ = _individual_press(
-                            def_players, x, y, position_engine,
-                            press_zone_prob, _team_mult,
-                            press_cfg.engagement_range_m,
-                            own_goal_x=(105.0 if attacks_right else 0.0))
-
-                    if random.random() < press_prob:
-                        under_pressure = True
-                        if _press_cands:
-                            pressure_player = _weighted_pick(_press_cands)
-                        else:
-                            # Bug fix (GK positional regression): this was the
-                            # ONLY selection function in this whole file using
-                            # flat pick_weighted() with no spatial plausibility
-                            # check at all -- every other pick (_pick_builder,
-                            # _pick_receiver, shooters, creators) is spatially
-                            # grounded. That let a GK's flat 0.1 weight win
-                            # occasionally even at x>70 (near the opponent's box),
-                            # which a real keeper never does. GK now gets its own
-                            # sharply-tapered weight on top of spatial plausibility,
-                            # same pattern as the other two fixes in this pass.
-                            def _press_weight(p: PlayerProfile) -> float:
-                                if p.position == "GK":
-                                    return 0.5 if x <= 25 else 0.01
-                                return {
-                                    "CDM": 3.5, "CM": 3.0, "CAM": 2.5,
-                                    "LW": 2.2, "RW": 2.2, "ST": 2.0,
-                                    "CB": 1.5, "LB": 1.2, "RB": 1.2,
-                                }.get(p.position, 1.0)
-
-                            pressure_player = cls.pick_weighted_spatial(
-                                def_players, _press_weight, position_engine, x, y,
+                    _auth_handled = False
+                    if _def_authority_on():
+                        # STEP 2 PLAYER AUTHORITY: no team coin, no role table.
+                        # The defender who claims the carrier from his own eyes
+                        # + DNA decides whether to commit; his perceived ball
+                        # is the event location.
+                        try:
+                            import defensive_authority as _da
+                            _def_team = (getattr(def_players[0], "team_name", "")
+                                         if def_players else "")
+                            _claim, _commit, _press_md = _da.press_decision(
+                                position_engine, _def_team, def_players,
+                                x, y, _da._clock_min(state, minute),
+                                own_dir=not bool(attacks_right),
+                                own_goal_x=(105.0 if attacks_right else 0.0),
+                                zone_prob=press_zone_prob,
+                                team_mult=_team_mult,
+                                engage_range=press_cfg.engagement_range_m,
                             )
-                        if pressure_player:
-                            result.add(cls.make_event(
-                                minute, EventType.PRESS, attacking_team, pressure_player.name,
-                                phase, game_state,
-                                secondary_player=last_player.name,
-                                location_x=x + random.uniform(-3, 3),
-                                location_y=y + random.uniform(-3, 3),
-                                outcome=False,  # Outcome determined by what follows
-                                metadata={
-                                    "pressing": True,
-                                    "zone_x": round(x, 1),
-                                    "press_profile": press_profile.value,
-                                    "press_tax": press_cfg.stamina_tax,
-                                    "cover_shadow": True,
-                                    "counterpress": bool(cp_boost > 1.0),
-                                }
-                            ))
+                            _auth_handled = True
+                        except Exception:
+                            _auth_handled = False
+                            _claim, _commit, _press_md = None, False, None
+                        if _auth_handled:
+                            if _commit and _claim is not None:
+                                _press_prof = _da.commitment_latency_profile(
+                                    _claim.player, _claim.read, mode="press"
+                                )
+                                if _press_md is not None:
+                                    _press_md["def_commitment_profile"] = _press_prof
+                                under_pressure = True
+                                pressure_player = _claim.player
+                                result.add(cls.make_event(
+                                    minute, EventType.PRESS, attacking_team,
+                                    pressure_player.name,
+                                    phase, game_state,
+                                    secondary_player=last_player.name,
+                                    location_x=_claim.read.perceived_x,
+                                    location_y=_claim.read.perceived_y,
+                                    outcome=False,
+                                    metadata={
+                                        "pressing": True,
+                                        "zone_x": round(x, 1),
+                                        "press_profile": press_profile.value,
+                                        "press_tax": press_cfg.stamina_tax,
+                                        "cover_shadow": True,
+                                        "counterpress": bool(cp_boost > 1.0),
+                                        **(_press_md or {}),
+                                    }
+                                ))
+                    if not _auth_handled:
+                        if _press_read_on():
+                            # VOLUME is the team's instruction; the individual
+                            # weights only decide WHO commits.  The first cut let
+                            # them scale the volume too: a 5-seed A/B measured
+                            # presses 357 -> 319 and home GD -1.80 -> -3.20 (4 of
+                            # 5 seeds worse).  Selectivity is the goal, not fewer
+                            # presses.
+                            _press_cands, _ = _individual_press(
+                                def_players, x, y, position_engine,
+                                press_zone_prob, _team_mult,
+                                press_cfg.engagement_range_m,
+                                own_goal_x=(105.0 if attacks_right else 0.0))
+
+                        if random.random() < press_prob:
+                            under_pressure = True
+                            if _press_cands:
+                                pressure_player = _weighted_pick(_press_cands)
+                            else:
+                                # Bug fix (GK positional regression): this was the
+                                # ONLY selection function in this whole file using
+                                # flat pick_weighted() with no spatial plausibility
+                                # check at all -- every other pick (_pick_builder,
+                                # _pick_receiver, shooters, creators) is spatially
+                                # grounded. That let a GK's flat 0.1 weight win
+                                # occasionally even at x>70 (near the opponent's box),
+                                # which a real keeper never does. GK now gets its own
+                                # sharply-tapered weight on top of spatial plausibility,
+                                # same pattern as the other two fixes in this pass.
+                                def _press_weight(p: PlayerProfile) -> float:
+                                    if p.position == "GK":
+                                        return 0.5 if x <= 25 else 0.01
+                                    return {
+                                        "CDM": 3.5, "CM": 3.0, "CAM": 2.5,
+                                        "LW": 2.2, "RW": 2.2, "ST": 2.0,
+                                        "CB": 1.5, "LB": 1.2, "RB": 1.2,
+                                    }.get(p.position, 1.0)
+
+                                pressure_player = cls.pick_weighted_spatial(
+                                    def_players, _press_weight, position_engine, x, y,
+                                )
+                            if pressure_player:
+                                result.add(cls.make_event(
+                                    minute, EventType.PRESS, attacking_team, pressure_player.name,
+                                    phase, game_state,
+                                    secondary_player=last_player.name,
+                                    location_x=x + random.uniform(-3, 3),
+                                    location_y=y + random.uniform(-3, 3),
+                                    outcome=False,  # Outcome determined by what follows
+                                    metadata={
+                                        "pressing": True,
+                                        "zone_x": round(x, 1),
+                                        "press_profile": press_profile.value,
+                                        "press_tax": press_cfg.stamina_tax,
+                                        "cover_shadow": True,
+                                        "counterpress": bool(cp_boost > 1.0),
+                                    }
+                                ))
 
             # ── 3. MAIN ACTION: PASS or CARRY or DRIBBLE ──────────
             # Checkpoint 10 — Attacking Matrix: every touch is evaluated as a
@@ -2525,8 +2781,8 @@ class PossessionChain(BaseChain):
                     _nearest = min(
                         _others,
                         key=lambda p: math.hypot(
-                            position_engine.get_position(p.name)[0] - x,
-                            position_engine.get_position(p.name)[1] - y,
+                            (vision_pe if 'vision_pe' in locals() and vision_pe is not None else position_engine).get_position(p.name)[0] - x,
+                            (vision_pe if 'vision_pe' in locals() and vision_pe is not None else position_engine).get_position(p.name)[1] - y,
                         ),
                         default=None,
                     )
@@ -3000,6 +3256,22 @@ class PossessionChain(BaseChain):
             choose_carry = active_decision.action == "CARRY"
             if winger_drive_mode is not None:
                 carry_prob = max(carry_prob, 0.80)
+            # ── THROUGH INTENT DEFERS THE GENERIC PASS (PLOFA_CREATOR_THROUGH_V2) ──
+            # Section 5 below is the only place the brain's THROUGH_BALL verb
+            # can act, and it runs AFTER this pass branch.  Measured: 29
+            # THROUGH intents -> 28 passes, 0 through balls.  When the flag is
+            # on, the step is handed to section 5 instead of being consumed
+            # here.  With the flag off this is False and the branch order is
+            # exactly as before.
+            _defer_pass_for_through = _through_v2_defers(
+                flag_on=_creator_through_v2_on(),
+                intent_is_through=(
+                    active_decision.intent is PlayerIntent.THROUGH_BALL),
+                tb_step_ok=(is_final_step or PLOFA_TB_ANY_STEP),
+                tb_done=_tb_done,
+                possession_lost=bool(result.possession_lost),
+                in_through_zone=(x > 50 if attacks_right else x < 55),
+            )
             if (choose_carry and can_carry and not gk_distribution):
                 carry_dist, adv_ratio = cls._carry_distance_advance(
                     last_player, x, team_profile
@@ -3142,6 +3414,11 @@ class PossessionChain(BaseChain):
                     break
 
             # ── PASS ──────────────────────────────────────────────
+            elif _defer_pass_for_through:
+                # PLOFA_CREATOR_THROUGH_V2: the brain chose THROUGH_BALL and
+                # the through-ball section (step 5) gets this step.  Falling
+                # through to it - nothing is emitted here.
+                pass
             else:
                 receiver = forced_receiver
                 receiver_authority = forced_source or "heuristic"
@@ -3422,12 +3699,35 @@ class PossessionChain(BaseChain):
                 # ground passes, episode.resolve_aerial for lofted/long balls).
                 interceptor = None
                 geometry_meta = {}
+                _race_auth_meta = None
+                _def_team = (getattr(def_players[0], "team_name", "")
+                             if def_players else "")
                 if position_engine is not None and receiver is not None:
                     receiver_motion = cls._moving_player(receiver, position_engine)
+                    _race_pool = [
+                        defender for defender in def_players
+                        if getattr(defender, "position", "") != "GK"
+                    ]
+                    if _def_authority_on() and _race_pool:
+                        try:
+                            import defensive_authority as _da
+                            _race_pool, _race_reads = _da.filter_race_defenders(
+                                position_engine, _def_team, _race_pool,
+                                x, y, _da._clock_min(state, minute),
+                                own_dir=not bool(attacks_right),
+                                own_goal_x=(105.0 if attacks_right else 0.0),
+                                mode="race")
+                            _race_auth_meta = {
+                                "seam": "pass_race",
+                                "kept": [getattr(p, "name", "")
+                                         for p in _race_pool],
+                                "reads": _race_reads,
+                            }
+                        except Exception:
+                            _race_auth_meta = None
                     defender_motion = [
                         cls._moving_player(defender, position_engine)
-                        for defender in def_players
-                        if getattr(defender, "position", "") != "GK"
+                        for defender in _race_pool
                     ]
                     gk = cls._pick_gk_player(def_players)
                     passing = float(getattr(last_player.dna.passing, "short_passing", 55.0))
@@ -3537,22 +3837,42 @@ class PossessionChain(BaseChain):
                             rolling_decel=rolling_decel_for(active_weather),
                         )
                         if pass_resolution.outcome == "intercepted" and pass_resolution.interceptor is not None:
-                            int_dna = pass_resolution.interceptor.player.dna
-                            int_tackling = float(getattr(getattr(int_dna, "defending", None), "tackling", 50.0))
-                            int_anticipation = float(getattr(getattr(int_dna, "mental", None), "anticipation", 50.0))
-                            int_skill = (int_tackling * 0.4 + int_anticipation * 0.6) / 100.0
-                            passer_skill = passing / 100.0
-                            intercept_prob = 0.15 + (int_skill - passer_skill) * 0.35
-                            intercept_prob = max(0.08, min(0.50, intercept_prob))
-                            if random.random() < intercept_prob:
-                                success = False
-                                interceptor = (
-                                    pass_resolution.interceptor.player,
-                                    pass_resolution.contact_point.x,
-                                    pass_resolution.contact_point.y,
-                                )
-                            else:
+                            _int_player = pass_resolution.interceptor.player
+                            _int_reach_ok = True
+                            if _def_authority_on():
+                                try:
+                                    import defensive_authority as _da
+                                    _int_reach_ok, _int_reach_md = _da.interception_reach(
+                                        position_engine, _def_team, _int_player,
+                                        pass_resolution.contact_point.x,
+                                        pass_resolution.contact_point.y,
+                                        _da._clock_min(state, minute),
+                                        own_dir=not bool(attacks_right),
+                                        own_goal_x=(105.0 if attacks_right else 0.0),
+                                    )
+                                    if _race_auth_meta is not None and _int_reach_md:
+                                        _race_auth_meta["interception_reach"] = _int_reach_md
+                                except Exception:
+                                    _int_reach_ok = True
+                            if not _int_reach_ok:
                                 success = True
+                            else:
+                                int_dna = _int_player.dna
+                                int_tackling = float(getattr(getattr(int_dna, "defending", None), "tackling", 50.0))
+                                int_anticipation = float(getattr(getattr(int_dna, "mental", None), "anticipation", 50.0))
+                                int_skill = (int_tackling * 0.4 + int_anticipation * 0.6) / 100.0
+                                passer_skill = passing / 100.0
+                                intercept_prob = 0.15 + (int_skill - passer_skill) * 0.35
+                                intercept_prob = max(0.08, min(0.50, intercept_prob))
+                                if random.random() < intercept_prob:
+                                    success = False
+                                    interceptor = (
+                                        _int_player,
+                                        pass_resolution.contact_point.x,
+                                        pass_resolution.contact_point.y,
+                                    )
+                                else:
+                                    success = True
                         else:
                             success = pass_resolution.outcome == "received"
                         geometry_meta = {
@@ -3577,10 +3897,30 @@ class PossessionChain(BaseChain):
                     _fallback = False
                     try:
                         receiver_motion = cls._moving_player(receiver, position_engine)
+                        _fb_pool = [
+                            defender for defender in (def_players or [])
+                            if getattr(defender, "position", "") != "GK"
+                        ]
+                        if _def_authority_on() and _fb_pool and position_engine is not None:
+                            try:
+                                import defensive_authority as _da
+                                _fb_pool, _fb_reads = _da.filter_race_defenders(
+                                    position_engine, _def_team, _fb_pool,
+                                    x, y, _da._clock_min(state, minute),
+                                    own_dir=not bool(attacks_right),
+                                    own_goal_x=(105.0 if attacks_right else 0.0),
+                                    mode="race")
+                                _race_auth_meta = {
+                                    "seam": "pass_race_fallback",
+                                    "kept": [getattr(p, "name", "")
+                                             for p in _fb_pool],
+                                    "reads": _fb_reads,
+                                }
+                            except Exception:
+                                _race_auth_meta = None
                         defender_motion = [
                             cls._moving_player(defender, position_engine)
-                            for defender in (def_players or [])
-                            if getattr(defender, "position", "") != "GK"
+                            for defender in _fb_pool
                         ]
                         gk = cls._pick_gk_player(def_players or [])
                         _fallback_deep = False
@@ -3684,6 +4024,9 @@ class PossessionChain(BaseChain):
                             rolling_decel=rolling_decel_for(active_weather),
                         )
 
+                if _race_auth_meta is not None:
+                    geometry_meta["def_authority"] = _race_auth_meta
+
                 # A switch must actually BE a long lateral delivery. The
                 # brain's SWITCH verb on a 6m square ball is not a switch of
                 # play (measured: SWITCH_OF_PLAY events 2-18m long), so the
@@ -3772,14 +4115,33 @@ class PossessionChain(BaseChain):
                 # speed + defender block radius.
                 pass_blocker = None
                 pass_block_lane = 0.0
+                _pass_blk_md = None
                 pass_block_type = "cross" if _cr.is_cross else "pass"
                 if (success and interceptor is None
                         and not gk_distribution
                         and (geometry_meta.get("kinematic_outcome") != "underhit")):
-                    _blk, _lane = cls._pick_pass_blocker(
-                        x, y, end_px, end_py, def_players,
-                        position_engine, exclude=receiver.name,
-                    )
+                    if _def_authority_on():
+                        try:
+                            import defensive_authority as _da
+                            _blk, _lane, _pass_blk_md = _da.select_pass_blocker_authority(
+                                position_engine, def_players, _def_team,
+                                x, y, end_px, end_py,
+                                _da._clock_min(state, minute),
+                                own_dir=not bool(attacks_right),
+                                own_goal_x=(105.0 if attacks_right else 0.0),
+                                exclude=receiver.name,
+                            )
+                        except Exception:
+                            _blk, _lane = cls._pick_pass_blocker(
+                                x, y, end_px, end_py, def_players,
+                                position_engine, exclude=receiver.name,
+                            )
+                            _pass_blk_md = None
+                    else:
+                        _blk, _lane = cls._pick_pass_blocker(
+                            x, y, end_px, end_py, def_players,
+                            position_engine, exclude=receiver.name,
+                        )
                     if _blk is not None:
                         try:
                             _bs = float(ball_speed)
@@ -4023,8 +4385,31 @@ class PossessionChain(BaseChain):
                             outcome=False,
                             metadata={"from_pass": True}
                         ))
-                        result.possession_lost = True
-                        break
+                        # ── PLOFA_CONTROL_V2: THE BALL IS LOOSE, NOT LOST ──
+                        # The first touch failed; who wins the loose ball is a
+                        # race, not a forfeit.  Off -> the legacy turnover.
+                        _recoverer = None
+                        if _control_v2_on() and position_engine is not None:
+                            _recoverer = cls._loose_ball_recoverer(
+                                episode, players, def_players,
+                                position_engine, end_px, end_py)
+                        if _recoverer is not None:
+                            result.add(cls.make_event(
+                                _touch_minute, EventType.BALL_RECOVERY,
+                                attacking_team, _recoverer.name,
+                                phase, game_state,
+                                second=_touch_second,
+                                location_x=end_px, location_y=end_py,
+                                outcome=True,
+                                metadata={"after_miscontrol": True,
+                                          "miscontrolled_by": receiver.name}
+                            ))
+                            # The receiver becomes the carrier and falls through
+                            # to the normal position/carrier update below.
+                            receiver = _recoverer
+                        else:
+                            result.possession_lost = True
+                            break
                     else:
                         result.add(cls.make_event(
                             _touch_minute, EventType.BALL_RECEIPT, attacking_team, receiver.name,
@@ -4101,6 +4486,7 @@ class PossessionChain(BaseChain):
                                 "blocked_pass_from": last_player.name,
                                 "lane_dist_m": round(pass_block_lane, 2),
                                 "physics": episode.physics_meta("pass_block"),
+                                **(_pass_blk_md or {}),
                             },
                         ))
                     result.add(cls.make_event(
@@ -4120,8 +4506,9 @@ class PossessionChain(BaseChain):
             # carrier "won" by default. Distance-gate the contest instead of
             # fudging the race constants.
             _duel_in_range = True
-            if duel_calib() and position_engine is not None and pressure_player:
-                _pp = position_engine.get_position(pressure_player.name)
+            _pe_vis = vision_pe if 'vision_pe' in locals() and vision_pe is not None else position_engine
+            if duel_calib() and _pe_vis is not None and pressure_player:
+                _pp = _pe_vis.get_position(pressure_player.name)
                 _duel_in_range = (
                     _pp is not None
                     and math.hypot(_pp[0] - x, _pp[1] - y) <= 3.5
@@ -4188,8 +4575,9 @@ class PossessionChain(BaseChain):
                 # where the "presser" was too far to ever reach the ball
                 # (the carrier won by default). No RNG, no sim feedback.
                 _presser_dist = None
-                if position_engine is not None and pressure_player is not None:
-                    _pp = position_engine.get_position(pressure_player.name)
+                _pe_vis = vision_pe if 'vision_pe' in locals() and vision_pe is not None else position_engine
+                if _pe_vis is not None and pressure_player is not None:
+                    _pp = _pe_vis.get_position(pressure_player.name)
                     if _pp is not None:
                         _presser_dist = round(
                             math.hypot(_pp[0] - x, _pp[1] - y), 2)
@@ -4267,6 +4655,21 @@ class PossessionChain(BaseChain):
                         preferred_positions=["ST", "CF", "LW", "RW", "CAM", "CM", "RB", "LB"],
                         position_engine=vision_pe, y=y,
                     )
+                # ── HONEST THROUGH-BALL TARGET (PLOFA_CREATOR_THROUGH_V2) ──
+                # A through ball is played AHEAD of the ball into the space
+                # behind the line, to somebody else.  Measured with the
+                # deferral already on (seed 123): most "through balls" went to
+                # a man BEHIND or level with the passer (52 -> 34.9 m) and one
+                # was played by the receiver to himself, because this section
+                # runs after a pass in the same step (`last_player` changed,
+                # `vision_targets` did not).  Only 1 of 28 was followed by a
+                # shot within 8 events - they were not through balls.
+                if (receiver is not None and _creator_through_v2_on()
+                        and position_engine is not None):
+                    _rx = vision_pe.get_position(receiver.name)[0]
+                    if (receiver.name == last_player.name
+                            or not _through_target_ahead(_rx, x, attacks_right)):
+                        receiver = None
                 if receiver:
                     tb_opportunity = cls._through_ball_opportunity(
                         last_player, receiver, x, y, attacks_right,
@@ -4310,10 +4713,33 @@ class PossessionChain(BaseChain):
                     # (position_engine) is where he stands now.
                     gk = cls._pick_gk_player(def_players)
                     deep_into_box = (end_tx >= 83.0) if attacks_right else (end_tx <= 22.0)
+                    _tb_pool = [
+                        d for d in def_players
+                        if getattr(d, "position", "") != "GK"
+                    ]
+                    _tb_auth_meta = None
+                    if _def_authority_on() and _tb_pool:
+                        try:
+                            import defensive_authority as _da
+                            _tb_team = (getattr(def_players[0], "team_name", "")
+                                        if def_players else "")
+                            _tb_pool, _tb_reads = _da.filter_race_defenders(
+                                position_engine, _tb_team, _tb_pool,
+                                x, y, _da._clock_min(state, minute),
+                                own_dir=not bool(attacks_right),
+                                own_goal_x=(105.0 if attacks_right else 0.0),
+                                mode="race")
+                            _tb_auth_meta = {
+                                "seam": "through_ball_race",
+                                "kept": [getattr(p, "name", "")
+                                         for p in _tb_pool],
+                                "reads": _tb_reads,
+                            }
+                        except Exception:
+                            _tb_auth_meta = None
                     tb_defenders = [
                         cls._moving_player(d, position_engine)
-                        for d in def_players
-                        if getattr(d, "position", "") != "GK"
+                        for d in _tb_pool
                     ]
                     if gk is not None and deep_into_box:
                         tb_defenders.append(cls._moving_player(gk, position_engine))
@@ -4327,6 +4753,28 @@ class PossessionChain(BaseChain):
                         ),
                     )
                     tb_success = tb_resolution.outcome == "received"
+                    if (not tb_success and _def_authority_on()
+                            and tb_resolution.outcome == "intercepted"
+                            and getattr(tb_resolution, "interceptor", None) is not None):
+                        try:
+                            import defensive_authority as _da
+                            _tb_int_p = tb_resolution.interceptor.player
+                            _tb_reach_ok, _tb_reach_md = _da.interception_reach(
+                                position_engine,
+                                (getattr(def_players[0], "team_name", "") if def_players else ""),
+                                _tb_int_p,
+                                tb_resolution.contact_point.x,
+                                tb_resolution.contact_point.y,
+                                _da._clock_min(state, minute),
+                                own_dir=not bool(attacks_right),
+                                own_goal_x=(105.0 if attacks_right else 0.0),
+                            )
+                            if _tb_auth_meta is not None and _tb_reach_md:
+                                _tb_auth_meta["interception_reach"] = _tb_reach_md
+                            if not _tb_reach_ok:
+                                tb_success = True
+                        except Exception:
+                            pass
                 else:
                     tb_success, end_tx, end_ty, tb_dist, tb_prob = cls._generate_through_ball(
                         last_player, receiver, x, y,
@@ -4342,6 +4790,8 @@ class PossessionChain(BaseChain):
                     metadata={"decision_authority": "player_policy" if active_decision.intent is PlayerIntent.THROUGH_BALL else "emergent_opportunity",
                               "distance": round(tb_dist, 1),
                               "pass_type": "through ball",
+                              **({"def_authority": _tb_auth_meta}
+                                 if _tb_auth_meta else {}),
                               "body_part": cls._foot_for_pass(
                                   last_player, x, y, end_tx, end_ty, attacks_right),
                               **({"onball_vision": {
@@ -4414,6 +4864,13 @@ class PossessionChain(BaseChain):
                 if _tb_done:
                     continue
 
+            if _defer_pass_for_through and not _tb_done:
+                # The deferred pass was not replaced by a through ball (no
+                # receiver, no lane, or the race was lost).  End the step
+                # rather than letting section 6 turn the THROUGH verb into a
+                # dribble: the only behaviour under test is the deferral.
+                continue
+
             # ── 6. DRIBBLE (wide players, attacking third) ─────────
             # STRICT OPTA/STATSBOMB DEFINITION (Checkpoint refinement):
             # A dribble completed ONLY occurs when an attacking player actively
@@ -4433,9 +4890,10 @@ class PossessionChain(BaseChain):
                 # Find NEAREST defender (not just weighted random)
                 nearest_defender = None
                 min_dist = float('inf')
-                if def_players and position_engine is not None:
+                _pe_vis = vision_pe if 'vision_pe' in locals() and vision_pe is not None else position_engine
+                if def_players and _pe_vis is not None:
                     for defender in def_players:
-                        def_pos = position_engine.get_position(defender.name)
+                        def_pos = _pe_vis.get_position(defender.name)
                         if def_pos:
                             dx = def_pos[0] - x
                             dy = def_pos[1] - y
@@ -4467,7 +4925,7 @@ class PossessionChain(BaseChain):
                     winger_profile = position_engine.winger_registry.get(last_player.name)
                     if winger_profile is not None:
                         isolated, fb, fb_dist = winger_profile.fullback_isolation(
-                            x, y, def_players, position_engine, attacks_right
+                            x, y, def_players, _pe_vis, attacks_right
                         )
                         if isolated:
                             # Isolated 1v1 → the winger attacks the fullback
@@ -4543,13 +5001,36 @@ class PossessionChain(BaseChain):
                     end_drb_y = max(5, min(63, end_drb_y))
 
                     if position_engine is not None:
+                        _drb_pool = [
+                            defender for defender in def_players
+                            if getattr(defender, "position", "") != "GK"
+                        ]
+                        if _def_authority_on() and _drb_pool:
+                            try:
+                                import defensive_authority as _da
+                                _drb_team = (getattr(def_players[0], "team_name", "")
+                                             if def_players else "")
+                                _drb_clk = _da._clock_min(state, minute)
+                                _drb_committed = []
+                                for _d in _drb_pool:
+                                    _ok, _d_md = _da.takeon_defend_decision(
+                                        position_engine, _drb_team, _d,
+                                        x, y, _drb_clk,
+                                        own_dir=not bool(attacks_right),
+                                        own_goal_x=(105.0 if attacks_right else 0.0),
+                                        state=state,
+                                    )
+                                    if _ok:
+                                        _drb_committed.append(_d)
+                                _drb_pool = _drb_committed
+                            except Exception:
+                                pass
                         dribble_resolution = episode.resolve_dribble(
                             Vec2(x, y), Vec2(end_drb_x, end_drb_y),
                             cls._moving_player(last_player, position_engine),
                             [
                                 cls._moving_player(defender, position_engine)
-                                for defender in def_players
-                                if getattr(defender, "position", "") != "GK"
+                                for defender in _drb_pool
                             ],
                         )
                         _drb_out = cls._dribble_confirmation_gate(
@@ -4735,6 +5216,31 @@ class PossessionChain(BaseChain):
                     exclude=last_player.name, spatial_exponent=1.5,
                 )
                 cross_defender = cls._pick_aerial_defender(def_players)
+                _cross_def_md = None
+                if _def_authority_on():
+                    try:
+                        import defensive_authority as _da
+                        _cd_team = (getattr(def_players[0], "team_name", "")
+                                    if def_players else "")
+                        _cd_player, _cross_def_md = _da.select_aerial_defender_authority(
+                            position_engine, _cd_team, def_players,
+                            end_tx, end_ty, _da._clock_min(state, minute),
+                            own_dir=not bool(attacks_right),
+                            own_goal_x=(105.0 if attacks_right else 0.0),
+                        )
+                        if _cd_player is not None:
+                            cross_defender = _cd_player
+                            _ac_ok, _ac_md = _da.aerial_contest_read(
+                                position_engine, _cd_team, _cd_player,
+                                end_tx, end_ty, _da._clock_min(state, minute),
+                                own_dir=not bool(attacks_right),
+                                own_goal_x=(105.0 if attacks_right else 0.0),
+                            )
+                            if _cross_def_md is not None and _ac_md:
+                                _cross_def_md.update(_ac_md)
+                                _cross_def_md["def_aerial_commit"] = bool(_ac_ok)
+                    except Exception:
+                        _cross_def_md = None
                 # The AIM, in the box. Aiming a cross inside the box is correct
                 # football, so it stays — it is only ever a target now, and it
                 # belongs to nobody's tracked position.
@@ -5109,12 +5615,14 @@ class PossessionChain(BaseChain):
         """
         from match_engine import TeamStyle
         style_x_range = (15, 45)
+        _is_poss_style = False
         # Handle both TeamProfile and EffectiveTactics
         if hasattr(profile, 'style'):
             if profile.style in (TeamStyle.PARK_THE_BUS, TeamStyle.ULTRA_DEFENSIVE):
                 style_x_range = (5, 30)
             elif profile.style in (TeamStyle.TIKI_TAKA, TeamStyle.STRUCTURED_POSSESSION):
-                style_x_range = (20, 50)
+                style_x_range = (12, 36)
+                _is_poss_style = True
             elif profile.style in (TeamStyle.FLUID_COUNTER, TeamStyle.ROUTE_ONE):
                 style_x_range = (10, 40)
         elif hasattr(profile, 'defensive_line'):
@@ -5124,7 +5632,8 @@ class PossessionChain(BaseChain):
             elif profile.defensive_line < 0.45:
                 style_x_range = (10, 40)  # Defensive
             elif profile.defensive_line > 0.65:
-                style_x_range = (20, 50)  # Attacking/possession
+                style_x_range = (12, 36)  # Attacking/possession
+                _is_poss_style = True
             # else: default (15, 45)
         style_x = random.uniform(*style_x_range)
         style_y = random.uniform(5, 63)
@@ -5134,11 +5643,14 @@ class PossessionChain(BaseChain):
         if last_x is None or last_y is None:
             return round(style_x, 1), round(style_y, 1)
 
-        # 75/25 blend: continuity dominates, style nudges. Then jitter --
-        # a sequence doesn't restart from the EXACT same coordinate every
-        # time; the loose ball settles a few meters off as players jostle.
-        anchor_x = last_x * 0.75 + style_x * 0.25
-        anchor_y = last_y * 0.75 + style_y * 0.25
+        # Possession styles pull more chains back into their defensive-third
+        # build-up base (CBs/GK); other styles stay 75/25 continuity-anchored.
+        if _is_poss_style:
+            anchor_x = last_x * 0.55 + style_x * 0.45
+            anchor_y = last_y * 0.65 + style_y * 0.35
+        else:
+            anchor_x = last_x * 0.75 + style_x * 0.25
+            anchor_y = last_y * 0.75 + style_y * 0.25
         x = max(2.0, min(103.0, anchor_x + random.uniform(-6, 6)))
         y = max(2.0, min(66.0, anchor_y + random.uniform(-8, 8)))
         return round(x, 1), round(y, 1)
@@ -5158,6 +5670,10 @@ class PossessionChain(BaseChain):
         candidates = [p for p in players if p.position != "GK"]
 
         def label_weight(p: PlayerProfile) -> float:
+            if p.position == "CB" and x < 44.0:
+                return 4.5
+            if p.position in ("CDM", "LB", "RB") and x < 44.0:
+                return 3.0
             return 3.0 if p.position in outfield_preferred else 0.8
 
         return cls.pick_weighted_spatial(
@@ -5226,16 +5742,17 @@ class PossessionChain(BaseChain):
                 engaged = True
                 cp_blocked_lanes = True
 
+        _pe_vis = vision_pe if 'vision_pe' in locals() and vision_pe is not None else position_engine
         teammates = []
         for p in players:
             if p.name == carrier.name or p.position == "GK":
                 continue
-            tx, ty = position_engine.get_position(p.name)
+            tx, ty = _pe_vis.get_position(p.name)
             marking = cls._marking_tightness(
-                p, x, y, def_players, position_engine, attacks_right
+                p, x, y, def_players, _pe_vis, attacks_right
             )
             lane_blocked = cover_shadow_blocked(
-                x, y, tx, ty, def_players, position_engine,
+                x, y, tx, ty, def_players, _pe_vis,
                 press_profile, engaged=engaged,
             )
             teammates.append(TeammateSnapshot(p.name, p.position, tx, ty, marking,
@@ -5256,14 +5773,15 @@ class PossessionChain(BaseChain):
             gk = gk_anchor
         if gk is None:
             return current_phase, None
-        gx, gy = position_engine.get_position(gk.name)
+        _pe_vis = vision_pe if 'vision_pe' in locals() and vision_pe is not None else position_engine
+        gx, gy = _pe_vis.get_position(gk.name)
         # A back-pass to the keeper is a short, central reset — it needs
         # only a half-clear corridor, not the fully-clean lane a forward
         # pass demands. 0.3 (vs the usual 0.5) keeps the gate meaningful
         # without strangling routine build-up recirculation.
         lane_open = gk_visible and (
             cover_shadow_clearance(
-                x, y, gx, gy, def_players, position_engine,
+                x, y, gx, gy, def_players, _pe_vis,
                 press_profile, engaged=engaged,
             ) >= COVER_SHADOW_BLOCK_THRESHOLD
         )
@@ -5943,13 +6461,14 @@ class PossessionChain(BaseChain):
         # the LONG fallback paths (which are exactly what we're avoiding).
         is_winger = carrier.position in ("LW", "RW")
         dist_decay = 6.0 if is_winger else 9.0
+        _pe_vis = vision_pe if 'vision_pe' in locals() and vision_pe is not None else position_engine
         for t in players:
             if t.name == carrier.name:
                 continue
             w = role_w.get(t.position, 0.4)
             if w <= 0.0:
                 continue
-            tx, ty = position_engine.get_position(t.name)
+            tx, ty = _pe_vis.get_position(t.name)
             d = math.hypot(tx - x, ty - y)
             if d < 3.0 or d > 24.0:
                 continue
@@ -5966,8 +6485,8 @@ class PossessionChain(BaseChain):
             nearest_def = 99.0
             if def_players:
                 nearest_def = min(
-                    (math.hypot(position_engine.get_position(dp.name)[0] - tx,
-                                position_engine.get_position(dp.name)[1] - ty)
+                    (math.hypot(_pe_vis.get_position(dp.name)[0] - tx,
+                                _pe_vis.get_position(dp.name)[1] - ty)
                      for dp in def_players if getattr(dp, 'position', None) != 'GK'),
                     default=99.0,
                 )
@@ -6217,7 +6736,8 @@ class PossessionChain(BaseChain):
         second_last = cls._second_last_defender_x(
             def_players, position_engine, attacks_right)
         behind = 0.5
-        rx, _ry = position_engine.get_position(receiver.name)
+        _pe_vis = vision_pe if 'vision_pe' in locals() and vision_pe is not None else position_engine
+        rx, _ry = _pe_vis.get_position(receiver.name)
         if second_last is not None:
             if attacks_right:
                 window = rx - second_last        # positive = clearly beyond the line
@@ -7053,14 +7573,20 @@ class AttackChain(BaseChain):
 
         # Shot location: use spatial anchor if provided (counter-attack continuity)
         in_attacking_half = (context_x is not None and context_x > 60) if attacks_right else (context_x is not None and context_x < 45)
+        # Is the shooter's live position known?  Read by the state-bound
+        # origin branch below, and by PLOFA_SHOT_ORIGIN_V2 (a known origin is
+        # never overwritten by the range settlement).
+        _tracked_shooter_origin = (
+            situation in (SituationType.OPEN_PLAY, SituationType.FAST_BREAK)
+            and position_engine is not None
+            and shooter.name in position_engine.states
+        )
         if context_x is not None and in_attacking_half:
             x_adv = random.uniform(-2, 5)
             x = cls.clamp_x(context_x + (x_adv if attacks_right else -x_adv), attacks_right)
             y = (context_y or 34) + random.uniform(-4, 4)
             y = max(5, min(63, y))
-        elif (situation in (SituationType.OPEN_PLAY, SituationType.FAST_BREAK)
-                and position_engine is not None
-                and shooter.name in position_engine.states):
+        elif _tracked_shooter_origin:
             # STATE-BOUND SHOT ORIGIN (2026-09-13): the shot starts at the
             # shooter's ACTUAL live position on the pitch — the distribution
             # emerges from play instead of being imposed by a calibrated
@@ -7090,9 +7616,18 @@ class AttackChain(BaseChain):
         # XGEngine distance sharpening). Without this the funnel origin
         # (state-bound shooter positions already deep) over-concentrates in
         # the six-yard/apron ring and inflates xG far above the real band.
+        #
+        # PLOFA_SHOT_ORIGIN_V2: when the shooter's live position is known,
+        # this branch used to OVERWRITE that origin with a synthetic 20-28 m
+        # point and force a shot past the geometry selector.  With the flag
+        # on it is skipped entirely for a tracked shooter - the real origin
+        # stands and `_select_action_from_position` vets it.  No draws are
+        # consumed on the skipped path (an ON arm is a different match by
+        # design); the OFF path is exactly the code below.
         settle_from_range = False
-        if situation in (SituationType.OPEN_PLAY, SituationType.FAST_BREAK) \
-                and random.random() < 0.30:
+        if (not (_shot_origin_v2_on() and _tracked_shooter_origin)
+                and situation in (SituationType.OPEN_PLAY, SituationType.FAST_BREAK)
+                and random.random() < 0.30):
             settle_from_range = True
             target_dist = random.uniform(20.0, 28.0)
             gx_goal = 105.0 if attacks_right else 0.0
@@ -7225,12 +7760,13 @@ class AttackChain(BaseChain):
             # Pick nearest defender for the dribble duel (geometric, not a
             # weighted pick) so the tackle race is against the real pressure.
             nearest_defender = None
-            if position_engine is not None and def_players:
+            _pe_vis = vision_pe if 'vision_pe' in locals() and vision_pe is not None else position_engine
+            if _pe_vis is not None and def_players:
                 _min_d = float("inf")
                 for _d in def_players:
                     if getattr(_d, "position", "") == "GK":
                         continue
-                    _pos = position_engine.get_position(_d.name)
+                    _pos = _pe_vis.get_position(_d.name)
                     _dist = math.hypot(_pos[0] - x, _pos[1] - y)
                     if _dist < _min_d:
                         _min_d = _dist
@@ -7377,10 +7913,29 @@ class AttackChain(BaseChain):
         )
         blockers = []
         if position_engine is not None:
+            _blk_pool = [
+                d for d in def_players
+                if getattr(d, "position", "") != "GK"
+            ]
+            if _def_authority_on() and _blk_pool:
+                try:
+                    import defensive_authority as _da
+                    _blk_team = (getattr(def_players[0], "team_name", "")
+                                 if def_players else "")
+                    _blk_clk = _da._clock_min(state, minute)
+                    _blk_pool = [
+                        d for d in _blk_pool
+                        if _da.block_reach(
+                            position_engine, _blk_team, d, x, y, _blk_clk,
+                            own_dir=not bool(attacks_right),
+                            own_goal_x=(105.0 if attacks_right else 0.0),
+                        )[0]
+                    ]
+                except Exception:
+                    pass
             blockers = [
                 cls._moving_player(d, position_engine)
-                for d in def_players
-                if getattr(d, "position", "") != "GK"
+                for d in _blk_pool
             ]
         flight = aim_shot_flight(
             shooter.dna, x, y, body_part, attacks_right,
@@ -7692,7 +8247,8 @@ class AttackChain(BaseChain):
                 xg=xg,
                 outcome=False,
                 metadata={**_decision_meta_block(decision_meta),
-                          "physics": shot_physics, "resolution": "trajectory"}
+                          "physics": shot_physics, "resolution": "trajectory"},
+                **_shot_situation_kwargs(situation)
             ))
             # CALIBRATION (2026-09-17): blocked-shot corner 0.55 -> 0.45 -> 0.42 -> 0.38.
             corner_awarded = random.random() < 0.38
@@ -7725,7 +8281,8 @@ class AttackChain(BaseChain):
                 xg=xg,
                 outcome=False,
                 metadata={**_decision_meta_block(decision_meta),
-                          "physics": shot_physics, "resolution": "trajectory"}
+                          "physics": shot_physics, "resolution": "trajectory"},
+                **_shot_situation_kwargs(situation)
             ))
 
         # ── PHYSICS TRACE STAMP (Checkpoint 27) ─────────────────────
@@ -8191,6 +8748,13 @@ class SetPieceChain(BaseChain):
             _scored = random.random() < pen_prob
 
         if _scored:
+            _score_meta = dict(pen_speed_md)
+            if _plan is not None:
+                _score_meta["keeper_plan"] = _plan
+            if _shot_situation_stamp_on():
+                # PLOFA_SHOT_SITUATION_STAMP: the outcome row says what it was,
+                # so a consumer never has to infer it from a following SAVE.
+                _score_meta["penalty_outcome"] = "scored"
             result.add(cls.make_event(
                 minute, EventType.PENALTY_SCORED, att_team, taker.name,
                 phase, gs,
@@ -8198,8 +8762,7 @@ class SetPieceChain(BaseChain):
                 location_y=PitchZone.PENALTY_SPOT[1],
                 xg=0.79, outcome=True,
                 body_part=random.choice(["right_foot", "left_foot"]),
-                metadata=({**pen_speed_md, "keeper_plan": _plan}
-                          if _plan is not None else dict(pen_speed_md))
+                metadata=_score_meta
             ))
             result.goal_scored    = True
             result.goal_team      = att_team
@@ -8207,14 +8770,20 @@ class SetPieceChain(BaseChain):
             result.goal_assistant = ""
             result.xg_generated   = 0.79
         else:
+            _miss_meta = dict(pen_speed_md)
+            _miss_meta["saved_by"] = gk.name if gk else "GK"
+            if _plan is not None:
+                _miss_meta["keeper_plan"] = _plan
+            if _shot_situation_stamp_on():
+                _miss_meta["penalty_outcome"] = (
+                    "saved" if _plan is not None else "missed")
             result.add(cls.make_event(
                 minute, EventType.PENALTY_MISSED, att_team, taker.name,
                 phase, gs,
                 location_x=ps_x,
                 location_y=PitchZone.PENALTY_SPOT[1],
                 xg=0.79, outcome=False,
-                metadata={**pen_speed_md, "saved_by": gk.name if gk else "GK",
-                          **({"keeper_plan": _plan} if _plan is not None else {})}
+                metadata=_miss_meta
             ))
             if gk:
                 result.add(cls.make_event(
@@ -8520,6 +9089,29 @@ class SetPieceChain(BaseChain):
                          if p.name == aerial_defender_name), None)
         if defender is None:
             defender = cls._pick_aerial_defender(def_players)
+        _corner_def_md = None
+        if _def_authority_on() and position_engine is not None:
+            try:
+                import defensive_authority as _da
+                _c_def, _corner_def_md = _da.select_aerial_defender_authority(
+                    position_engine, def_team, def_players,
+                    delivery_x, delivery_y, _da._clock_min(state, minute),
+                    own_dir=not bool(attacks_right),
+                    own_goal_x=own_goal_x,
+                )
+                if _c_def is not None:
+                    defender = _c_def
+                    _cac_ok, _cac_md = _da.aerial_contest_read(
+                        position_engine, def_team, _c_def,
+                        delivery_x, delivery_y, _da._clock_min(state, minute),
+                        own_dir=not bool(attacks_right),
+                        own_goal_x=own_goal_x,
+                    )
+                    if _corner_def_md is not None and _cac_md:
+                        _corner_def_md.update(_cac_md)
+                        _corner_def_md["def_aerial_commit"] = bool(_cac_ok)
+            except Exception:
+                _corner_def_md = None
 
         # Corner taken event — outcome is determined by the aerial physics
         # below, not a pre-roll. Start as True; if no one wins it cleanly
@@ -8535,6 +9127,7 @@ class SetPieceChain(BaseChain):
             location_x=delivery_x, location_y=delivery_y,
             outcome=True,
             situation=SituationType.CORNER,
+            metadata={"def_authority": _corner_def_md} if _corner_def_md else None,
         )
         result.add(corner_event)
 
@@ -9500,6 +10093,7 @@ class SetPieceChain(BaseChain):
                     secondary_player=gk.name if gk else None,
                     location_x=fk_x, location_y=fk_y,
                     end_x=end_x, end_y=end_y, metadata=base_meta,
+                    **_shot_situation_kwargs(SituationType.DIRECT_FREEKICK)
                 ))
             if outcome == "goal":
                 result.goal_scored  = True
@@ -9526,6 +10120,7 @@ class SetPieceChain(BaseChain):
                             if shot_res.gk_position_at_save else None),
                         "gk_dive_time": round(shot_res.gk_dive_time, 3),
                     },
+                    **_shot_situation_kwargs(SituationType.DIRECT_FREEKICK)
                 ))
             else:
                 # wide | blocked | woodwork. A ball into the wall is BLOCKED,
@@ -9542,6 +10137,7 @@ class SetPieceChain(BaseChain):
                     location_x=fk_x, location_y=fk_y,
                     end_x=end_x, end_y=end_y,
                     metadata={**base_meta, "blocked_by": _blk_name},
+                    **_shot_situation_kwargs(SituationType.DIRECT_FREEKICK)
                 ))
 
             result.player_distance_stats = cls._accumulate_physics_stats(
@@ -9799,6 +10395,25 @@ class TransitionChain(BaseChain):
             loc_source = "counterpress_zone"
             cp_boost = state.COUNTERPRESS_INTENSITY_MULT
 
+        _tp_md = None
+        if _def_authority_on() and position_engine is not None:
+            try:
+                import defensive_authority as _da
+                _tp_intensity = float(getattr(press_profile, "press_intensity", 1.0) or 1.0) * cp_boost
+                _tp_player, _tp_commit, _tp_md = _da.transition_press_decision(
+                    position_engine, pressing_team, press_players,
+                    press_x, press_y, _da._clock_min(state, minute),
+                    own_dir=bool(attacks_right),
+                    own_goal_x=(0.0 if attacks_right else 105.0),
+                    press_intensity=_tp_intensity,
+                    state=state,
+                )
+                if not _tp_commit or _tp_player is None:
+                    return result
+                presser = _tp_player
+            except Exception:
+                _tp_md = None
+
         result.add(cls.make_event(
             minute, EventType.PRESS, pressing_team, presser.name,
             phase, gs,
@@ -9806,7 +10421,8 @@ class TransitionChain(BaseChain):
             location_x=press_x,
             location_y=press_y,
             metadata={"counterpress": bool(cp_boost > 1.0),
-                      "location_source": loc_source},
+                      "location_source": loc_source,
+                      **({"def_authority": _tp_md} if _tp_md else {})},
         ))
 
         # Press success?
@@ -9957,13 +10573,35 @@ class TransitionChain(BaseChain):
         end_y = y + (0.5 - random.random()) * vert_range
         end_y = max(5, min(63, end_y))
 
+        _chase_md = None
+        if _def_authority_on() and position_engine is not None and def_players:
+            try:
+                import defensive_authority as _da
+                _ch_pool = [d for d in def_players if getattr(d, "position", "") != "GK"]
+                if _ch_pool:
+                    _clk = _da._clock_min(state, minute)
+                    for _ch in _ch_pool[:3]:
+                        _ch_ok, _ch_md = _da.chase_decision(
+                            position_engine, defending_team, _ch,
+                            end_x, end_y, _clk,
+                            own_dir=not bool(counter_attacks_right),
+                            own_goal_x=(105.0 if counter_attacks_right else 0.0),
+                            state=state,
+                        )
+                        if _ch_ok:
+                            _chase_md = _ch_md
+                            break
+            except Exception:
+                _chase_md = None
+
         result.add(cls.make_event(
             minute, EventType.CARRY, counter_team, carrier.name,
             phase, gs,
             location_x=x, location_y=y,
             end_x=end_x, end_y=end_y,
             outcome=True,
-            metadata={"counter": True, "distance": round(carry_dist, 1)}
+            metadata={"counter": True, "distance": round(carry_dist, 1),
+                      **({"def_authority": _chase_md} if _chase_md else {})}
         ))
 
         x, y = end_x, end_y
@@ -10157,15 +10795,31 @@ class DefensiveChain(BaseChain):
         stamina: Optional[float] = None,
         perception_mult: float = 1.0,
         def_read_meta: Optional[Dict[str, Any]] = None,
+        owner_name: Optional[str] = None,
     ) -> ChainResult:
         result = ChainResult()
+        # CONTAIN / JOCKEY (PLOFA_DEF_CONTAIN): the owner decided NOT to dive
+        # in. No event is emitted (no phantom tackle or duel) and no RNG is
+        # consumed; the attacking sequence simply continues.
+        if action_type == "contain":
+            return result
         phase, gs = state.phase, state.game_state
 
-        defender = cls._pick_defender(
-            def_players, action_type,
-            position_engine=position_engine,
-            x=context_x, y=context_y,
-        )
+        defender = None
+        if owner_name:
+            # DEFENSIVE CONTEST OWNERSHIP: the same actor whose eyes produced
+            # the read and whose DNA chose the act executes it. No RNG draw:
+            # the owner lookup is a pure name match over the outfield pool.
+            for _p in cls._outfield_players(def_players):
+                if getattr(_p, "name", "") == owner_name:
+                    defender = _p
+                    break
+        if defender is None:
+            defender = cls._pick_defender(
+                def_players, action_type,
+                position_engine=position_engine,
+                x=context_x, y=context_y,
+            )
         attacker = cls._pick_attacker(
             att_players,
             position_engine=position_engine,
@@ -10671,6 +11325,30 @@ class DefensiveChain(BaseChain):
         if clean_win or result.corner_won:
             result.possession_lost = True
 
+        # DEFENSIVE CONTEST OWNERSHIP metadata: stamp the ownership claim and
+        # perceived-vs-true read on every event the owner executed.  Only the
+        # ownership keys are copied so the gate-off path is untouched.
+        if owner_name and result.events:
+            _own_meta = {}
+            try:
+                _own_meta = {
+                    k: v for k, v in (def_read_meta or {}).items()
+                    if isinstance(k, str) and (
+                        k.startswith("def_owner")
+                        or k.startswith("def_support")
+                        or k == "def_ownership_tracked"
+                        or k in ("def_true_x", "def_true_y"))
+                }
+            except Exception:
+                _own_meta = {}
+            _own_meta["def_owner_resolved"] = bool(
+                getattr(defender, "name", "") == owner_name)
+            for _ev in result.events:
+                _md = getattr(_ev, "metadata", None)
+                if isinstance(_md, dict):
+                    for _k, _v in _own_meta.items():
+                        _md.setdefault(_k, _v)
+
         return result
 
     #: The defensive unit allowed to take an open-play clearance. A clearance
@@ -10742,6 +11420,7 @@ class DefensiveChain(BaseChain):
             "interception":  ["CB", "CDM", "LB", "RB"],
             "clearance":     ["CB", "LB", "RB", "CDM"],
             "block":         ["CB", "CDM", "CM"],
+            "contain":       ["CB", "CDM", "CM", "LB", "RB"],
         }.get(action_type, ["CB", "CDM"])
         pool = cls._outfield_players(players)
         concentrated = (
@@ -11376,6 +12055,7 @@ class ChainDispatcher:
         opponent_distance: Optional[float] = None,
         stamina: Optional[float] = None,
         def_read_meta: Optional[Dict[str, Any]] = None,
+        owner_name: Optional[str] = None,
     ) -> ChainResult:
         return DefensiveChain.generate(
             minute, defending_team, attacking_team,
@@ -11394,6 +12074,7 @@ class ChainDispatcher:
             opponent_distance=opponent_distance,
             stamina=stamina,
             def_read_meta=def_read_meta,
+            owner_name=owner_name,
         )
 
     @staticmethod

@@ -272,11 +272,13 @@ class _PerceivedEngine:
     distances/counts/openness are computed — feature-for-feature."""
 
     def __init__(self, engine: Any, offsets: dict[str, float],
-                 seed: int, overrides: Optional[Dict[str, tuple]] = None):
+                 seed: int, overrides: Optional[Dict[str, tuple]] = None,
+                 motions: Optional[Dict[str, tuple]] = None):
         self._engine = engine
         self._offsets = offsets
         self._seed = seed
         self._overrides = overrides or {}
+        self._motions = motions or {}
 
     @property
     def neural_states(self):
@@ -335,6 +337,19 @@ class _PerceivedEngine:
             px += off[0]
             py += off[1]
         return px, py
+
+    def motion_cue(self, name: str):
+        """Perceived motion cue (vx,vy,confidence). Not true velocity."""
+        m = self._motions.get(name)
+        if m is not None:
+            return m
+        return (0.0, 0.0, 0.0)
+
+    def get_velocity(self, name: str):
+        vx, vy, conf = self.motion_cue(name)
+        if conf <= 0.0:
+            return (0.0, 0.0)
+        return (vx * conf, vy * conf)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -1084,121 +1099,118 @@ def perceive_offball_scene(
     facing: Optional[float] = None,
     now_s: Optional[float] = None,
 ):
-    """Off-ball SEEING for a player decision (cone + range + working memory).
+    """Off-ball SEEING for a player decision (same eyes+memory path as carrier).
 
-    Same visibility rules as ``perceive_offball_actors``: role FOV, DNA-scaled
-    range, head turn toward the ball, relevance top-k and deterministic
-    reading noise.  Unlike that gate this returns the observer's KNOWLEDGE
-    set: actors who just left the cone are restored by the actor-memory layer
-    at their predicted last-seen position for the observer's recall horizon
-    (never at their true current position), and the returned perceived engine
-    serves those remembered coordinates.  The caller must iterate only the
-    returned lists and read positions through the returned engine.
+    Unified path: uses onball_vision.view_for_scene which runs the carrier-style
+    shoulder-check/head routine (cadence, side choice, gaze publish), role FOV/
+    range, near-field awareness, and working memory for teammates+opponents.
+    The returned perceived engine serves remembered/seen coordinates (never
+    true hidden positions). Caller must iterate returned lists and read
+    positions through the returned engine.
 
     Returns ``(seen_teammates, seen_defs, perceived_engine)``; with
-    ``return_meta=True`` appends ``{"seen", "sigma", "radius", "memory",
-    "facing_deg"}``.
+    ``return_meta=True`` appends a meta dict.  When perception is disabled
+    this is the identity gate.
     """
-    cfg = config if config is not None else _DEFAULT_CONFIG
-    if (not cfg.enabled) or (not cfg.offball_actor_perception) \
-            or position_engine is None:
-        out = (list(teammates or []), list(defenders or []), position_engine)
-        return (*out, {"seen": len(out[0]) + len(out[1]), "sigma": 0.0,
-                       "radius": 0.0, "memory": 0,
-                       "facing_deg": 0.0}) if return_meta else out
+    cfg_local = config or get_perception_config()
+    pos = getattr(player, "position", "") or ""
+    minute = float(match_minute) if match_minute is not None else float(getattr(getattr(position_engine, 'match_state', None), 'current_minute', 0.0) or 0.0)
+    clock_s = float(now_s) if now_s is not None else (float(minute) * 60.0)
+    if not cfg_local.enabled and not actor_memory_armed():
+        return (list(teammates), list(defenders), position_engine,
+                {"enabled": False, "fallback": "identity"}) if return_meta else (
+            list(teammates), list(defenders), position_engine)
 
-    me_name = getattr(player, "name", "")
-    pos = getattr(player, "position", "")
-    prof = _resolve_profile(pos, cfg)
-    fatigue = 0.0
-    if match_minute is not None:
-        mental_for_fatigue = getattr(getattr(player, "dna", None), "physical", None)
-        stamina = _clamp(_get_attr(mental_for_fatigue, "stamina", 65.0) / 100.0)
-        match_frac = max(0.0, min(1.15, float(match_minute) / 90.0))
-        fatigue = max(0.0, min(1.0, match_frac * (1.35 - stamina)))
-    power, acc = _mental_scale(player, fatigue=fatigue)
-    radius = (cfg.range_min + (cfg.range_max - cfg.range_min) * power) * \
-        prof["range_scale"]
-    fov_rad = np.deg2rad(prof["fov_deg"])
-    sigma = cfg.noise_base * (1.0 - acc) * prof["noise_scale"]
+    # Primary unified path: full carrier-style shoulder-check + memory.
+    try:
+        import onball_vision as _ov
+        if _ov.enabled() and position_engine is not None:
+            seen_tms, meta, perceived = _ov.view_for_scene(
+                player, list(teammates or []), float(x), float(y),
+                bool(attacks_right), float(clock_s), float(minute),
+                facing=facing, under_pressure=False, flight_s=None,
+                position_engine=position_engine, cfg=cfg_local,
+                opponents=list(defenders or []),
+            )
+            known_opps = list(meta.get("known_opponents", list(defenders or [])))
+            meta = dict(meta)
+            meta.setdefault("enabled", True)
+            meta.setdefault("memory", int(meta.get("memory_seen", 0) or 0))
+            return (seen_tms, known_opps, perceived, meta) if return_meta else (
+                seen_tms, known_opps, perceived)
+    except Exception:
+        pass
 
-    def _truth(name):
+    # Fallback: legacy cone+perception-memory gate.
+    try:
+        prof = _resolve_profile(pos, cfg_local)
+        fov_rad = math.radians(float(prof["fov_deg"]))
+        radius = _effective_radius(prof, player)
+        k, k_fb = int(prof["k_max"]), int(prof["k_max_def_fb"])
+        if facing is None:
+            if ball_x is not None and ball_y is not None:
+                facing = _facing_angle(player, x, y, ball_x, ball_y, attacks_right,
+                                       fov_half=fov_rad / 2.0)
+            else:
+                facing = _forward_angle(attacks_right)
+        facing = float(facing)
+        pool_tm = list(teammates or [])
+        pool_df = list(defenders or [])
+        scored_tm = []
+        scored_df = []
+        for tm in pool_tm:
+            ok, d, rel, _bear = _assess(x, y, tm, position_engine, facing, fov_rad, radius)
+            if ok:
+                scored_tm.append((d + 5.0 * (1.0 - rel), tm))
+        for df in pool_df:
+            ok, d, rel, _bear = _assess(x, y, df, position_engine, facing, fov_rad, radius)
+            if ok:
+                scored_df.append((d + 5.0 * (1.0 - rel), df))
+        scored_tm.sort(key=lambda t: t[0])
+        scored_df.sort(key=lambda t: t[0])
+        raw_tm = [tm for _, tm in scored_tm][:k]
+        raw_df = [df for _, df in scored_df][:k_fb]
+        acc_base = _perception_accuracy(player)
+        rng = _stable_rng(int(cfg_local.seed), x, y, pos, attacks_right, minute,
+                          salt=getattr(player, "name", ""))
+        seen_tms = _degraded(pool_tm, raw_tm, position_engine, rng, acc_base)
+        seen_defs = _degraded(pool_df, raw_df, position_engine, rng, acc_base)
+        overrides = {}
+        served = 0
+        perceived = (_PerceivedEngine(position_engine, {}, int(cfg_local.seed), overrides=overrides)
+                     if overrides else position_engine)
+        meta = {
+            "enabled": True,
+            "kept_tms": len(seen_tms), "kept_defs": len(seen_defs),
+            "pool_tms": len(pool_tm), "pool_defs": len(pool_df),
+            "memory": served, "horizon_s": _recall_window(player),
+        }
+        return (seen_tms, seen_defs, perceived, meta) if return_meta else (
+            seen_tms, seen_defs, perceived)
+    except Exception:
+        me_name = str(getattr(player, "name", "") or "")
+        seen_tms = seen_defs = []
         try:
-            return position_engine.get_position(name)
+            ranked_t = []
+            for tm in (teammates or []):
+                try:
+                    tx, ty = position_engine.get_position(getattr(tm, "name", ""))
+                except Exception:
+                    continue
+                ranked_t.append((math.hypot(tx - x, ty - y), tm))
+            seen_tms = [tm for d, tm in sorted(ranked_t, key=lambda z: z[0])[:3]
+                        if d <= 15.0 and getattr(tm, "name", "") != me_name]
+            ranked_d = []
+            for df in (defenders or []):
+                try:
+                    dx, dy = position_engine.get_position(getattr(df, "name", ""))
+                except Exception:
+                    continue
+                ranked_d.append((math.hypot(dx - x, dy - y), df))
+            seen_defs = [df for d, df in sorted(ranked_d, key=lambda z: z[0])[:2]
+                         if d <= 15.0]
         except Exception:
-            return None
-
-    if facing is None:
-        if ball_x is not None and ball_y is not None:
-            facing = _facing_angle(player, x, y, ball_x, ball_y, attacks_right,
-                                   fov_half=fov_rad / 2.0)
-        else:
-            facing = _forward_angle(attacks_right)
-    facing = float(facing)
-
-    def _visible(a):
-        p = _truth(getattr(a, "name", ""))
-        if p is None:
-            return True
-        return _is_visible_bearing(x, y, p[0], p[1], facing, radius, fov_rad)
-
-    mates = [t for t in (teammates or [])
-             if getattr(t, "name", "") != me_name]
-    defs = [d for d in (defenders or [])
-            if getattr(d, "name", "") != me_name]
-    seen_defs = [d for d in defs if _visible(d)]
-    seen_tms = [t for t in mates if _visible(t)]
-
-    k = prof["max_actors"]
-    if k is not None and len(seen_defs) + len(seen_tms) > k:
-        def _actor_dist(a):
-            p = _truth(getattr(a, "name", ""))
-            if p is None:
-                return 9999.0
-            return float(np.hypot(p[0] - x, p[1] - y))
-
-        ranked = sorted(
-            [(d, "def") for d in seen_defs] + [(t, "tm") for t in seen_tms],
-            key=lambda pair: _actor_dist(pair[0]),
-        )[:k]
-        seen_defs = [a for a, kind in ranked if kind == "def"]
-        seen_tms = [a for a, kind in ranked if kind == "tm"]
-
-    ident = (f"{me_name}:{x:.3f}:{y:.3f}:{facing:.4f}:"
-             f"{len(seen_defs)}:{len(seen_tms)}")
-    draw_seed = (cfg.seed * 2654435761
-                 + zlib.crc32(ident.encode("utf-8"))) & 0xFFFFFFFF
-    rng = np.random.default_rng(draw_seed)
-    offsets: dict[str, tuple] = {}
-    for a in seen_defs + seen_tms:
-        if sigma > 1e-9:
-            offsets[a.name] = (float(rng.normal(0.0, sigma)),
-                               float(rng.normal(0.0, sigma)))
-        else:
-            offsets[a.name] = (0.0, 0.0)
-    noisy_engine = (_PerceivedEngine(position_engine, offsets, cfg.seed)
-                    if offsets else position_engine)
-
-    memory_n = 0
-    if actor_memory_armed():
-        if now_s is None:
-            now_s = (float(match_minute) * 60.0
-                     if match_minute is not None else 0.0)
-        seen_tms, seen_defs, overrides = _actor_memory_update_and_inject(
-            position_engine, me_name, float(now_s),
-            (mates, defs), (seen_tms, seen_defs), noisy_engine,
-            cfg.seed, sigma, window_s=_recall_window(player))
-        if overrides:
-            noisy_engine = _PerceivedEngine(
-                position_engine, offsets, cfg.seed, overrides=overrides)
-            memory_n = len(overrides)
-
-    out = (seen_tms, seen_defs, noisy_engine)
-    meta = {
-        "seen": len(seen_tms) + len(seen_defs),
-        "sigma": sigma,
-        "radius": radius,
-        "memory": memory_n,
-        "facing_deg": round(float(np.degrees(facing)), 1),
-    }
-    return (*out, meta) if return_meta else out
+            seen_tms, seen_defs = list((teammates or [])[:1]), []
+        meta = {"enabled": True, "fallback": "error"}
+        return (seen_tms, seen_defs, position_engine, meta) if return_meta else (
+            seen_tms, seen_defs, position_engine)

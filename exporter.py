@@ -66,6 +66,7 @@ from player_maps import plot_player_dashboard
 from pass_network import PassMatrix, ChanceMatrix
 from run_tracking import INTENDED_RUN_MODES, RUN_TYPES
 from opta_stats import compute as compute_opta_stats
+import shot_accounting
 
 
 # ─────────────────────────────────────────────
@@ -504,6 +505,13 @@ class StatAccumulator:
         # ...and the REAL run taxonomies, which the line above knows nothing
         # about. See _apply_run_taxonomies for why these are two things.
         self._apply_run_taxonomies()
+
+        # PLOFA_SHOT_ACCOUNTING_V2: canonical shot accounting is overlaid LAST
+        # - after OptaAnalytics, the chance ledger, the Opta stats and the run
+        # taxonomies - so no later pass can re-introduce a per-row shot count
+        # that disagrees with the canonical record.
+        if shot_accounting.enabled():
+            self._apply_canonical_shots()
 
         # Post-process derived stats
         self._finalise()
@@ -974,45 +982,56 @@ class StatAccumulator:
         # ── GOALS & ASSISTS ───────────────────────────────────
         if e.event_type == EventType.GOAL:
             actor["goals"] += 1
-            actor["shots_on_target"] += 1
-            self._add_xg(actor, e.xg, e.situation)
+            # PLOFA_SHOT_ACCOUNTING_V2: the GOAL is the OUTCOME of the shot
+            # already emitted as SHOT_ON_TARGET / HIT_WOODWORK, so its shot
+            # fields are the shot's, not a second shot's. `_apply_canonical_shots`
+            # writes the canonical ones; counting here as well is exactly the
+            # double count (SOT +xG twice) this flag removes.
+            _shot_v2 = shot_accounting.enabled()
+            if not _shot_v2:
+                actor["shots_on_target"] += 1
+                self._add_xg(actor, e.xg, e.situation)
             is_pen = e.situation == SituationType.PENALTY
             is_header = e.body_part == "head"
             is_left_foot = e.body_part == "left_foot"
             is_right_foot = e.body_part == "right_foot"
             if is_pen:
                 actor["pen_goals"] += 1
-                actor["xg_penalty"] += e.xg
+                if not _shot_v2:
+                    actor["xg_penalty"] += e.xg
             else:
                 actor["open_play_goals"] += 1
-                actor["npxg"] += e.xg
-                if e.situation == SituationType.CORNER:
-                    actor["xg_setpiece"] += e.xg
-                else:
-                    actor["xg_open_play"] += e.xg
+                if not _shot_v2:
+                    actor["npxg"] += e.xg
+                    if e.situation == SituationType.CORNER:
+                        actor["xg_setpiece"] += e.xg
+                    else:
+                        actor["xg_open_play"] += e.xg
             if is_header:
                 actor["headed_goals"] += 1
             if is_left_foot:
                 actor["left_foot_goals"] += 1
             if is_right_foot:
                 actor["right_foot_goals"] += 1
-            is_box = e.location_x is not None and (
-                (e.location_x >= 83.0 and actor.get("team") == self.result.config.home_team) or
-                (e.location_x <= 22.0 and actor.get("team") == self.result.config.away_team)
-            )
 
-            if is_box:
-                actor["shots_inside_box"] += 1
-            else:
-                actor["shots_outside_box"] += 1
-            actor["shot_map"].append({
-                "x": e.location_x or 90, "y": e.location_y or 34,
-                "outcome": "goal", "xg": e.xg,
-                "end_x": e.end_x, "end_y": e.end_y,
-                "minute": e.minute,
-                "body_part": e.body_part, "situation": e.situation.value if e.situation else "open_play"
-            })
-            actor["big_chances_scored"] += 1 if e.metadata.get("is_big_chance") else 0
+            if not _shot_v2:
+                is_box = e.location_x is not None and (
+                    (e.location_x >= 83.0 and actor.get("team") == self.result.config.home_team) or
+                    (e.location_x <= 22.0 and actor.get("team") == self.result.config.away_team)
+                )
+
+                if is_box:
+                    actor["shots_inside_box"] += 1
+                else:
+                    actor["shots_outside_box"] += 1
+                actor["shot_map"].append({
+                    "x": e.location_x or 90, "y": e.location_y or 34,
+                    "outcome": "goal", "xg": e.xg,
+                    "end_x": e.end_x, "end_y": e.end_y,
+                    "minute": e.minute,
+                    "body_part": e.body_part, "situation": e.situation.value if e.situation else "open_play"
+                })
+                actor["big_chances_scored"] += 1 if e.metadata.get("is_big_chance") else 0
 
             # Assist
             if e.secondary_player:
@@ -1043,28 +1062,33 @@ class StatAccumulator:
                 actor["pen_goals"] += 1
             else:
                 actor["pen_missed"] += 1
-            self._add_xg(actor, 0.79, SituationType.PENALTY)
-            actor["shots_on_target"] += 1
-            # The chain now records a real goal-plane entry point for every
-            # spot kick (physics.target_x/y/z). Use it verbatim instead of
-            # letting `_shot_trajectory` invent the SAME central point for
-            # every penalty from this side.
-            aim = (e.metadata or {}).get("physics") or {}
-            shot = {
-                "x": e.location_x or 94, "y": e.location_y or 34,
-                "outcome": "goal" if scored else "saved", "xg": 0.79,
-                "minute": e.minute,
-                "body_part": e.body_part or "foot", "situation": "penalty",
-            }
-            if aim.get("target_x") is not None and aim.get("target_y") is not None:
-                shot.update({
-                    "end_x": round(float(aim["target_x"]), 2),
-                    "end_y": round(float(aim["target_y"]), 2),
-                    "end_z": (None if aim.get("target_z") is None
-                              else round(float(aim["target_z"]), 2)),
-                    "trajectory": "penalty_placement",
-                })
-            actor["shot_map"].append(shot)
+            # PLOFA_SHOT_ACCOUNTING_V2: one canonical penalty record supplies
+            # xG, SOT and the shot-map row. The legacy block below always
+            # charged 0.79, always counted a SOT (even on a miss) and always
+            # labelled a miss "saved".
+            if not shot_accounting.enabled():
+                self._add_xg(actor, 0.79, SituationType.PENALTY)
+                actor["shots_on_target"] += 1
+                # The chain now records a real goal-plane entry point for every
+                # spot kick (physics.target_x/y/z). Use it verbatim instead of
+                # letting `_shot_trajectory` invent the SAME central point for
+                # every penalty from this side.
+                aim = (e.metadata or {}).get("physics") or {}
+                shot = {
+                    "x": e.location_x or 94, "y": e.location_y or 34,
+                    "outcome": "goal" if scored else "saved", "xg": 0.79,
+                    "minute": e.minute,
+                    "body_part": e.body_part or "foot", "situation": "penalty",
+                }
+                if aim.get("target_x") is not None and aim.get("target_y") is not None:
+                    shot.update({
+                        "end_x": round(float(aim["target_x"]), 2),
+                        "end_y": round(float(aim["target_y"]), 2),
+                        "end_z": (None if aim.get("target_z") is None
+                                  else round(float(aim["target_z"]), 2)),
+                        "trajectory": "penalty_placement",
+                    })
+                actor["shot_map"].append(shot)
 
         # ── SHOTS ────────────────────────────────────────────
         elif e.event_type == EventType.SHOT_ON_TARGET:
@@ -1814,6 +1838,91 @@ class StatAccumulator:
                     stat[f"run_intended_{mode}"] = int(n)
             stat["runs_intended_total"] = sum(itd.values()) if itd else 0
 
+    #: Shot-derived player fields rewritten from canonical records under
+    #: PLOFA_SHOT_ACCOUNTING_V2. Everything else on the row (goals, assists,
+    #: passes, duels, saves, DNA...) keeps the normal event loop.
+    _CANONICAL_SHOT_DEFAULTS = {
+        "shots": 0,
+        "shots_on_target": 0, "shots_off_target": 0,
+        "shots_blocked_att": 0, "hit_woodwork": 0,
+        "shots_inside_box": 0, "shots_outside_box": 0,
+        "big_chances_received": 0, "big_chances_scored": 0,
+        "xg": 0.0, "npxg": 0.0,
+        "xg_open_play": 0.0, "xg_setpiece": 0.0, "xg_penalty": 0.0,
+    }
+
+    #: Canonical outcome -> the shot map's existing outcome vocabulary.
+    _SHOT_MAP_OUTCOMES = {
+        "goal": "goal", "save": "saved", "miss": "miss",
+        "block": "blocked", "woodwork": "woodwork",
+    }
+
+    def _apply_canonical_shots(self) -> None:
+        """PLOFA_SHOT_ACCOUNTING_V2: rewrite every shot-derived field from the
+        canonical shot records.
+
+        Why LAST: `xg`, `npxg`, the xG buckets, SOT and `shot_map` are written
+        by several passes in this class (the GOAL/SHOT/penalty branches,
+        keeper facing, Opta analytics, the chance ledger). Each of them used to
+        count a different event population, which is how raw xG came to be
+        1.896 per team-match while the ledger said 1.645. This is the single
+        overwrite that makes the row agree with `shot_accounting`, which the
+        chance ledger also consumes.
+        """
+        records = shot_accounting.canonical_shots(self.result.timeline)
+        by_player = shot_accounting.summarize_by_player(records)
+
+        for s in self.stats.values():
+            for key, default in self._CANONICAL_SHOT_DEFAULTS.items():
+                s[key] = default
+            s["shot_map"] = []
+        for name, totals in by_player.items():
+            s = self.stats.get(name)
+            if not s:
+                continue
+            for key, value in totals.items():
+                s[key] = value
+        for rec in records:
+            s = self.stats.get(rec.shooter)
+            if not s:
+                continue
+            s["shot_map"].append(self._canonical_shot_row(rec))
+
+    def _canonical_shot_row(self, rec) -> Dict:
+        """One shot-map row per canonical shot, with its real endpoint when
+        the engine recorded one and a labelled reconstruction when it did not."""
+        timeline = self.result.timeline
+        src = timeline[rec.source_event_index]
+        goal = timeline[rec.goal_event_index] if rec.goal_event_index is not None else None
+        outcome = self._SHOT_MAP_OUTCOMES.get(rec.outcome, rec.outcome)
+        row = {
+            "x": rec.x, "y": rec.y,
+            "outcome": outcome, "xg": rec.xg,
+            "minute": getattr(src, "minute", 0) or 0,
+            "body_part": rec.body_part or "foot",
+            "situation": rec.situation.lower(),
+        }
+        end_x = getattr(src, "end_x", None)
+        end_y = getattr(src, "end_y", None)
+        if end_x is None and goal is not None:
+            end_x, end_y = goal.end_x, goal.end_y
+        aim = (getattr(src, "metadata", None) or {}).get("physics") or {}
+        if rec.situation == "PENALTY" and aim.get("target_x") is not None and aim.get("target_y") is not None:
+            row.update({
+                "end_x": round(float(aim["target_x"]), 2),
+                "end_y": round(float(aim["target_y"]), 2),
+                "end_z": (None if aim.get("target_z") is None
+                          else round(float(aim["target_z"]), 2)),
+                "trajectory": "penalty_placement",
+            })
+        elif end_x is not None and end_y is not None:
+            row.update({"end_x": end_x, "end_y": end_y, "trajectory": "physics"})
+        if "end_x" not in row:
+            row["end_x"], row["end_y"] = self._shot_trajectory(
+                row["x"], row["y"], outcome, rec.team)
+            row["trajectory"] = "reconstructed"
+        return row
+
     def _apply_opta_stats(self):
         """Merge OptaStatsEngine results into per-player stat dicts."""
         opta = getattr(self, "_opta_stats", None)
@@ -1965,7 +2074,13 @@ class StatAccumulator:
             ) if s["crosses_att"] > 0 else 0.0
 
             # Shot conversion
-            total_shots = s["shots_on_target"] + s["shots_off_target"] + s["shots_blocked_att"]
+            # PLOFA_SHOT_ACCOUNTING_V2: the denominator is the canonical shot
+            # count (one per real attempt, woodwork included), not the sum of
+            # three legacy parts that omitted woodwork and double-counted goals.
+            if shot_accounting.enabled():
+                total_shots = s.get("shots", 0)
+            else:
+                total_shots = s["shots_on_target"] + s["shots_off_target"] + s["shots_blocked_att"]
             s["shot_conversion"] = round(
                 s["goals"] / total_shots * 100, 1
             ) if total_shots > 0 else 0.0
@@ -3285,7 +3400,12 @@ class PLOFAExporter:
                 "Goals": tdf["goals"].sum(),
                 "xG": round(tdf["xg"].sum(), 2),
                 "Shots on Target": tdf["shots_on_target"].sum(),
-                "Total Shots": (tdf["shots_on_target"] + tdf["shots_off_target"] + tdf["shots_blocked_att"]).sum(),
+                # PLOFA_SHOT_ACCOUNTING_V2 adds the canonical `shots` column
+                # (one per real attempt, woodwork included); the legacy sum of
+                # three parts omitted woodwork and double-counted goals.
+                "Total Shots": (tdf["shots"].sum() if "shots" in tdf.columns
+                                else (tdf["shots_on_target"] + tdf["shots_off_target"]
+                                      + tdf["shots_blocked_att"]).sum()),
                 "Passes Completed": tdf["passes_completed"].sum(),
                 "Pass Accuracy %": round(
                     tdf["passes_completed"].sum() / max(1, tdf["passes_attempted"].sum()) * 100, 1
@@ -4580,8 +4700,13 @@ class PLOFAExporter:
         poss_h = round(100 * home_passes / total_passes, 1) if total_passes > 0 else 50
         poss_a = round(100 * away_passes / total_passes, 1) if total_passes > 0 else 50
 
-        home_shots = int(df_h["shots_on_target"].sum() + df_h["shots_off_target"].sum() + df_h["shots_blocked_att"].sum())
-        away_shots = int(df_a["shots_on_target"].sum() + df_a["shots_off_target"].sum() + df_a["shots_blocked_att"].sum())
+        # PLOFA_SHOT_ACCOUNTING_V2: the canonical `shots` column exists, so the
+        # summary card reads it instead of re-deriving a total that omitted
+        # woodwork. OFF keeps the legacy sum byte-for-byte.
+        home_shots = (int(df_h["shots"].sum()) if "shots" in df_h.columns
+                      else int(df_h["shots_on_target"].sum() + df_h["shots_off_target"].sum() + df_h["shots_blocked_att"].sum()))
+        away_shots = (int(df_a["shots"].sum()) if "shots" in df_a.columns
+                      else int(df_a["shots_on_target"].sum() + df_a["shots_off_target"].sum() + df_a["shots_blocked_att"].sum()))
         home_sot = int(df_h["shots_on_target"].sum())
         away_sot = int(df_a["shots_on_target"].sum())
 

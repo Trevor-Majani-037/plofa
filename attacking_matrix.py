@@ -854,6 +854,34 @@ class AttackingMatrix:
                 if nd is not None and nd < 3.0:
                     freedom = max(0.15, (nd - 1.0) / 2.0)
 
+            # Perceived motion cue (logical-parallel offball cognition layer):
+            # reward seen/remembered movement that shows for the ball / opens play.
+            motion_show_bonus = 0.0
+            try:
+                import os as _os
+                _cog_on = _os.environ.get("PLOFA_OFFBALL_COGNITION", "1") == "1"
+                if _cog_on and hasattr(position_engine, "motion_cue"):
+                    mvx, mvy, mconf = position_engine.motion_cue(getattr(tm, "name", ""))
+                    if mconf > 0.05:
+                        # toward carrier?
+                        to_cx, to_cy = (x - tx), (y - ty)
+                        to_d = math.hypot(to_cx, to_cy)
+                        toward = 0.0
+                        if to_d > 1e-6:
+                            toward = max(0.0, min(1.0, (mvx * to_cx + mvy * to_cy) / (math.hypot(mvx, mvy) * to_d + 1e-6)))
+                        # forward in attack direction
+                        fwd = (mvx if attacks_right else -mvx)
+                        fwd_n = max(0.0, min(1.0, fwd / 4.0))
+                        motion_show_bonus = 0.03 * float(mconf) * (0.6 * toward + 0.4 * fwd_n)
+                # Offball intent snapshot (data-only layer): small nudge for a
+                # teammate actively showing as support option.
+                if _cog_on:
+                    _it = getattr(position_engine, "_offball_intents", {}).get(getattr(tm, "name", ""), None)
+                    if isinstance(_it, dict) and _it.get("intent") == "show":
+                        motion_show_bonus += 0.01
+            except Exception:
+                motion_show_bonus = 0.0
+
             gx = _goal_x(attacks_right)
             d_ag = math.hypot(x - gx, y - GOAL_CENTER_Y)
             d_tg = math.hypot(tx - gx, ty - GOAL_CENTER_Y)
@@ -968,7 +996,7 @@ class AttackingMatrix:
                      + W["w_depth"] * depth
                      + same_flank_bonus + winger_flank_bonus
                      + midfield_coverage_bonus + false_nine_bonus
-                     + wide_push_bonus)
+                     + wide_push_bonus + motion_show_bonus)
             value = lane * _core
             # ── THE CROSS OPTION (2026-12-04) ────────────────────────
             # A wide carrier in the attacking half aiming INTO the box is
@@ -1020,6 +1048,37 @@ class AttackingMatrix:
                 _CREATOR_PROBE["weight_sum"] += _cw
                 _CREATOR_PROBE["weight_max"] = max(_CREATOR_PROBE["weight_max"], _cw)
             value += _lane_used * creator_bonus
+            # ── BUILD-UP ROLE / DEPTH TAPER & CB-CDM CIRCULATION (2026-12-25) ──
+            # 1. In build-up (ball_nx < 68), a non-false-nine striker should not
+            #    act as a deep wall-pass hub, nor bounce endlessly with a 2nd ST.
+            # 2. CBs find each other (CB<->CB), their CDM/CM/FBs, and act as
+            #    real reset outlets for midfielders/fullbacks (like Dias/Rodri).
+            _ball_nx = x if attacks_right else (105.0 - x)
+            _t_nx = tx if attacks_right else (105.0 - tx)
+            _cpos = getattr(carrier, "position", "")
+            _tpos = getattr(tm, "position", "")
+            if _ball_nx < 68.0:
+                if (_tpos in ("ST", "CF")
+                        and not getattr(team_profile, "uses_false_nine", False)):
+                    if _t_nx < 66.0:
+                        value *= 0.25
+                    elif _ball_nx < 62.0:
+                        value *= 0.45
+                if (_cpos in ("ST", "CF") and _tpos in ("ST", "CF")
+                        and _ball_nx < 84.0):
+                    value *= 0.45
+            if _ball_nx < 64.0:
+                if _cpos == "CB" and _tpos == "CB":
+                    value += _lane_used * 0.28
+                elif _cpos == "CB" and _tpos in ("CDM", "CM", "LB", "RB"):
+                    value += _lane_used * 0.16
+                elif _cpos in ("GK", "CDM", "CM", "LB", "RB") and _tpos == "CB":
+                    value += _lane_used * 0.24
+                elif _cpos in ("GK", "CB", "LB", "RB", "CM") and _tpos in ("CDM", "CM"):
+                    value += _lane_used * 0.16
+            elif _ball_nx < 74.0 and _cpos in ("CAM", "CM", "LW", "RW", "LB", "RB"):
+                if _tpos in ("CB", "CDM"):
+                    value += _lane_used * 0.16
             # Checkpoint 24 — a WIDE carrier playing INTO the box is the
             # cross mechanism's job; the generic pass path must stop aiming
             # there or every disposal gets stamped (and counted) as a cross.
@@ -1032,7 +1091,11 @@ class AttackingMatrix:
                 in_box = (tx > box_line) if attacks_right else (tx < box_line)
                 if in_box:
                     value *= W["w_flank_box_suppress"]
-            value *= (ELLIPSE_COMPOSE_FLOOR + (1.0 - ELLIPSE_COMPOSE_FLOOR) * ellipse)
+            _ellipse_floor = (
+                0.85 if (_ball_nx < 74.0 and _tpos in ("CB", "CDM"))
+                else ELLIPSE_COMPOSE_FLOOR
+            )
+            value *= (_ellipse_floor + (1.0 - _ellipse_floor) * ellipse)
             _clarity_fn = getattr(position_engine, "clarity_for", None)
             if callable(_clarity_fn):
                 _clarity = max(0.25, min(1.0, float(_clarity_fn(tm.name))))

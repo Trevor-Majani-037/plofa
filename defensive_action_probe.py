@@ -72,6 +72,7 @@ def _wrap_def_action_choice(
     danger_level, ctx_x, ctx_y,
     ball_aerial, opponent_distance, attacks_right,
     ball_x, ball_y, press_occurred=False, fallback=None, site="contest",
+    owner_name=None, perception_mult=1.0,
 ):
     global _INTERVENE_KEEP
     # Sensors BEFORE the original decides (same formula as the live hook).
@@ -97,6 +98,7 @@ def _wrap_def_action_choice(
             danger_level, ctx_x, ctx_y,
             ball_aerial, opponent_distance, attacks_right,
             ball_x, ball_y, press_occurred, fallback, site,
+            owner_name=owner_name, perception_mult=perception_mult,
         )
         action = forced
         _INTERVENE_KEEP = original_pick
@@ -106,6 +108,7 @@ def _wrap_def_action_choice(
             danger_level, ctx_x, ctx_y,
             ball_aerial, opponent_distance, attacks_right,
             ball_x, ball_y, press_occurred, fallback, site,
+            owner_name=owner_name, perception_mult=perception_mult,
         )
 
     if sens_ok:

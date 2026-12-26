@@ -5,18 +5,18 @@
   "table": {
     "('level', '75-90', 'DEFEND')": {
       "wins": 2,
-      "draws": 1,
-      "losses": 1,
-      "xg_for": 3.57,
-      "xg_against": 1.87,
+      "draws": 3,
+      "losses": 4,
+      "xg_for": 9.2,
+      "xg_against": 6.419999999999999,
       "count": 0
     },
     "('level', '75-90', 'BALANCED')": {
       "wins": 2,
-      "draws": 1,
-      "losses": 1,
-      "xg_for": 3.57,
-      "xg_against": 1.87,
+      "draws": 3,
+      "losses": 4,
+      "xg_for": 9.2,
+      "xg_against": 6.419999999999999,
       "count": 1
     }
   }

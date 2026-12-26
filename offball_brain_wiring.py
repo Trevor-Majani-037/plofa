@@ -160,8 +160,10 @@ def offball_press_prob(engine: Any, pname: str, position: str, team: str,
         # OFF-BALL ACTOR HONESTY (2026-09-20): the runner's vision list is
         # gated/degraded by the SAME cone/range/top-k/noise rules as the
         # on-ball path, measured from the runner.  Disabled -> identity.
-        from perception import perceive_offball_actors
-        g_tms, g_defs, g_engine = perceive_offball_actors(
+        # Unified 2026-12-26: use the same seen+remembered scene (scan gaze +
+        # actor memory) as the role-owner decision reads.
+        from perception import perceive_offball_scene
+        g_tms, g_defs, g_engine = perceive_offball_scene(
             _View(pname, position), rx, ry,
             teammates=teammates, defenders=defenders,
             position_engine=engine.position_engine,
@@ -170,6 +172,7 @@ def offball_press_prob(engine: Any, pname: str, position: str, team: str,
             # the ball he is checking for, and fatigue degrades it exactly as
             # it degrades his ball-vision.
             ball_x=px, ball_y=py, match_minute=float(minute),
+            now_s=float(getattr(getattr(engine, "state", None), "match_clock_s", 0.0) or 0.0),
         )
         from brain_sensors import extract_offball_sensors
         sensors = extract_offball_sensors(

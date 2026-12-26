@@ -86,18 +86,18 @@ class _BuiltSquad(TypedDict):
 # ══════════════════════════════════════════════════════════════════════
 
 # ── Match basics ───────────────────────────────────────────────────────
-MATCH_DATE   = date(2026, 12, 19) # Year, Month, Day
+MATCH_DATE   = date(2026, 12, 20) # Year, Month, Day
 MATCHDAY     = 15 # League matchday number (1–34)
 SEASON       = "26/27"
 COMPETITION  = "PLOFA"
 
 # ── Teams — use exact names from the Excel (see TEAM_CATALOG below) ───
-HOME_TEAM  = "Ganester"
-AWAY_TEAM  = "Tryox City"
+HOME_TEAM  = "Play City"
+AWAY_TEAM  = "Seafcea"
 
 # ── Venue — leave "" to auto-fill "<HomeTeam> Stadium" ────────────────
-VENUE     = "Ganester Park"
-CAPACITY  =8_000
+VENUE     = "Play Football Arena"
+CAPACITY  =80_000
 
 # ── Referee (auto-assigned by default) ──────────────────────────────
 # Set FORCE_REF to a referee name to override rotation (e.g. for a derby).
@@ -1293,6 +1293,21 @@ def run(force_replay: bool = False):
         wire_zachery(player=zachery_player, train_if_missing=False)
     else:
         print("  ⚠️  Zachery not found in squads — chosen-one brain not wired.")
+
+    # ── Danso Potwemi — The Creator ──
+    # Wire Danso's creator brain (AM KDB/Bruno identity: progressive and
+    # through-ball first) and his never-forgetting mind under his exact
+    # roster name so NeuralDecisionBrain serves him before any position-file
+    # auto-load.  No other player is affected.
+    from danso_the_chosen import wire_danso
+    danso_player = next(
+        (p for p in all_players_flat if p.name in ("Danso Potwemi", "Danso")),
+        None,
+    )
+    if danso_player is not None:
+        wire_danso(player=danso_player, train_if_missing=False)
+    else:
+        print("  ⚠️  Danso not found in squads — creator brain not wired.")
 
     engine = MatchEngine(config, HOME_STYLE, AWAY_STYLE)
     # Live brain-manager (since 2026-09-20 wired by default): the club's

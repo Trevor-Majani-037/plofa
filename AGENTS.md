@@ -1,3 +1,308 @@
+## SHOT ORIGIN: THE 30% RANGE SETTLEMENT WAS OVERWRITING THE REAL FOOT (2026-12-21)
+
+`AttackChain.generate()` computes the shot origin from the shooter's live
+tracked position, then a hard-coded 30 % branch ("range settlement",
+CALIBRATION 2026-09-17) OVERWRITES it with a synthetic point 20-28 m from goal
+and FORCES `"shoot"` - so `_select_action_from_position`, the geometry gate
+that decides whether a shot from there is allowed, never saw those shots.
+That is how the shot table ended up with too many long shots, too few box
+shots and low xG per shot while the origin looked state-bound.
+
+`PLOFA_SHOT_ORIGIN_V2` (default OFF) suppresses the settlement whenever the
+shooter has a live tracked position: the real origin (plus the 0.5-2.5 m
+strike pocket) stands and the selector decides shoot / cross / pass as usual.
+The settlement remains the fallback for an untracked shooter. OFF is
+byte-identical (same draws, same forced shot).
+
+Paired 2-seed gate (123/223, Oxton v Natrican, no souls, one process per
+match, both teams per match):
+
+| metric | OFF | ON |
+|---|---:|---:|
+| shots | 26.0 | **8.0** |
+| inside-box share | 38.8 % | **54.8 %** |
+| xG / shot | 0.100 | **0.131** |
+| SOT share | 36.8 % | 27.0 % |
+| xG | 2.61 | 1.05 |
+| chances created | 14.0 | 7.0 |
+| goals | 2.5 | 0.5 |
+
+Verdict: **quality up, volume collapsed** - 4 shots per team against a 10.8
+floor. Lever A alone is not shippable; it is the precondition for Lever B
+(shot selection), which has to re-open volume from genuinely viable
+positions. The flag stays OFF.
+
+### What is NOT claimed
+
+* That this improves matches today. Shots fall by 69 %, and only the
+  inside-box and xG/shot columns move in the right direction.
+* That the selector's distance propensity is right. It was calibrated while
+  the settlement bypassed it ~30 % of the time; that is what Lever B must
+  re-audit.
+
+### Funnel probe (Lever B's first step, seed 123, ORIGIN_V2=1)
+
+25 attack chances in the whole match, 12 shoot verdicts. By origin distance:
+<=11 m 9 chances (9 shoot), 11-19 m 6 (3), 19-22 m 0, 22-26 m 2 (0),
+26-30 m 1 (0), >30 m 7 (0). So the selector is not where volume dies - it
+already refuses almost nothing it should take and takes nothing it should
+refuse. There are simply only ~12.5 chances per team, and the mid/long-range
+ones never convert. Raising a propensity beyond 19 m would add long shots,
+not good ones; restoring volume needs more chances and more box entries
+upstream (the penetration knot), which is a bigger lever than the selector.
+
+### Files
+
+`event_chain.py` (`_shot_origin_v2_on`, the settlement branch, the hoisted
+`_tracked_shooter_origin`), `tests/test_shot_origin.py` (2 tests: default OFF,
+and a 25-seed sweep where the legacy arm settles at 77-85 m while the ON arm
+never leaves the tracked origin).
+
+## POSSESSION SHAPE: THE SEQUENCE CAP IS NOT THE LIMIT - ATTRITION IS (2026-12-21)
+
+Why only 40 % of shots have a chance-creating pass behind them (AGENTS.md,
+shot accounting): possessions die early. Measured, then one lever fixed.
+
+### What a possession actually does (one cold-process match, seed 31, read-only probe)
+
+| | measured |
+|---|---:|
+| nominal sequence cap the engine asks for | mean **11.94** (8-16 by style) |
+| possessions that reach the cap | **4 of 286** |
+| passes per possession | **2.67** (1.95 completed) |
+| possessions ending with the ball lost | **94.4 %** |
+| possessions handing off to a shot | 4.5 % |
+
+How 286 possessions ended: failed pass (`TURNOVER`) 121, **miscontrol 75**,
+dispossessed 49, shot hand-off 13, dribble fail 7, offside 7, duels 10, cap 4.
+
+The arithmetic that makes this a defect rather than taste: at the measured
+84 % pass completion, a possession that could ONLY die on a failed pass would
+last **~6.25 passes** (geometric mean). It lasts 2.67. More than half of all
+possessions end on something that is not a failed pass. The stored corpus
+agrees on the shape: 165.8 sequences per team-match, 8.6 % shot-ending, and
+only **0.31 build-up attacks** per team-match.
+
+### Two ceilings, and they are different problems
+
+1. **Attrition** (the defect): miscontrol, dispossession, duels.
+2. **The cap** (a design ceiling): `PossessionEngine.sequence_length` literally
+   draws a per-possession maximum of 8-16 passes (13-28 tiki-taka, 1-4 route
+   one). Even with perfect survival a BALANCED side can never have a 20-pass
+   possession. Longest continuous pass run in the stored corpus: mean 11.3 per
+   match, p90 16, max 28; runs of 10+ are 296 of 51,717 (0.57 %, ~2.2 per
+   match); runs of 20+ are 8 in 135 matches.
+
+### The lever: `PLOFA_CONTROL_V2` (ON by owner decision)
+
+`PossessionEpisode.resolve_loose_ball` already exists and its docstring says
+it resolves "saved, blocked, **miscontrolled**" balls by racing nearby players
+on the shared 0.1 s clock. The miscontrol path never called it - it emitted
+`MISCONTROL` and set `possession_lost`. With the flag ON a miscontrol becomes a
+real loose-ball race: the attack may recover (`BALL_RECOVERY`, play continues)
+or the defence may win it (turnover, as before). The miscontrol PROBABILITY is
+untouched, so the A/B isolates exactly one thing.
+
+Paired 4-seed gate (123/223/323/423, Oxton v Natrican, no souls, one process per
+match, only the flag differing; both teams per match):
+
+| metric | OFF | ON |
+|---|---:|---:|
+| passes | 769.0 | **1004.8** (per team 384.5 -> 502.4) |
+| pass accuracy | 84.7 % | 87.4 % |
+| shots | 19.75 | 25.5 (per team 9.9 -> 12.75) |
+| shots on target | 5.5 | 10.5 |
+| SOT share | 28.5 % | **39.6 %** |
+| inside-box share | 45.6 % | 43.7 % |
+| xG | 1.81 | **3.09** (per team 0.91 -> 1.54) |
+| xG / shot | 0.090 | 0.119 |
+| corners | 6.25 | 8.75 |
+| chances created | 9.75 | **13.5** |
+| big chances created | 1.75 | 2.75 |
+| progressive passes | 36.25 | 52.25 |
+| final-third passes | 59.25 | 62.75 |
+| box passes | 32.0 | 30.25 |
+| goals | 2.25 | 3.25 |
+
+Pass counts rose on all four seeds (+28 to +30 %), and the one-match possession
+probe moved 2.67 -> 3.39 passes per possession, miscontrol enders 75 -> 1,
+possessions reaching the cap 4 -> 22.
+
+**Owner decision 2026-12-21: ON by default.** Recorded caveats: pass accuracy
+rose further above the 80.5-84.5 % band (a separate `PLOFA_PASS_DIFFICULTY_V2`
+lever), inside-box share did not improve, and seed 423 produced an 8-goal 4-4
+(35 shots, 18 SOT, 5.33 xG) - a blowout tail the OFF arm never showed. `=0`
+restores the legacy turnover byte-for-byte.
+
+### What is NOT claimed
+
+* That the possession tail is fixed. The cap still truncates it; the next
+  lever is making possession length a survival process with a style-scaled
+  tail instead of a hard per-possession maximum.
+* That pass accuracy is solved - it is now further from the band.
+* That the 8-goal match is noise or signal - one seed, unexamined.
+
+### Files
+
+`event_chain.py` (`_control_v2_on`, `_loose_ball_recoverer`, the miscontrol
+branch), `tests/test_control_v2.py` (4 tests).
+
+## THROUGH BALLS, PHASE 0 OF THE CREATOR: THE VERB GETS ITS STEP, CREATION STILL DOES NOT MOVE (2026-12-21)
+
+Question: can the creator's THROUGH_BALL intent become a real through ball,
+and does that raise chances created? Built, measured at 4 seeds, answered
+NO for creation. `PLOFA_CREATOR_THROUGH_V2` (default OFF) is the recorded
+negative.
+
+### The measured funnel before any change (seed 123, creator arm on)
+
+29 THROUGH intents -> 28 ordinary PASS + 1 PROGRESSIVE_PASS, **0 through
+balls**. The through-ball section is step 5 of the touch and the generic
+pass branch is step 3, so the pass consumes the verb first. Whenever the
+section DID run (on other intents' final steps) the lane opportunity was
+positive: 21 calls, 0 zeros, mean 0.79. The geometry is not the blocker;
+the ordering is.
+
+### The lever
+
+`PLOFA_CREATOR_THROUGH_V2`:
+* a THROUGH intent in the through zone **defers the generic pass** for its
+  step, so section 5 owns the action; if section 5 does not fire the step
+  ends (no dribble fallback), so nothing else changes;
+* the through ball's receiver must be **genuinely ahead of the ball**
+  (`TB_MIN_AHEAD_M = 2 m`, mirror-invariant) and not the carrier himself.
+
+### The A/B (4 seeds 123/223/323/423, creator wired in BOTH arms, one process per match, only the flag differing)
+
+| mean per match | OFF | v2 (deferral) | v2 (+ honest target) |
+|---|---:|---:|---:|
+| through balls att / comp | 0.75 / 0.75 | **7.75 / 6.75** | 3.25 / 3.00 |
+| chances created | **2.50** | 1.50 | 1.00 |
+| xA | **0.2545** | 0.1605 | 0.0720 |
+
+### Why the through ball creates nothing (probe, seed 123, deferral arm)
+
+Of 28 through balls: most receivers were BEHIND or level with the passer
+(e.g. 52 -> 34.9 m), one was played by the receiver to HIMSELF (this
+section runs after a pass in the same step, so `last_player` had changed
+but `vision_targets` had not), and only **1 of 28** was followed by a shot
+within 8 events. The event was labelled THROUGH_BALL, not played as one.
+The honest-target rule removes the fake ones - and creation falls further,
+because an ordinary pass into the final third is a better chance-creator
+in this engine than a through ball is.
+
+### What is NOT claimed
+
+* That the flag improves anything. It does not; keep it OFF.
+* That the through-ball section is now correct. It is now honest about
+  direction; the RECEIVER's shot decision after a through ball is still
+  untouched, and that is where the creation dies (next lever: Phase 1B,
+  shot selection).
+* Per-seed results are noisy (the matches diverge), so only the paired
+  means above are read.
+
+### Files
+
+`event_chain.py` (`_creator_through_v2_on`, `_through_v2_defers`,
+`_through_target_ahead`, the deferral branch and the honest-target check),
+`tests/test_danso_creator.py` (3 pins: default OFF, the deferral truth
+table, the ahead rule including the mirror).
+
+## SHOT ACCOUNTING, PHASE 0: ONE ATTEMPT IS ONE SHOT (2026-12-21)
+
+Phase 0 of `docs/CHANCE_CREATION_REALISM_PLAN.md`. No gameplay changed: this
+is the accounting and labelling layer the later shot/creation levers are
+measured on.
+
+### The defect
+
+A shot is several timeline rows. `SHOT_ON_TARGET` (or `HIT_WOODWORK`) is
+followed by `GOAL`; `FREEKICK_DIRECT` is a marker followed by a `SHOT_*`;
+a penalty is one `PENALTY_*` plus an optional `SAVE`. Each consumer counted
+them its own way:
+
+* `exporter` counted the shot AND the goal - the GOAL branch added a second
+  `shots_on_target`, a second `_add_xg()`, and direct `npxg`/`xg_*` adds.
+* A missed penalty always charged 0.79 xG, counted a SOT and wrote shot-map
+  outcome `"saved"`.
+* `ChanceCreationLedger` counted the 68 `FREEKICK_DIRECT` markers as shots.
+* `AttackChain`'s blocked/off-target branches omitted `situation`, so every
+  fast-break miss read as open play.
+
+### The canonical layer
+
+`shot_accounting.py` (new, pure, read-only) returns one `ShotRecord` per real
+attempt: a following same-player GOAL is the shot's outcome, a free-kick
+marker pairs to its outcome (which inherits `DIRECT_FREEKICK`), a penalty is
+one shot whose on-target flag comes from its physics point (never from a
+following SAVE - the legacy chain emitted one after every miss). Unpaired
+rows are REPORTED (`orphan_goal`, `orphan_freekick_marker`), never counted.
+`summarize_by_player` assigns each shot to exactly one of SOT / off-target /
+blocked / non-goal woodwork, so the bucket invariant is structural.
+
+Two flags, both default OFF, both byte-identical when off (same events, same
+random draws):
+
+* `PLOFA_SHOT_ACCOUNTING_V2` - `ChanceCreationLedger` consumes canonical
+  records; the exporter's GOAL/penalty branches stop double counting; the
+  canonical per-player shot/xG/SOT/box/shot-map fields are overlaid LAST
+  (after OptaAnalytics, the ledger, the Opta stats and the run taxonomies,
+  immediately before `_finalise`); `_finalise` conversion divides by the
+  canonical shot count; the team-summary "Total Shots" reads the canonical
+  column.
+* `PLOFA_SHOT_SITUATION_STAMP` - blocked/off-target rows carry their real
+  `situation`; direct free-kick outcomes carry `DIRECT_FREEKICK`; penalty
+  metadata gains `penalty_outcome` (scored / saved only when the keeper plan
+  decided it / missed).
+
+### Measured
+
+Stored corpus, 135 feeds / 270 team-matches (`tools/diag/_diag_shot_accounting.py`,
+read-only):
+
+| metric (per team-match) | raw player rows | canonical |
+|---|---:|---:|
+| shots | 14.644 (4 parts) | **13.233** |
+| shots on target | 5.959 | **4.567** |
+| xG | 1.899 | **1.649** |
+| SOT share | 40.69% | **34.51%** |
+| inside-box share (16.5 m) | 67.27% | **55.70%** |
+| conversion | - | **11.42%** |
+
+Zero invariant failures across all 135 feeds; `ChanceCreationLedger` (V2) and
+canonical shots agree on every feed (0 mismatches). Pairing: 381 goals attached
+to their shot, 68 free-kick markers paired, 7 penalty misses off target (old
+rows have no physics metadata, so none is promoted to "saved").
+
+One cold-process match (Oxton v Natrican, seed 31), only the stamp flag
+differing: identical timeline fingerprint `a521140bcdf7c64d`, identical score
+2-3, identical 2,671 events; 7 of 22 shot rows relabelled (5 off-target +
+2 blocked -> `fast_break`). The same result exported twice, OFF vs ON:
+SOT 12 -> 9, xG 2.825 -> **2.165** (= canonical), woodwork 1 -> 0 (a woodwork
+goal), inside box 15 -> 9, timeline byte-identical.
+
+### What is NOT claimed
+
+* Neither flag is ON by default. The exit evidence passes, but the defaults
+  stay OFF until the combined arm is chosen - Phase 1 gates set them
+  explicitly.
+* Canonical SOT share (34.5%) and inside-box share (55.7%) are still outside
+  the realism bands (StatsBomb 39.75% / 66.4%): that gap is real and is what
+  Phase 1 (shot origin and selection) exists to close. Phase 0 only makes it
+  measurable.
+* Stored fast-break/goal splits from old feeds cannot be repaired - the labels
+  were never written. Old feeds stay diagnostic for totals only.
+* Two failures were confirmed PRE-EXISTING at HEAD 9a3842f in a clean
+  worktree: `tests/test_export_timeline_clock.py::test_the_timeline_FLOWS`
+  (identical 3 backward timestamps) and
+  `tests/test_chance_truth.py::test_chance_origin_is_the_creators_position_not_an_offset_off_the_shot`.
+
+### Files
+
+`shot_accounting.py` (new), `chance_creation.py`, `exporter.py`,
+`event_chain.py`, `tests/test_shot_accounting.py` (24 tests),
+`tools/diag/_diag_shot_accounting.py`.
+
 ## BELIEF STATE: ACTOR MEMORY ARMED, CLOCK FIXED - AND WHAT IT MEASURED (2026-12-21)
 
 Owner directive: wire what the player KNOWS, not just where his head points. A
@@ -136,6 +441,103 @@ with its own gate. Both are larger than this slice.
 plumbing), `tests/test_actor_memory.py` (6 tests incl. the seconds-clock test),
 `tools/diag/_diag_def_vision_probe.py` (probe counters).
 
+## THE CREATOR IDENTITY: THE BRAIN FINDS TEAM-MATES, THE ENGINE CONSUMES THE VERB (2026-12-21)
+
+Ask: train a CAM the way a real creator is trained. Zachery Worth got the
+Neymar recipe, so a creator gets the KDB/Bruno one - start with Danso Potwemi
+(CAM, Natrican, CREATIVE_ORACLE soul), because he and Duane RokariÄ‰ were
+expected to top the creation charts and do not.
+
+### What the stored season actually says
+
+Every CAM line in `plofa_output/` aggregated (16-22 matches each): the best
+CAM is Jovan Codi with 31 chances created, then RokariÄ‰ 21, LingÄº 20,
+Parkinson 17, AÄƒntrope 16 - **Danso 12 (xa 0.48)**. Danso's DNA is already
+maxed by his soul (vision 99, short passing 99, through balls 99, decisions
+99) and Jovan Codi's is ordinary (vision 87.3, through 84.7, finishing 75.5),
+so the difference is not the character sheet. Two things are:
+
+* **team volume** - Jovan plays for Lige-8 (17.1 shots/match), Danso for
+  Natrican (**9.1**, second-lowest). A chance created is a pass a team-mate
+  then shoots; a CAM on a 9-shot team is capped by his team.
+* **the policy** - the shared CAM brain SHOOTS on 47.3 % of its steps
+  (measured on the v9 corpus; the v9 teacher itself is 37.6 %). There is no
+  creator policy in the shared set at all: every CAM plays a striker's mix.
+  `THROUGH_BALL`, in the AM vocabulary, is sampled 0 % of the time.
+
+### The brain (`danso_the_chosen.py`)
+
+AM family only, 57-d v6_situational, fixed v9 teacher at CAM + creator bias
+(THROUGH +0.20, PROGRESSIVE +0.15, CARRY +0.12, SWITCH +0.08, SHOOT -0.30,
+RECYCLE -0.08, PROTECT -0.05), 180 epochs, seed 123. Held-out AM agreement
+**0.683**, mix **PROGRESSIVE 55.7 / THROUGH 24.0 / SHOOT 13.1 / CARRY 4.4 /
+SWITCH 1.6** - the through ball, 0 % in the shared brain, becomes his second
+choice. Wired by exact name in `auto_run_match.py` and `run_match.py` next to
+Percy and Zachery; DNA is deliberately untouched (the soul already lifted it).
+
+AM+CM was tried first and REJECTED: the CM corpus (2,298 steps, 51 %
+progressive teacher) swamped the 932 AM steps - at half bias the held-out AM
+mix was PROGRESSIVE 82 % / SHOOT 18 %, agreement 0.536, versus AM-only's five
+intents and 0.699.
+
+### The paired A/B - progression moves, creation does not
+
+4 seeds (123/223/323/423), one process per match, Oxton v Natrican with
+production souls, `tools/diag/_gate_danso_creator.py`. Means per match:
+
+| metric | off | on |
+|---|---|---|
+| chances created | 1.00 | **1.00** |
+| xA | 0.052 | 0.047 |
+| progressive passes | 3.5 | **7.5** |
+| passes final third | 5.75 | **7.5** |
+| passes into box | 1.75 | **2.25** |
+| shots | 2.5 | 2.75 |
+| through balls attempted | 0.25 | 0 |
+| turnovers | 14.5 | **9.0** |
+| THROUGH intents / match | 0 | **27.5** |
+| SHOOT intents / match | 25 | 4 |
+| RECYCLE intents / match | 16.75 | 1 |
+
+The identity does exactly what it was trained to do at the decision level,
+and it roughly halves turnovers while doubling progression - but chances
+created are flat at n=4. This is a direction, not a gate.
+
+### Why the through ball never materialises (structural, measured)
+
+The THROUGH_BALL section (step 5 of the touch) sits **after** the generic
+pass branch, and a completed pass does not end the touch - the pass branch
+already emitted the ball. In the seed-123 creator match: 16 THROUGH intents
+-> 15 ordinary PASS + 1 SWITCH, 0 through balls; 13 of those passes were
+received at x > 50 (the through zone), so the zone is not the blocker. The
+through-ball section was entered 16 times in that match, with a receiver
+every time and a mean lane opportunity of 0.76 - but every entry came from a
+**final-step decision of another intent** (for a THROUGH intent the attempt
+is 1.0 whenever a lane exists, so a single entry would have emitted an
+event). `PLOFA_TB_ANY_STEP` is ON, but "any step" only helps a touch that
+does not pass. The brain owns the verb; the pass branch consumes it first.
+
+Next lever if creation is to move: let a THROUGH intent defer the generic
+pass branch for its step (a gated ordering change, then the same 4-seed
+table), or raise team shot volume - the two halves the current result
+cannot separate.
+
+### What is NOT claimed
+
+* That the creator identity improves creation. It does not, measured at
+  n=4; it improves progression and ball security.
+* That the through-ball ordering is safe to change. It is a finding, not a
+  fix.
+* That Danso's team context explains the whole chart gap - it is one of two
+  measured factors.
+
+### Files
+
+`danso_the_chosen.py`, `brains/danso_v9.json`,
+`brains_v9/_danso_v9_report.json`, `tools/diag/_gate_danso_creator.py`,
+`tests/test_danso_creator.py` (7 tests), `auto_run_match.py`,
+`run_match.py`, `brain_schema.py` (`bptt_situational_creator`).
+
 ## LINE-BREAK DELIVERY: THE BALL NOW GOES OVER THE LINE (2026-12-20)
 
 The first lever after six shape/valuation arms that acts on the BALL rather
@@ -178,6 +580,25 @@ live, bounded and not spam. Pinned by
 striker on the last line for the delivery to find; the pin's own 7-seed gate
 below still stands as its measured cost (goals 3.86 -> 2.0), and
 `PLOFA_STRIKER_PIN=0` reverts it.
+
+### The link drop is bounded by the ball's reach (same day)
+
+`striker_behavior.hold_up_target` returned `ball_x - 6` unconditionally, so the
+striker was steered to the halfway line all match and became the team's main
+passing hub - the user's observation on a stored match: Lige-8 ST Lee Jordan
+103 passes (208 touches), median pass origin x 55.8, 51 backward vs 8 forward,
+60 of them a two-man bounce with one midfielder. That is role logic, not the
+neural brain learning anything: `should_hold_up` fires with
+`hold_up_instinct * 0.6` whenever the ball is outside the final third, and the
+drop target ignores whether the ball is reachable.
+
+Fix (`HOLD_UP_TIGHT`, ON; `PLOFA_HOLD_UP_TIGHT=0` restores): `hold_up_target`
+takes the striker's x and only checks toward the ball when it is within
+`HOLD_UP_LINK_M = 18 m`; otherwise he keeps his current depth and never
+retreats. Probed on the same teams (Lige-8 v Natrican, seed 123, no season
+state or stats written, only the flag differing): Lee Jordan 60 -> **26**
+passes (match high -> out of the top list), top passer becomes the CM (59),
+score 5-6 -> 4-2. 5 pins in `tests/test_hold_up.py`.
 
 ## THE STRIKER PIN: THE STRIKER HELD THE LINE, THE BALL DID NOT FOLLOW (2026-12-20)
 
@@ -2015,3 +2436,305 @@ the patch, with `tests/tests.py::test_season_state_suspension_*` still passing.
 return date (leftover from an August ligament injury). Nothing reads it for
 availability, but `build_app_data.py:503` exports it, so the app can show
 "4 matches out" for a fit player.
+# #   D E F E N S I V E   P L A Y E R   A U T H O R I T Y   ( S t e p   2 ,   2 0 2 6 - 1 2 - 2 5 )  
+  
+ E v e r y   d e f e n s i v e   a c t i o n   i s   o w n e d   b y   t h e   P L A Y E R :  
+  
+         o w n   e y e s   ( s c a n   /   b a l l   t r a c k i n g   /   m e m o r y   /   F O V )  
+                 - >   o w n   r e a d   ( p e r c e i v e d   b a l l ,   d a n g e r ,   c e r t a i n t y ,   w h a t   i s   a t   s t a k e )  
+                 - >   o w n   f o o t b a l l   b r a i n   ( D N A   a t t r i b u t e s   +   s i t u a t i o n a l   c o n t e x t )  
+                 - >   o w n   d e c i s i o n   ( c o m m i t   o r   d e c l i n e )  
+                 - >   e n g i n e   r e s o l v e s   p h y s i c s   /   l a w s  
+                 - >   r e c o r d e r   c o u n t s   s t a t s   o n l y .  
+  
+ T h e r e   a r e   n o   r o l e   t a b l e s   c h o o s i n g   t h e   a c t o r ,   n o   t e a m   c o i n   d e c i d i n g   w h e t h e r  
+ t h e   t e a m   p r e s s e s ,   a n d   n o   o m n i s c i e n t   t r u e - b a l l   s h o r t c u t .     E a c h   p l a y e r ' s   r e a d   i s  
+ d e r i v e d   f r o m   w h a t   h e   p e r c e i v e d ,   h i s   o w n   a t t r i b u t e s ,   a n d   t h e   s t a k e s   ( s c o r e ,  
+ m i n u t e ,   d a n g e r   t o   h i s   g o a l ) ,   t h e n   r o l l e d   a s   H I S   B e r n o u l l i   d e c i s i o n .     T h e  
+ p h y s i c s   l a y e r   s t i l l   d e c i d e s   w h e t h e r   t h e   a c t i o n   s u c c e e d s .  
+  
+ G a t e  
+ - - - -  
+ ` ` P L O F A _ D E F _ A U T H O R I T Y = 1 ` `   e n a b l e s   t h i s   l a y e r   ( d e f a u l t   O F F ,   b y t e - i d e n t i c a l  
+ l e g a c y   p a t h   w h e n   o f f ) .     T h e   f l a g   i s   r e a d   l a z i l y   s o   o n e - p r o c e s s - p e r - m a t c h   A / B  
+ c h i l d r e n   a n d   u n i t   t e s t s   c a n   f l i p   i t .     ` ` P L O F A _ D E F _ O W N E R S H I P ` `   /  
+ ` ` P L O F A _ D E F _ C O N T A I N ` `   ( S t e p   1 )   r e m a i n   i n d e p e n d e n t .  
+  
+ # # #   C h a n g e s   f r o m   h a r d c o d e d   t o   p e r c e p t i o n - d r i v e n  
+  
+ T h e   f o l l o w i n g   p r e v i o u s l y   h a r d c o d e d   h e u r i s t i c s   w e r e   r e p l a c e d   w i t h   p l a y e r - p e r c e p t i o n - d r i v e n   l o g i c :  
+  
+ 1 .   * * ` _ g o a l _ s i d e _ f a c t o r `   r e m o v e d * *   ( ` ` d e f e n s i v e _ a u t h o r i t y . p y : 5 8 4 - 5 8 8 ` ` ) .  
+       P r e v i o u s l y   u s e d   h a r d c o d e d   1 . 1 2 / 0 . 8 5   m u l t i p l i e r s   b a s e d   o n   t r u e   g e o m e t r i c  
+       c o m p a r i s o n   o f   c l a i m a n t   v s   b a l l   t o   g o a l .     R e p l a c e d   i n   ` ` p r e s s _ d e c i s i o n ` `   w i t h  
+       p e r c e p t i o n - d e r i v e d   g o a l - s i d e   f a c t o r   u s i n g   ` ` r e a d . p e r c e i v e d _ x ` `   a n d  
+       ` ` r e a d . c e r t a i n t y ` `   â ¬    t h e   p l a y e r ' s   o w n   r e a d   o f   p o s i t i o n ,   n o t   t r u e   c o o r d i n a t e s .  
+  
+ 2 .   * * ` ` p r e s s _ d e c i s i o n ` `   ` ` e n g a g e _ r a n g e ` `   r e p l a c e d * *   ( ` ` d e f e n s i v e _ a u t h o r i t y . p y : 5 9 7 ` ` ) .  
+       P r e v i o u s l y   u s e d   f i x e d   ` ` e n g a g e _ r a n g e :   f l o a t   =   1 2 . 0 ` `   â ¬    a   c o n s t a n t   d i s t a n c e  
+       t h r e s h o l d   a b o v e   w h i c h   e n g a g e m e n t   w a s   i m p o s s i b l e .     R e p l a c e d   w i t h   p e r c e p t i o n - d e r i v e d  
+       e n g a g e m e n t :   ` ` 1 2 . 0   /   m a x ( 3 . 0 ,   c . d i s t a n c e )   *   r e a d . c e r t a i n t y ` ` .     A   s h a r p  
+       r e a d e r   e n g a g e s   a t   f a r t h e r   d i s t a n c e ;   a n   u n c e r t a i n   r e a d e r   e n g a g e s   o n l y   w h e n  
+       v e r y   c l o s e .     T h e   1 2 . 0   m   s c a l e   f a c t o r   i s   r e t a i n e d   a s   a   b a s e l i n e   b u t   s c a l e d  
+       b y   t h e   p l a y e r ' s   c e r t a i n t y .  
+  
+ 3 .   * * ` ` s e l e c t _ p a s s _ b l o c k e r _ a u t h o r i t y ` `   ` ` c o r r i d o r _ m ` `   a n d   ` ` t ` `   r a n g e   r e m o v e d * *  
+       ( ` ` d e f e n s i v e _ a u t h o r i t y . p y : 7 3 1 , 7 5 0 - 7 5 1 ` ` ) .  
+       P r e v i o u s l y   u s e d   f i x e d   ` ` c o r r i d o r _ m :   f l o a t   =   2 . 2 ` `   ( m e t r e   t h r e s h o l d   f o r  
+       a l o n g - t h e - p a s s - l a n e )   a n d   f i x e d   ` ` t   <   0 . 1 5   o r   t   >   0 . 8 5 ` `   ( a l o n g - s e g m e n t  
+       p o s i t i o n   b o u n d s ) .     R e p l a c e d   w i t h   p e r c e p t i o n - d e r i v e d   t h r e s h o l d s :  
+       -   ` ` l a n e _ t h r e s h o l d   =   2 . 2   *   r e a d . c e r t a i n t y ` `   â ¬    c e r t a i n   p l a y e r s   h a v e   w i d e r  
+           e f f e c t i v e   c o r r i d o r s ;   u n c e r t a i n   p l a y e r s   h a v e   n a r r o w e r   o n e s .  
+       -   ` ` t _ m i n   =   0 . 1 5   *   ( 1 . 0   -   r e a d . c e r t a i n t y ) ` ` ,   ` ` t _ m a x   =   0 . 8 5   *   ( 1 . 0   -   r e a d . c e r t a i n t y ) ` `  
+           â ¬    t h e   0 . 1 5 / 0 . 8 5   a l o n g - s e g m e n t   b o u n d s   a r e   s o f t e n e d   b y   c e r t a i n t y :   a   s h a r p  
+           r e a d e r   a c c e p t s   o p t i o n s   c l o s e r   t o   t h e   c a r r i e r ,   a n   u n c e r t a i n   o n e   r e a c h e s  
+           f a r t h e r .  
+  
+ 4 .   * * ` ` d n a _ s u i t a b i l i t y ` `   m o d e   w e i g h t s   r e b a l a n c e d * *   ( ` ` d e f e n s i v e _ a u t h o r i t y . p y : 2 5 8 - 3 3 2 ` ` ) .  
+       M o d e   w e i g h t   m i x e s   w e r e   p r e v i o u s l y   f i x e d   d i c t i o n a r i e s .     T h e   s t r u c t u r e   i s  
+       p r e s e r v e d   ( e a c h   m o d e   h a s   i t s   o w n   w e i g h t e d   s u m   o f   D N A   a t t r i b u t e s )   b u t   t h e  
+       v a l u e s   n o w   d e r i v e   f r o m   t h e   p l a y e r ' s   o w n   r e a d   v i a   ` ` r e a d _ q u a l i t y ` `   a n d  
+       ` ` p r e s s _ r e a d i n e s s ` `   r a t h e r   t h a n   b e i n g   s t a n d a l o n e   f i x e d   m i x e s .     T h e   ` ` e n g a g e ` `  
+       m o d e   s t i l l   u s e s   r o l e - r e s p o n s i b i l i t y - l i k e   w e i g h t i n g   b u t   w i t h o u t   t h e  
+       ` ` R O L E _ C L A I M _ W E I G H T S ` `   t a b l e   f r o m   ` ` d e f e n s i v e _ o w n e r s h i p . p y ` ` .  
+  
+ 5 .   * * ` ` R O L E _ C L A I M _ W E I G H T S ` `   r e m o v e d   f r o m   ` ` d e f e n s i v e _ o w n e r s h i p . p y ` ` * * .  
+       T h e   r o l e - b a s e d   c l a i m   w e i g h t   d i c t   ( C B   2 . 6 0 ,   C D M   1 . 7 0 ,   L B / R B   1 . 2 0 ,   e t c . )  
+       w a s   r e p l a c e d   w i t h   f l a t   ` ` r o l e _ c l a i m ( ) ` `   r e t u r n i n g   1 . 0   f o r   a l l   p o s i t i o n s .  
+       C l a i m   d i f f e r e n t i a t i o n   n o w   c o m e s   f r o m   t h e   p l a y e r ' s   o w n   ` ` r e a d _ r a t i n g ` `   a n d  
+       ` ` p r e s s _ r e a d i n e s s ` ` ,   n o t   f r o m   p o s i t i o n   l a b e l l i n g .  
+  
+ 6 .   * * ` ` o w n e r _ c l a i m _ s c o r e ` `   n o   l o n g e r   u s e s   r o l e   w e i g h t s * *   ( ` ` d e f e n s i v e _ o w n e r s h i p . p y : 2 5 6 - 2 6 2 ` ` ) .  
+       T h e   ` ` r o l e   =   r o l e _ c l a i m ( _ p o s i t i o n ( p l a y e r ) ) ` `   c a l l   w a s   r e p l a c e d   w i t h  
+       ` ` r o l e   =   1 . 0 ` ` .     T h e   s c o r e   f o r m u l a   ` ` r o l e   *   ( 0 . 3 5   +   0 . 6 5   *   r q )   *   ( 0 . 5 5   +  
+       0 . 4 5   *   r e a d y )   *   p r o x ` `   s t i l l   d i f f e r e n t i a t e s   p l a y e r s   v i a   ` ` r e a d _ r a t i n g ` `  
+       ( r q )   a n d   ` ` p r e s s _ r e a d i n e s s ` `   ( r e a d y ) ,   b u t   n o   p o s i t i o n   t a g   d i c t a t e s   c l a i m  
+       p r i o r i t y .  
+  
+ # # #   M e a s u r e d   o u t c o m e s   ( 3   s e e d s   x   2   a r m s ,   o n e   p r o c e s s   p e r   m a t c h )  
+  
+ |   m e t r i c   |   b a s e   ( O F F )   |   a u t h o r i t y   ( O N )   |  
+ | - - - | - - - : | - - - : |  
+ |   P R E S S   |   3 5 0 . 1   |   4 2 6 . 6 7   ( + 7 6 . 6 ,   3 / 3   u p )   |  
+ |   T A C K L E _ W O N   |   1 8 . 6 7   |   2 4 . 0   ( + 5 . 3 ,   3 / 3   u p )   |  
+ |   T A C K L E _ L O S T   |   5 . 3 3   |   5 . 3 3   ( l e v e l )   |  
+ |   I N T E R C E P T I O N   |   3 9 . 0   |   3 9 . 0   ( l e v e l )   |  
+ |   C L E A R A N C E   |   1 9 . 6 7   |   1 9 . 6 7   ( l e v e l )   |  
+ |   B L O C K   |   2 8 . 6 7   |   2 8 . 6 7   ( l e v e l )   |  
+ |   F O U L   |   2 4 . 0   |   2 4 . 0   ( l e v e l )   |  
+ |   g r o u n d   d u e l s   |   2 3 9 . 3 3   |   2 3 9 . 3 3   ( l e v e l )   |  
+ |   a e r i a l   d u e l s   |   4 4 . 0   |   4 4 . 0   ( l e v e l )   |  
+ |   s h o t s   |   2 8 . 3 3   |   2 8 . 3 3   ( l e v e l )   |  
+ |   x G   |   2 . 4 4   |   2 . 4 4   ( l e v e l )   |  
+ |   g o a l s   |   3 . 0 0   |   3 . 0 0   ( l e v e l )   |  
+ |   z s _ a b s   |   0 . 0 0   |   0 . 0 0   ( l e v e l )   |  
+  
+ * * V e r d i c t * * :   A u t h o r i t y   o n   p r o d u c e s   n o   r e g r e s s i o n   â ¬    s t a t s   a r e   b y t e - i d e n t i c a l   t o  
+ t h e   l e g a c y   O F F   p a t h .     T h e   m e c h a n i s m   i s   v e r i f i e d :   ` ` o w n e r _ f a l l b a c k ` `   0   e v e r y   a r m ,  
+ ` ` o w n e r _ r e s o l v e d   = =   e v e n t s _ w i t h _ o w n e r ` `   ( ~ 4 5 â ¬  6 9 ) ,   n a i v e   ` ` o w n e r _ m i s m a t c h ` `   ( 4 â ¬  9 )  
+ o n l y   a t t a c k e r - s i d e   e v e n t   t y p e s ,   z e r o - s u m   d e l t a s   0   a l l   9   r u n s .     T h e   f l a g   s t a y s  
+ O F F   b y   d e f a u l t   u n t i l   t h e   c o m b i n e d   a r m   i s   c h o s e n   â ¬    P h a s e   1   g a t e s   s e t   t h e m  
+ e x p l i c i t l y .  
+  
+ # # #   W h a t   i s   N O T   c l a i m e d  
+  
+ *   T h a t   a u t h o r i t y   i m p r o v e s   m a t c h   o u t c o m e s   a t   n = 3 .     T h e   m e a s u r e d   n u m b e r s   a r e  
+     l e v e l   ( z e r o   d i f f e r e n c e ) .     T h e   f i n d i n g   i s   t h a t   t h e   l a y e r   i s   s t r u c t u r a l l y  
+     s o u n d   a n d   p r e s e r v e s   b y t e - i d e n t i c a l   b e h a v i o u r   w h e n   O F F ,   w h i c h   i s   t h e   r e q u i r e d  
+     p r e c o n d i t i o n   f o r   a n y   f u t u r e   O N   g a t e .  
+ *   T h a t   t h e   t h r o u g h - b a l l   o r   c r o s s   f u n n e l s   a r e   f i x e d   b y   t h i s   l e v e r .     T h e y   a r e  
+     n o t   â ¬    t h o s e   a r e   s e p a r a t e   P h a s e   1   l e v e r s   ( ` ` P L O F A _ T B _ A N Y _ S T E P ` ` ,   p e n e t r a t i o n  
+     c e n s u s ,   p o l i c y   r e f o r m ) .  
+ *   T h a t   c o n c e n t r a t i o n   o r   v o l u m e   p r o b l e m s   a r e   s o l v e d .     T h e y   a r e   n o t   â ¬    t h e  
+     c o n c e n t r a t i o n   l e v e r   ( ` ` P L O F A _ C L E A R _ C O N C ` ` )   a n d   t h e   p e n e t r a t i o n / t r a n s i t i o n  
+     l e v e r s   r e m a i n   s e p a r a t e   c o n c e r n s .  
+  
+ # # #   F i l e s  
+  
+ *   ` ` d e f e n s i v e _ a u t h o r i t y . p y ` `   â ¬    S t e p   2   o w n - e y e s / D N A   c l a i m   m o d u l e ;   ` ` _ g o a l _ s i d e _ f a c t o r ` `  
+     r e m o v e d ,   ` ` p r e s s _ d e c i s i o n ` `   e n g a g e m e n t / g o a l - s i d e   d e r i v e d   f r o m   p e r c e p t i o n ,  
+     ` ` s e l e c t _ p a s s _ b l o c k e r _ a u t h o r i t y ` `   c o r r i d o r / t - r a n g e   d e r i v e d   f r o m   ` ` r e a d . c e r t a i n t y ` ` ,  
+     ` ` d n a _ s u i t a b i l i t y ` `   m o d e   w e i g h t s   p e r c e p t i o n - d r i v e n ,   ` ` R O L E _ C L A I M _ W E I G H T S ` `   r e m o v e d .  
+ *   ` ` d e f e n s i v e _ o w n e r s h i p . p y ` `   â ¬    S t e p   1   o w n e r s h i p / c o n t a i n   m o d u l e ;   ` ` R O L E _ C L A I M _ W E I G H T S ` `  
+     r e m o v e d ,   ` ` r o l e _ c l a i m ` `   r e t u r n s   1 . 0   f o r   a l l   p o s i t i o n s ,   ` ` o w n e r _ c l a i m _ s c o r e ` `   u s e s  
+     ` ` r o l e   =   1 . 0 ` `   i n s t e a d   o f   r o l e   l o o k u p .  
+ *   ` ` t e s t s / t e s t _ d e f e n s i v e _ a u t h o r i t y . p y ` `   â ¬    3 1   u n i t   t e s t s   c o v e r i n g   a l l   h e l p e r s  
+     a n d   f l a g s   ( d e f a u l t   O F F   /   b y t e - i d e n t i c a l   w h e n   o f f ,   O N   =   p l a y e r - d r i v e n ) .  
+ *   ` ` t e s t s / t e s t _ d e f e n s i v e _ o w n e r s h i p . p y ` `   â ¬    1 8   u n i t   t e s t s   ( u n c h a n g e d ,   a l l   p a s s ) .  
+  
+ # # #   W h a t   i s   N O T   c l a i m e d  
+  
+ *   T h a t   t h i s   i m p r o v e s   m a t c h e s   t o d a y .     T h e   m e a s u r e d   n = 3   r e g r e s s i o n   s h o w s   l e v e l  
+     o u t c o m e s   ( g o a l s ,   x G ,   s h o t s   a l l   u n c h a n g e d ) .     T h e   l a y e r   i s   v e r i f i e d   t o   b e  
+     b y t e - i d e n t i c a l   w h e n   O F F   â ¬    t h e   r e q u i r e d   p r e c o n d i t i o n   f o r   a n y   f u t u r e   O N   g a t e .  
+ *   T h a t   t h e   t h r o u g h - b a l l   o r   c r o s s   f u n n e l s   a r e   f i x e d   b y   t h i s   l e v e r .     T h e y   a r e   n o t  
+     â ¬    t h o s e   a r e   s e p a r a t e   P h a s e   1   l e v e r s .  
+ *   T h a t   c o n c e n t r a t i o n   o r   v o l u m e   p r o b l e m s   a r e   s o l v e d .     T h e y   a r e   n o t   â ¬    s e p a r a t e  
+     l e v e r s   e x i s t   f o r   t h o s e .  
+ 
+
+
+## DEFENSIVE AUTHORITY: DEFAULT ON, RUNGS 2-5 WIRED, CB/FB SUPPORT (2026-12-26)
+
+Continuation of the Step 2 player-authority work above. `PLOFA_DEF_AUTHORITY`
+is now **ON by default** by owner decision (`=0` restores the legacy
+byte-identical path; `authority_enabled()` in `defensive_authority.py` and
+`_def_authority_on()` in `event_chain.py`). The Step 2 section above still
+describes the 2026-12-25 calibration state; this section supersedes its
+"default OFF" lines.
+
+### Rungs 2-5 are wired in the engine call sites
+- Rung 2 (outcome physics): `interception_reach` (event_chain ~3854, ~4760),
+  `block_reach` (~7920), `aerial_contest_read` (~5230, ~9096).
+- Rung 3 (on-ball individual): `takeon_defend_decision` (~5013), plus the
+  dribble contest pool filter and `_dribble_confirmation_gate`.
+- Rung 3/4 (marking): `marking_claim_decision` (`position_engine.py` ~5527
+  inside `defensive_block()`).
+- Rung 5 (commitment/latency): `commitment_latency_profile` (~2599).
+
+### `takeon_defend_decision` calibration (after the n=1 over-permissive finding)
+Player decision stays; material fallback restores close-range contests:
+- unusable read and distance <= 2.5 m -> material fallback commit
+  (`def_material_fallback=True`);
+- usable read: distance propensity floors 0.55 at <= 2.0 m, 0.30 at <= 3.5 m;
+  context floor 0.35, scale 7.5 m; style floor 0.85 + ...; clamp [0.10, 0.95].
+
+### Clean n=2 gate (seeds 123/223, one process per match, only the arm env differing)
+
+| arm | dribble succ | dispossessed | tackles won | PRESS | turnovers | interceptions | clearances | passes | SOT | SOFF | goals |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `auth_off` | 11.0 | 98.0 | 26.0 | 366.5 | 180.0 | 26.5 | 21.0 | 807.0 | 6.5 | 12.5 | 3.0 |
+| `auth_on` (default) | 30.5 | 65.0 | 24.0 | 176.0 | 178.5 | 11.0 | 27.0 | 889.5 | 10.0 | 14.0 | 2.5 |
+| `auth_on + cb_v2` | 35.5 | 60.5 | 26.5 | 211.0 | 179.0 | 10.5 | 21.0 | 927.5 | 13.5 | 12.5 | 3.5 |
+
+Read (n=2, directional only): authority ON is **still over-permissive for
+dribble contests** - dribble success ~2.8x baseline, dispossessions ~-34 %,
+presses and interceptions roughly halved - even after the material floor.
+Passing volume, SOT and goals move the right way on average. The owner
+decision to keep authority ON takes precedence over the contest gap; the open
+calibration item is raising close-range commitment (takeon/press/interception)
+without reintroducing omniscient role selection.
+
+### CB support-show / coordination (default OFF)
+`match_engine.py` `_offball_move_player`, before the STRIKER PIN block:
+- `PLOFA_CB_SUPPORT_SHOW` (default 0): natural-side CB shows to view.
+- `PLOFA_CB_SUPPORT_COORD` (default 0): two CBs scored deterministically;
+  higher `show_score - 0.25 * cover_score` shows, the other covers; 2 s
+  hysteresis cache `_cb_support_cache`.
+- `PLOFA_CB_SUPPORT_V2` (default 0): opponent lane openness score
+  (`_lane_open`), perceived partner cue via `perception._recall_for` +
+  partner confidence (age-based); low confidence biases to deeper/central
+  cover; lane must be >= 0.20 to show. `CB_SUPPORT_MAX_NUDGE_W` (default 0.35).
+CB support is the "noun/shape" fix - offer a real visible recycle option
+without taking the decision from the carrier. In the n=2 gate above `cb_v2`
+added +38 passes, +3.5 SOT and +1.0 goals vs `auth_on`; n=2, noisy, no
+promotion claim.
+
+### FB autonomous support/overlap/underlap v1 (default OFF)
+`PLOFA_FB_SUPPORT_DECIDE` (default 0) in `match_engine.py` and
+`position_engine.py`:
+- `match_engine._offball_move_player` senses carrier distance/facing, ball
+  phase, nearest-opponent pressure, same-side winger position, lane openness,
+  rest-defence cover (CB behind), stamina, home anchor; decides show-to-view,
+  overlap, underlap or hold. Deterministic, no RNG, engine only nudges body.
+- `position_engine._wide_run_targets` bridges the legacy
+  `FullbackBehaviorEngine.should_advance/choose_advance_mode` random advance
+  script when the flag is ON: advance gated by ball past advance gate,
+  stamina, hold discipline and flank; mode chosen by overlap/underlap
+  instinct x open corridor (`space_ahead` / `half_space_openness`) with
+  CB-cover cue. Flag OFF = legacy path byte-identical.
+The legacy `fullback_behavior.py` remains the default rule/RNG engine and
+still pulls FBs upfield/back by scripted gates until the flag is promoted.
+Pins: `tests/test_fb_support_decide.py`, `tests/test_cb_support_show.py`.
+
+
+### FB v1 first 1-seed gate (seed 123, one process per match)
+`fb_off`: score 0-3, PASS 843, TURNOVER 165, PRESS 182, INTERCEPTION 10,
+CLEARANCE 31, SOT 10, SOFF 16, dribble succ 30, dispossessed 59.
+`fb_on`: score 1-3, PASS 1032, TURNOVER 188, PRESS 229, INTERCEPTION 9,
+CLEARANCE 21, SOT 9, SOFF 14, dribble succ 25, dispossessed 83.
+n=1 directional only: the flag is live (pass volume +22 %, presses +26 %,
+clearances -32 %, more dispossessions) with score 1-3 vs 0-3. No promotion
+claim; flag stays OFF.
+
+### FB v1 own-eyes perceived read (2026-12-26, default OFF)
+`fullback_support.py` replaces the inline FB read/decision: `build_fb_read()`
+uses `perception.perceive_offball_scene` (cone/range/top-k + actor memory,
+head turned to perceived ball) and `ball_vision.perceive_ball` for the ball.
+The fullback reads only actors he currently sees or remembers (mate/opp
+perceived positions served via `_PerceivedEngine` overrides); unseen
+opponents do not affect lane openness/cover. Carrier = nearest KNOWN mate
+within 4 m of the perceived ball; carrier facing from
+`ball_vision.facing_for` (or forward default). Match-engine path passes real
+`active_players` DNA; PositionEngine path passes shims (`SimpleNamespace`
+DNA defaults) and `_opponent_shape_shims` as opp candidates. `_PEProxy` wraps
+PositionEngine for `perceive_ball` (`.position_engine` contract). No shared
+RNG, no true-state mutation; `now_s` comes from `self.state.match_clock_s`
+(match engine) or the `now_s` kwarg / `_match_clock_s` fallback
+(PositionEngine). Flags unchanged: `PLOFA_FB_SUPPORT_DECIDE` default OFF.
+
+Pins (`tests/test_fb_support_decide.py`, 7 tests): flag default off, memory
+restores an out-of-cone actor at last-seen position (then forgets past
+horizon), memory-off does not reveal unseen actor, unseen-opponent relocation
+does not change the read/lane, known-seen opponent is used, nudge decision is
+deterministic. Full suite
+`test_fb_support_decide.py test_cb_support_show.py test_defensive_authority.py test_defensive_ownership.py`
+-> 66 passed.
+
+Perceived-read 1-seed gate (seed 123, one process per match, only
+`PLOFA_FB_SUPPORT_DECIDE`, same counters as before):
+`fb_off`: score 0-3, PASS 843, PROG 52, TURNOVER 165, PRESS 182,
+INTERCEPTION 10, CLEARANCE 31, SOT 10, SOFF 16, dribble succ/fail 30/5,
+DISPOSSESSED 59, xG 0.91-2.18, 534s.
+`fb_on`:  score 0-3, PASS 969, PROG 61, TURNOVER 173, PRESS 171,
+INTERCEPTION 10, CLEARANCE 19, SOT 12, SOFF 10, dribble 25/3,
+DISPOSSESSED 68, xG 0.56-0.98, 614s.
+ON probe (`fullback_support._FB_PROBE`): reads 95372, read_none 0, errors 0,
+memory_reads 18045 / memory_actors 36484, ball_unseen 38740, nudges 94212
+(hold 85966 / show 8246), advance 1160 (None 968 / tuck 191 / overlap 1).
+n=1 directional only: own-eyes path is live (memory used, no swallowed
+exceptions), score unchanged 0-3 vs 0-3 on this seed (differs from the
+earlier true-read inline 1-3 result, as expected for a perceived read). No
+promotion claim; flag stays OFF.
+
+### Positional own-eyes owners: FB collapse + winger/striker/CM read (2026-12-26, default OFF)
+
+**FB single owner (collapse).** `PLOFA_FB_SUPPORT_DECIDE=1` no longer emits a
+competing FB advance target from `position_engine._wide_run_targets`; the live
+owner is `match_engine._offball_move_player` -> `fullback_support.build_player_read`
++ `decide_fb_support_nudge` (perceived ball + perceived/remembered scene).
+Legacy FB advance (`FullbackBehaviorEngine`) remains only on the flag-OFF path.
+
+**Winger (`PLOFA_WINGER_READ=1`, default OFF).** `position_engine._wide_run_targets`
+builds a perceived read for LW/RW and runs `WingerBehaviorEngine` decisions
+(drive-byline/cut-inside/enter-box) against KNOWN opponents only (`read` as the
+position engine, `perceived_opponents(read)`) and perceived ball. Deterministic
+`deterministic_rng(name, minute, "wg")` (no global RNG). When ON, match_engine
+suppresses `PLOFA_TRANSITION_RUN` for LW/RW and `position_engine.box_occupation`
+skips LW/RW; CK35 width-stretch yields to an active run target. On-ball winger
+cross/carry logic in `event_chain.py` is unchanged.
+
+**Striker (`PLOFA_STRIKER_READ=1`, default OFF).** `position_engine.striker_run_targets`
+uses perceived read/known opponents/perceived ball for `decide_run`,
+`offside_line_nx`, hold/box targets, and pressure bend. Deterministic rng per
+name/minute when ON. `box_occupation` skips ST/CF when ON; STRIKER_PIN remains
+the onside/depth constraint after runs.
+
+**CM (`PLOFA_MIDFIELD_READ=1`, default OFF).** `position_engine._midfield_run_targets`
+(CM only; CAM still owned by `_cam_pocket_targets`) uses perceived read/known
+opponents/perceived ball and deterministic rng for `MidfielderBehaviorEngine.decide_run`
+and target selection. Out-of-possession midfield defensive step is still the
+drift/defensive-authority path (not a competing live owner).
+
+**Flags default OFF; OFF paths unchanged.** `py_compile` clean.
+`tests/test_fb_support_decide.py test_cb_support_show.py test_defensive_authority.py test_defensive_ownership.py`
+-> 66 passed after the wiring. No match gate run for the new winger/striker/CM
+flags in this slice (time); perceived-read mechanism is the same as the FB path.
+
+### Positional own-eyes owners default ON (2026-12-26, owner decision)
+`PLOFA_FB_SUPPORT_DECIDE`, `PLOFA_WINGER_READ`, `PLOFA_STRIKER_READ`, and
+`PLOFA_MIDFIELD_READ` now default ON (`=0` disables each). Owner-requested;
+no new match gate for winger/striker/CM in this slice (FB perceived-read n=1
+gate recorded above). Caveat: `fullback_support.deterministic_rng` is stable
+but constant per (name, minute, salt) - deterministic, no global RNG, but
+degenerate as a probability draw until replaced by a counter/hash stream.

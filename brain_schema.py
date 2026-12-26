@@ -67,6 +67,7 @@ TRAINING_METHODS = (
     "bptt_situational",  # distilled via BPTT from situational surrogate
     "bptt_situational_percy",    # identity brain: WING+AM+ST Messi profile
     "bptt_situational_zachery",  # identity brain: WING Neymar profile
+    "bptt_situational_creator",  # identity brain: AM KDB/Bruno creator profile
     "unknown",        # legacy / unspecified
 )
 BRAIN_KINDS = (

@@ -1,0 +1,50 @@
+{
+  "GK": {
+    "groups": 14,
+    "pairs": 2021,
+    "teacher_minus_rest": 0.0018296996372021447,
+    "groups_better": 0.6428571428571429
+  },
+  "CB": {
+    "groups": 56,
+    "pairs": 7127,
+    "teacher_minus_rest": 0.001972498804737636,
+    "groups_better": 0.5535714285714286
+  },
+  "FB": {
+    "groups": 50,
+    "pairs": 2538,
+    "teacher_minus_rest": 0.0020354273811654475,
+    "groups_better": 0.48
+  },
+  "DM": {
+    "groups": 21,
+    "pairs": 1086,
+    "teacher_minus_rest": 0.0018068570712805412,
+    "groups_better": 0.6190476190476191
+  },
+  "CM": {
+    "groups": 27,
+    "pairs": 1286,
+    "teacher_minus_rest": 0.0003080171044713584,
+    "groups_better": 0.5185185185185185
+  },
+  "AM": {
+    "groups": 24,
+    "pairs": 623,
+    "teacher_minus_rest": 0.008251463744226306,
+    "groups_better": 0.875
+  },
+  "WING": {
+    "groups": 21,
+    "pairs": 718,
+    "teacher_minus_rest": 0.0016458300183436567,
+    "groups_better": 0.6190476190476191
+  },
+  "ST": {
+    "groups": 15,
+    "pairs": 868,
+    "teacher_minus_rest": -3.9490509235650545e-05,
+    "groups_better": 0.3333333333333333
+  }
+}

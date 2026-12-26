@@ -1,0 +1,70 @@
+{
+ "brains": {
+  "arm": "brains",
+  "matches": 1,
+  "record": "0W-0D-1L",
+  "gf": 2,
+  "ga": 6,
+  "possession": 49.3,
+  "men_mean": 5.339,
+  "men_max": 12,
+  "zero_pct": 3.58,
+  "blind_pct": 0.0,
+  "blind_n": 0,
+  "stamped": 953,
+  "empty_sight_pct": 7.24,
+  "valve_pct": 7.03,
+  "passes": 426.0,
+  "pass_pct": 87.6,
+  "prog": 40.0,
+  "through": 0.0,
+  "switches": 5.0,
+  "carries": 209.0,
+  "turnovers": 61.0,
+  "interceptions": 11.0,
+  "shots": 6.0,
+  "on_target": 2.0,
+  "xg": 1.13,
+  "chances": 2.0,
+  "per_seed": [
+   [
+    123,
+    "2-6"
+   ]
+  ]
+ },
+ "brains_v9": {
+  "arm": "brains_v9",
+  "matches": 1,
+  "record": "0W-0D-1L",
+  "gf": 1,
+  "ga": 3,
+  "possession": 44.5,
+  "men_mean": 5.537,
+  "men_max": 12,
+  "zero_pct": 3.95,
+  "blind_pct": 0.0,
+  "blind_n": 0,
+  "stamped": 801,
+  "empty_sight_pct": 8.86,
+  "valve_pct": 8.86,
+  "passes": 338.0,
+  "pass_pct": 82.8,
+  "prog": 30.0,
+  "through": 12.0,
+  "switches": 15.0,
+  "carries": 186.0,
+  "turnovers": 77.0,
+  "interceptions": 23.0,
+  "shots": 7.0,
+  "on_target": 2.0,
+  "xg": 0.99,
+  "chances": 2.0,
+  "per_seed": [
+   [
+    123,
+    "1-3"
+   ]
+  ]
+ }
+}

@@ -1,0 +1,85 @@
+{
+  "sequences": 500,
+  "steps": 749,
+  "epochs": 180,
+  "seed": 123,
+  "learning_rate": 0.01,
+  "plan_loss_w": 0.35,
+  "loss_first": 2.7597873213689557,
+  "loss_last": 0.576477225907641,
+  "agreement_first": 0.056074766355140186,
+  "agreement": 0.8985313751668892,
+  "intent_bias": {
+    "AM": {
+      "THROUGH_BALL": 0.2,
+      "PROGRESSIVE_PASS": 0.15,
+      "CARRY": 0.12,
+      "SWITCH": 0.08,
+      "SHOOT": -0.3,
+      "RECYCLE": -0.08,
+      "PROTECT_POSSESSION": -0.05
+    }
+  },
+  "teacher_positions": {},
+  "vocab_extras": {},
+  "train": {
+    "AM": {
+      "position": "CAM",
+      "sequences": 500,
+      "steps": 749,
+      "agreement": 0.9092122830440588,
+      "mix": {
+        "CARRY": 0.0534,
+        "PROGRESSIVE_PASS": 0.4593,
+        "PROTECT_POSSESSION": 0.0027,
+        "RECYCLE": 0.0093,
+        "SHOOT": 0.1709,
+        "SWITCH": 0.012,
+        "THROUGH_BALL": 0.2924
+      },
+      "target_mix": {
+        "CARRY": 0.0654,
+        "PROGRESSIVE_PASS": 0.4112,
+        "PROTECT_POSSESSION": 0.0027,
+        "RECYCLE": 0.0147,
+        "SHOOT": 0.1736,
+        "SWITCH": 0.032,
+        "THROUGH_BALL": 0.3004
+      },
+      "census_flags": [
+        "CAM: PROGRESSIVE_PASS at 46%"
+      ]
+    }
+  },
+  "eval": {
+    "AM": {
+      "position": "CAM",
+      "sequences": 124,
+      "steps": 183,
+      "agreement": 0.6830601092896175,
+      "mix": {
+        "CARRY": 0.0437,
+        "PROGRESSIVE_PASS": 0.5574,
+        "RECYCLE": 0.0109,
+        "SHOOT": 0.1311,
+        "SWITCH": 0.0164,
+        "THROUGH_BALL": 0.2404
+      },
+      "target_mix": {
+        "CARRY": 0.0601,
+        "PROGRESSIVE_PASS": 0.4481,
+        "RECYCLE": 0.0219,
+        "SHOOT": 0.1421,
+        "SWITCH": 0.0273,
+        "THROUGH_BALL": 0.3005
+      },
+      "census_flags": [
+        "CAM: PROGRESSIVE_PASS at 56%"
+      ]
+    }
+  },
+  "position": "AM",
+  "corpus": "corpus_v9_a.sequences.json",
+  "surrogate": "surrogate_pos_v9_situational.json",
+  "identity": "creator (KDB/Bruno)"
+}

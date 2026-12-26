@@ -1,0 +1,116 @@
+{
+ "brains": {
+  "arm": "brains",
+  "matches": 1,
+  "harness": [
+   "full"
+  ],
+  "record": "0W-1D-0L",
+  "gf": 0,
+  "ga": 0,
+  "goals_both": 0.0,
+  "shots_both": 19.0,
+  "xg_both": 1.87,
+  "possession": 45.3,
+  "men_mean": 5.432,
+  "men_max": 12,
+  "zero_pct": 3.01,
+  "blind_pct": 0.0,
+  "blind_n": 0,
+  "stamped": 1110,
+  "empty_sight_pct": 8.38,
+  "valve_pct": 8.02,
+  "passes": 500.0,
+  "pass_pct": 87.6,
+  "prog": 33.0,
+  "through": 1.0,
+  "switches": 7.0,
+  "carries": 228.0,
+  "turnovers": 69.0,
+  "interceptions": 20.0,
+  "shots": 2.0,
+  "on_target": 0.0,
+  "xg": 0.08,
+  "chances": 0.0,
+  "per_seed": [
+   [
+    123,
+    "0-0"
+   ]
+  ],
+  "spread": {
+   "empty_sight": [
+    8.38
+   ],
+   "zero_token": [
+    3.01
+   ],
+   "men": [
+    5.43
+   ],
+   "pass_pct": [
+    87.6
+   ],
+   "through": [
+    1.0
+   ]
+  }
+ },
+ "brains_v9": {
+  "arm": "brains_v9",
+  "matches": 1,
+  "harness": [
+   "full"
+  ],
+  "record": "0W-0D-1L",
+  "gf": 1,
+  "ga": 3,
+  "goals_both": 4.0,
+  "shots_both": 28.0,
+  "xg_both": 3.86,
+  "possession": 41.6,
+  "men_mean": 5.041,
+  "men_max": 12,
+  "zero_pct": 4.61,
+  "blind_pct": 0.0,
+  "blind_n": 0,
+  "stamped": 687,
+  "empty_sight_pct": 8.88,
+  "valve_pct": 8.3,
+  "passes": 272.0,
+  "pass_pct": 83.5,
+  "prog": 23.0,
+  "through": 9.0,
+  "switches": 8.0,
+  "carries": 175.0,
+  "turnovers": 54.0,
+  "interceptions": 11.0,
+  "shots": 2.0,
+  "on_target": 2.0,
+  "xg": 0.92,
+  "chances": 0.0,
+  "per_seed": [
+   [
+    123,
+    "1-3"
+   ]
+  ],
+  "spread": {
+   "empty_sight": [
+    8.88
+   ],
+   "zero_token": [
+    4.61
+   ],
+   "men": [
+    5.04
+   ],
+   "pass_pct": [
+    83.5
+   ],
+   "through": [
+    9.0
+   ]
+  }
+ }
+}

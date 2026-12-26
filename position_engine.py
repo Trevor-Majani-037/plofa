@@ -3846,6 +3846,7 @@ class PositionEngine:
     def striker_press_target(
         self, team_name: str, ball_x: Optional[float], ball_y: Optional[float],
         has_ball: bool, attacks_right: bool = True,
+        perceived_pe=None,
     ) -> Dict[str, Tuple[float, float]]:
         """{cb_name: (tx, ty)} for the centre-backs marking the opposing striker.
 
@@ -3866,11 +3867,16 @@ class PositionEngine:
         if other is None:
             return {}
         cbs: List[str] = []
+        _pepos = perceived_pe if perceived_pe is not None else self
         for n in self.team_rosters.get(team_name, []):
             s = self.states.get(n)
             if s is None or getattr(s, "position", "") != "CB":
                 continue
-            if s.current_x is None or s.current_y is None:
+            try:
+                _cx, _cy = _pepos.get_position(n)
+            except Exception:
+                _cx, _cy = s.current_x, s.current_y
+            if _cx is None or _cy is None:
                 continue
             cbs.append(n)
         if not cbs:
@@ -3891,9 +3897,12 @@ class PositionEngine:
             s = self.states.get(n)
             if s is None or getattr(s, "position", "") == "GK":
                 continue
-            if s.current_x is None or s.current_y is None:
+            try:
+                sx, sy = _pepos.get_position(n)
+            except Exception:
+                sx, sy = s.current_x, s.current_y
+            if sx is None or sy is None:
                 continue
-            sx, sy = s.current_x, s.current_y
             key = (abs(sx - own_goal_x), abs(sy - 34.0))
             if getattr(s, "position", "") in striker_pos:
                 if best_key is None or key < best_key:
@@ -3927,8 +3936,13 @@ class PositionEngine:
             vx, vy, norm = (1.0 if attacks_right else -1.0), 0.0, 1.0
         ux, uy = vx / norm, vy / norm
 
-        marker = min(cbs, key=lambda n: math.hypot(
-            self.states[n].current_x - sx, self.states[n].current_y - sy))
+        def _cb_xy(nm):
+            try:
+                return _pepos.get_position(nm)
+            except Exception:
+                st = self.states[nm]
+                return st.current_x, st.current_y
+        marker = min(cbs, key=lambda n: math.hypot(_cb_xy(n)[0] - sx, _cb_xy(n)[1] - sy))
         out: Dict[str, Tuple[float, float]] = {
             marker: (max(0.0, min(self.PITCH_X_MAX, sx + ux * standoff)),
                      max(0.0, min(self.PITCH_Y_MAX, sy + uy * standoff))),

@@ -1,0 +1,23 @@
+{
+  "positions": [
+    "CF"
+  ],
+  "generations": 80,
+  "population": 32,
+  "states": 300,
+  "role_features": false,
+  "tactics_context": false,
+  "perception": false,
+  "perception_roles": false,
+  "results": {
+    "CF": {
+      "best_fitness": 0.8434,
+      "generations": 80,
+      "seed": 123,
+      "elapsed_s": 28.7,
+      "saved_to": "brains\\CF.json",
+      "input_size": 24,
+      "sensor_schema": "v1_24d"
+    }
+  }
+}

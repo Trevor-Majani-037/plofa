@@ -1,0 +1,194 @@
+{
+ "pin0": {
+  "arm": "pin0",
+  "matches": 1,
+  "harness": [
+   "full"
+  ],
+  "record": "0W-0D-1L",
+  "gf": 0,
+  "ga": 4,
+  "goals_both": 4.0,
+  "shots_both": 26.0,
+  "xg_both": 2.78,
+  "possession": 48.7,
+  "men_mean": 5.017,
+  "men_max": 12,
+  "zero_pct": 4.66,
+  "blind_pct": 0.0,
+  "blind_n": 0,
+  "stamped": 886,
+  "empty_sight_pct": 8.35,
+  "valve_pct": 8.13,
+  "passes": 407.0,
+  "pass_pct": 86.0,
+  "prog": 32.0,
+  "through": 1.0,
+  "switches": 7.0,
+  "carries": 212.0,
+  "turnovers": 63.0,
+  "interceptions": 8.0,
+  "shots": 2.0,
+  "on_target": 0.0,
+  "xg": 0.1,
+  "chances": 0.0,
+  "per_seed": [
+   [
+    123,
+    "0-4"
+   ]
+  ],
+  "receive_x": {
+   "CAM": 47.0,
+   "CB": 51.9,
+   "CDM": 44.0,
+   "CM": 46.9,
+   "GK": 23.1,
+   "LB": 51.5,
+   "LW": 48.6,
+   "RB": 57.8,
+   "RW": 45.5,
+   "ST": 50.3
+  },
+  "receive_x_n": {
+   "CAM": 137,
+   "CB": 102,
+   "CDM": 38,
+   "CM": 60,
+   "GK": 27,
+   "LB": 14,
+   "LW": 87,
+   "RB": 17,
+   "RW": 54,
+   "ST": 140
+  },
+  "ladder_fires": 0,
+  "ladder_mean_m": 0.0,
+  "standing_x": {
+   "GK": 24.0,
+   "CB": 24.2,
+   "LB": 29.6,
+   "RB": 30.0,
+   "CDM": 42.6,
+   "CM": 45.1,
+   "CAM": 46.6,
+   "LW": 52.8,
+   "RW": 50.8,
+   "ST": 54.5
+  },
+  "receive_x_spread": -1.6,
+  "spread": {
+   "empty_sight": [
+    8.35
+   ],
+   "zero_token": [
+    4.66
+   ],
+   "men": [
+    5.02
+   ],
+   "pass_pct": [
+    86.0
+   ],
+   "through": [
+    1.0
+   ]
+  }
+ },
+ "pin1": {
+  "arm": "pin1",
+  "matches": 1,
+  "harness": [
+   "full"
+  ],
+  "record": "0W-0D-1L",
+  "gf": 0,
+  "ga": 2,
+  "goals_both": 2.0,
+  "shots_both": 21.0,
+  "xg_both": 3.18,
+  "possession": 47.9,
+  "men_mean": 5.093,
+  "men_max": 12,
+  "zero_pct": 4.97,
+  "blind_pct": 0.0,
+  "blind_n": 0,
+  "stamped": 804,
+  "empty_sight_pct": 7.34,
+  "valve_pct": 7.09,
+  "passes": 389.0,
+  "pass_pct": 85.9,
+  "prog": 35.0,
+  "through": 0.0,
+  "switches": 6.0,
+  "carries": 223.0,
+  "turnovers": 62.0,
+  "interceptions": 10.0,
+  "shots": 2.0,
+  "on_target": 1.0,
+  "xg": 0.45,
+  "chances": 1.0,
+  "per_seed": [
+   [
+    123,
+    "0-2"
+   ]
+  ],
+  "receive_x": {
+   "CAM": 45.5,
+   "CB": 45.2,
+   "CDM": 48.4,
+   "CM": 44.1,
+   "GK": 23.5,
+   "LB": 35.5,
+   "LW": 46.7,
+   "RB": 40.5,
+   "RW": 40.7,
+   "ST": 52.0
+  },
+  "receive_x_n": {
+   "CAM": 121,
+   "CB": 60,
+   "CDM": 41,
+   "CM": 64,
+   "GK": 29,
+   "LB": 12,
+   "LW": 64,
+   "RB": 19,
+   "RW": 36,
+   "ST": 145
+  },
+  "ladder_fires": 0,
+  "ladder_mean_m": 0.0,
+  "standing_x": {
+   "GK": 24.0,
+   "CB": 18.2,
+   "LB": 31.1,
+   "RB": 31.1,
+   "CDM": 43.6,
+   "CM": 45.1,
+   "CAM": 46.4,
+   "LW": 51.5,
+   "RW": 51.7,
+   "ST": 55.8
+  },
+  "receive_x_spread": 6.8,
+  "spread": {
+   "empty_sight": [
+    7.34
+   ],
+   "zero_token": [
+    4.97
+   ],
+   "men": [
+    5.09
+   ],
+   "pass_pct": [
+    85.9
+   ],
+   "through": [
+    0.0
+   ]
+  }
+ }
+}
