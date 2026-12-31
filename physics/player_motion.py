@@ -43,8 +43,21 @@ probability belongs to the brain, not the body.
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass, replace
 from typing import Optional, Tuple
+
+
+def _player_z_enabled() -> bool:
+    raw = os.environ.get("PLOFA_PLAYER_Z")
+    if raw is None:
+        return True
+    v = raw.strip().lower()
+    if v in {"0", "false", "no", "off", ""}:
+        return False
+    if v in {"1", "true", "yes", "on"}:
+        return True
+    return True
 
 #: A player "arrives" when within this many metres of the target. A footballer's
 #: reach is not zero: stride length at speed is a metre or more.
@@ -61,6 +74,10 @@ REST_EPSILON = 1e-6
 ABSOLUTE_SPEED_CEILING = 12.0
 
 
+GRAVITY_MPS2 = 9.81
+VERTICAL_MODES = {"grounded", "jump_takeoff", "airborne", "landing", "dive", "fallen"}
+
+
 @dataclass(frozen=True)
 class KinematicState:
     """Where a player is and which way they are already moving."""
@@ -69,6 +86,11 @@ class KinematicState:
     y: float = 0.0
     vx: float = 0.0
     vy: float = 0.0
+    z: float = 0.0
+    vz: float = 0.0
+    grounded: bool = True
+    vertical_mode: str = "grounded"
+    last_support_t: float = 0.0
 
     @property
     def speed(self) -> float:
@@ -82,17 +104,48 @@ class KinematicState:
         return math.atan2(self.vy, self.vx)
 
     def advanced(self, seconds: float) -> "KinematicState":
-        """Constant-velocity extrapolation. Used for prediction only."""
+        """Constant-velocity extrapolation. Used for prediction only.
+
+        Grounded/default path preserves 2D identity. Airborne path applies
+        simple gravity and clamps landing at z=0.
+        """
+        if not _player_z_enabled() or (self.grounded and abs(self.z) <= 1e-9 and abs(self.vz) <= 1e-9):
+            return KinematicState(
+                self.x + self.vx * seconds,
+                self.y + self.vy * seconds,
+                self.vx, self.vy,
+                self.z, self.vz, self.grounded, self.vertical_mode, self.last_support_t,
+            )
+        dt = max(0.0, float(seconds))
+        nz = max(0.0, float(self.z) + float(self.vz) * dt - 0.5 * GRAVITY_MPS2 * dt * dt)
+        nvz = float(self.vz) - GRAVITY_MPS2 * dt
+        grounded = nz <= 1e-9
+        if grounded:
+            nz = 0.0
+            nvz = 0.0
+            mode = "grounded"
+        else:
+            mode = self.vertical_mode if self.vertical_mode in VERTICAL_MODES and self.vertical_mode != "grounded" else "airborne"
         return KinematicState(
             self.x + self.vx * seconds,
             self.y + self.vy * seconds,
             self.vx, self.vy,
+            nz, nvz, grounded, mode, self.last_support_t + dt,
         )
 
     def to_dict(self) -> dict:
-        return {"x": round(self.x, 4), "y": round(self.y, 4),
-                "vx": round(self.vx, 4), "vy": round(self.vy, 4),
-                "speed": round(self.speed, 4)}
+        # Keep existing keys/values stable for grounded/default 2D callers.
+        d = {"x": round(self.x, 4), "y": round(self.y, 4),
+             "vx": round(self.vx, 4), "vy": round(self.vy, 4),
+             "speed": round(self.speed, 4)}
+        if _player_z_enabled():
+            d.update({
+                "z": round(self.z, 4),
+                "vz": round(self.vz, 4),
+                "grounded": bool(self.grounded),
+                "vertical_mode": self.vertical_mode,
+            })
+        return d
 
 
 def distance(a: Tuple[float, float], b: Tuple[float, float]) -> float:
@@ -257,17 +310,31 @@ def integrate(
     if speed_cap is not None:
         vmax = min(vmax, max(0.0, float(speed_cap)))
 
+    def _vz_step(st: KinematicState, dt_s: float):
+        if not _player_z_enabled() or (st.grounded and abs(st.z) <= 1e-9 and abs(st.vz) <= 1e-9):
+            return st.z, st.vz, st.grounded, st.vertical_mode, st.last_support_t
+        nz = max(0.0, float(st.z) + float(st.vz) * dt_s - 0.5 * GRAVITY_MPS2 * dt_s * dt_s)
+        nvz = float(st.vz) - GRAVITY_MPS2 * dt_s
+        grounded = nz <= 1e-9
+        if grounded:
+            return 0.0, 0.0, True, "grounded", st.last_support_t + dt_s
+        mode = st.vertical_mode if st.vertical_mode in VERTICAL_MODES and st.vertical_mode != "grounded" else "airborne"
+        return nz, nvz, False, mode, st.last_support_t + dt_s
+
+    nz, nvz, ng, nmode, nts = _vz_step(state, dt)
+
     if target is None or distance((state.x, state.y), target) <= reach:
         # Coasting to a stop -- or, if the cap dropped below the current
         # speed, braking down to the cap rather than to zero (the brake is
         # `deceleration`, so the cap is approached over time, never snapped to).
         new_speed = max(0.0, speed - profile.deceleration * dt)
         if speed < REST_EPSILON:
-            return KinematicState(state.x, state.y, 0.0, 0.0)
+            return KinematicState(state.x, state.y, 0.0, 0.0, nz, nvz, ng, nmode, nts)
         scale = new_speed / speed
         return KinematicState(state.x + state.vx * dt,
                               state.y + state.vy * dt,
-                              state.vx * scale, state.vy * scale)
+                              state.vx * scale, state.vy * scale,
+                              nz, nvz, ng, nmode, nts)
 
 
     desired = unit_towards((state.x, state.y), target)
@@ -323,7 +390,8 @@ def integrate(
         scale = allowed / final_speed
         nvx, nvy = nvx * scale, nvy * scale
 
-    return KinematicState(state.x + nvx * dt, state.y + nvy * dt, nvx, nvy)
+    return KinematicState(state.x + nvx * dt, state.y + nvy * dt, nvx, nvy,
+                          nz, nvz, ng, nmode, nts)
 
 
 def run_to_arrival(

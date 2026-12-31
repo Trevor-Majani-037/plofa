@@ -82,8 +82,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import os
 import random
 from typing import Dict, Iterable, List, Optional, Tuple
+
+
+def _player_z_aerial_enabled() -> bool:
+    raw = os.environ.get("PLOFA_AERIAL_Z", os.environ.get("PLOFA_PLAYER_Z"))
+    if raw is None:
+        return True
+    v = str(raw).strip().lower()
+    if v in {"0", "false", "no", "off", ""}:
+        return False
+    if v in {"1", "true", "yes", "on"}:
+        return True
+    return True
 
 
 @dataclass(frozen=True)
@@ -382,11 +395,16 @@ class MovingPlayer:
     # balance 0..1 is the leverage converting that mass at contact.
     body_mass_kg: float = 76.0
     balance: float = 0.5
+    # Persistent vertical state (Phase 1/2). Defaults preserve old 2D behavior.
+    z: float = 0.0
+    vz: float = 0.0
+    grounded: bool = True
+    vertical_mode: str = "grounded"
 
     @property
     def top_speed(self) -> float:
         """Pace 0..100 mapped to a real 5.0..9.2 m/s sprint range."""
-        return 5.0 + max(0.0, min(100.0, self.pace)) * 0.042
+        return 5.0 + max(0.0, min(100.0, self.pace)) * 0.052
 
     def time_to_reach(
         self,
@@ -453,6 +471,13 @@ class MovingPlayer:
 
     def vertical_reach(self, airborne: bool) -> float:
         """Maximum height a player can reach when grounded or jumping."""
+        if _player_z_aerial_enabled():
+            pz = max(0.0, float(getattr(self, "z", 0.0) or 0.0))
+            grounded = bool(getattr(self, "grounded", True))
+            if (not grounded) or pz > 1e-6:
+                cap = self.dive_vertical_reach if (airborne and self.is_goalkeeper) else 2.65
+                # Persistent vertical state contributes: player is already elevated.
+                return min(cap, max(self.standing_reach, self.standing_reach + pz))
         if airborne:
             # Goalkeepers have a higher max vertical reach when diving
             if self.is_goalkeeper:
@@ -1036,9 +1061,20 @@ def resolve_aerial_delivery(
                                    player.control_radius, player_context)
             if arrival > time_s:
                 continue
-            jump_needed = max(0.0, point.z - player.standing_reach)
-            jump_start = (time_s - math.sqrt(2.0 * jump_needed / 9.8)
-                          if jump_needed > 0 else time_s)
+            pz = max(0.0, float(getattr(player, "z", 0.0) or 0.0))
+            pvz = float(getattr(player, "vz", 0.0) or 0.0)
+            pgrounded = bool(getattr(player, "grounded", True))
+            if _player_z_aerial_enabled() and ((not pgrounded) or pz > 1e-6 or abs(pvz) > 1e-6):
+                pz_t = max(0.0, pz + pvz * max(0.0, time_s) - 0.5 * 9.8 * max(0.0, time_s) * max(0.0, time_s))
+                max_reach = min((player.dive_vertical_reach if (airborne and player.is_goalkeeper) else 2.65),
+                                player.standing_reach + max(0.0, pz_t))
+                if point.z > max_reach:
+                    continue
+                jump_start = 0.0
+            else:
+                jump_needed = max(0.0, point.z - player.standing_reach)
+                jump_start = (time_s - math.sqrt(2.0 * jump_needed / 9.8)
+                              if jump_needed > 0 else time_s)
             # "ahead" = how far in front of the ball this man is, along the
             # ball's own direction of travel. In a dead heat the man the cross
             # is travelling INTO gets it. Direction-agnostic, so it cannot
@@ -1133,14 +1169,25 @@ def resolve_aerial_pass(
                 continue
             if _race_motion(player, point.horizontal(), player.control_radius, player_context) > time_s:
                 continue
-            # Vertical height needed above standing reach drives the jump-time
-            # geometry: the higher the point, the earlier the jump must start.
-            jump_height_needed = max(0.0, point.z - player.standing_reach)
-            if jump_height_needed > 0:
-                jump_time_to_peak = math.sqrt(2.0 * jump_height_needed / 9.8)
-                jump_start_time = time_s - jump_time_to_peak
+            pz = max(0.0, float(getattr(player, "z", 0.0) or 0.0))
+            pvz = float(getattr(player, "vz", 0.0) or 0.0)
+            pgrounded = bool(getattr(player, "grounded", True))
+            if _player_z_aerial_enabled() and ((not pgrounded) or pz > 1e-6 or abs(pvz) > 1e-6):
+                pz_t = max(0.0, pz + pvz * max(0.0, time_s) - 0.5 * 9.8 * max(0.0, time_s) * max(0.0, time_s))
+                max_reach = min((player.dive_vertical_reach if (airborne and player.is_goalkeeper) else 2.65),
+                                player.standing_reach + max(0.0, pz_t))
+                if point.z > max_reach:
+                    continue
+                jump_start_time = 0.0
             else:
-                jump_start_time = time_s
+                # Vertical height needed above standing reach drives the jump-time
+                # geometry: the higher the point, the earlier the jump must start.
+                jump_height_needed = max(0.0, point.z - player.standing_reach)
+                if jump_height_needed > 0:
+                    jump_time_to_peak = math.sqrt(2.0 * jump_height_needed / 9.8)
+                    jump_start_time = time_s - jump_time_to_peak
+                else:
+                    jump_start_time = time_s
             candidates.append((
                 player, is_receiver, time_s, point, jump_start_time, max_reach,
             ))
@@ -1397,7 +1444,21 @@ def resolve_shot(
     # Coming forward from a few metres off the line costs a little extra.
     lateral += max(0.0, longitudinal - goalkeeper.dive_reach * 0.4) * 0.18
     overhead = point.z > 1.9
-    vertical_ok = point.z <= (goalkeeper.vertical_reach(True) - (0.25 if overhead else 0.0))
+    gk_reach_h = goalkeeper.vertical_reach(True)
+    if _player_z_aerial_enabled():
+        # Explicit z envelope: persistent airborne/dive state contributes, else
+        # model a dive jump envelope from jump_height when ball is high.
+        gk_pz = max(0.0, float(getattr(goalkeeper, "z", 0.0) or 0.0))
+        gk_pvz = float(getattr(goalkeeper, "vz", 0.0) or 0.0)
+        gk_grounded = bool(getattr(goalkeeper, "grounded", True))
+        if (not gk_grounded) or gk_pz > 1e-6 or abs(gk_pvz) > 1e-6:
+            gk_pz_t = max(0.0, gk_pz + gk_pvz * flight.duration - 0.5 * 9.8 * flight.duration * flight.duration)
+            gk_reach_h = min(getattr(goalkeeper, "dive_vertical_reach", 2.9), goalkeeper.standing_reach + max(0.0, gk_pz_t))
+        else:
+            # Grounded keeper can still jump/dive to envelope for aerial shots.
+            gk_reach_h = min(getattr(goalkeeper, "dive_vertical_reach", 2.9),
+                             goalkeeper.standing_reach + max(0.0, getattr(goalkeeper, "jump_height", 0.0)))
+    vertical_ok = point.z <= (gk_reach_h - (0.25 if overhead else 0.0))
     
     if not vertical_ok:
         return ShotResolution(

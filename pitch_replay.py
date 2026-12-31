@@ -113,16 +113,21 @@ class ReplayData:
                 for r in f.get(side, []):
                     rec = self._idx[side].setdefault(
                         r["player"],
-                        {"position": r["position"], "ts": [], "xs": [], "ys": []},
+                        {"position": r["position"], "ts": [], "xs": [],
+                         "ys": [], "zs": [], "modes": []},
                     )
                     rec["ts"].append(minute * 60.0)
                     rec["xs"].append(r["x"])
                     rec["ys"].append(r["y"])
+                    rec["zs"].append(r.get("z"))
+                    rec["modes"].append(r.get("vertical_mode"))
         for side in self._idx:
             for name, rec in self._idx[side].items():
                 rec["ts"] = np.asarray(rec["ts"], dtype=float)
                 rec["xs"] = np.asarray(rec["xs"], dtype=float)
                 rec["ys"] = np.asarray(rec["ys"], dtype=float)
+                rec["has_z"] = any(v is not None for v in rec["zs"])
+                rec["has_mode"] = any(m is not None for m in rec["modes"])
                 # Replay-quality motion: the dense recorder path is the ground
                 # truth when available; the per-minute frames stay as identity
                 # source + fallback.
@@ -131,6 +136,11 @@ class ReplayData:
                     rec["hp_ts"] = np.asarray([s[0] for s in hp], dtype=float)
                     rec["hp_xs"] = np.asarray([s[1] for s in hp], dtype=float)
                     rec["hp_ys"] = np.asarray([s[2] for s in hp], dtype=float)
+                    has_hp_z = all(
+                        len(s) >= 4 and not isinstance(s[3], str) for s in hp
+                    )
+                    if has_hp_z:
+                        rec["hp_zs"] = np.asarray([s[3] for s in hp], dtype=float)
                     rec["hp"] = True
                     band_lo = rec["hp_ts"][0]
                     band_hi = rec["hp_ts"][-1]
@@ -212,23 +222,56 @@ class ReplayData:
         y = rec["ys"][i] + (rec["ys"][i + 1] - rec["ys"][i]) * f
         return float(x), float(y)
 
+    def _z_mode_at(self, rec: Dict[str, Any], t: float):
+        """Optional persistent z / vertical_mode at t (None if not recorded)."""
+        z = None
+        if rec.get("hp") and rec.get("hp_zs") is not None:
+            ts, zs = rec["hp_ts"], rec["hp_zs"]
+            z = float(np.interp(np.clip(t, ts[0], ts[-1]), ts, zs))
+        elif rec.get("has_z"):
+            ts = rec["ts"]
+            zs = np.asarray([0.0 if v is None else float(v) for v in rec["zs"]],
+                            dtype=float)
+            z = float(np.interp(t, ts, zs))
+        mode = None
+        if rec.get("has_mode"):
+            ts = rec["ts"]
+            i = int(np.searchsorted(ts, t, side="right")) - 1
+            if i < 0:
+                i = 0
+            if i >= len(rec["modes"]):
+                i = len(rec["modes"]) - 1
+            j = i
+            while j >= 0 and rec["modes"][j] is None:
+                j -= 1
+            if j >= 0:
+                mode = str(rec["modes"][j])
+        return z, mode
+
     def side_at(self, side: str, t: float) -> List[Dict[str, Any]]:
         """Players on the pitch at match-time t for one team.
 
         Each row: {"player", "position", "x", "y"} in sim metres.  Players in
         a substitution window (off before their first sample / after their
-        last sample) are omitted.
+        last sample) are omitted. Optional ``z`` / ``vertical_mode`` keys are
+        present only when the match recorded vertical state.
         """
         rows = []
         for name, rec in self._idx[side].items():
             pos = self._pos_at(rec, t)
             if pos is not None:
-                rows.append({
+                row = {
                     "player": name,
                     "position": rec["position"],
                     "x": pos[0],
                     "y": pos[1],
-                })
+                }
+                z, mode = self._z_mode_at(rec, t)
+                if z is not None:
+                    row["z"] = round(float(z), 3)
+                if mode is not None:
+                    row["vertical_mode"] = mode
+                rows.append(row)
         return rows
 
     def players_at(self, t: float) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -245,7 +288,7 @@ class ReplayData:
     # ── serialisation ───────────────────────────────────────────────────
 
     def to_json(self) -> Dict[str, Any]:
-        return {
+        payload = {
             "home_team": self.home_team,
             "away_team": self.away_team,
             "home_goals": self.home_goals,
@@ -257,6 +300,30 @@ class ReplayData:
             "subs": self.subs,
             "player_path": {k: _decimate_path(v) for k, v in self.player_path.items()},
         }
+        try:
+            from visual_skeleton import skeleton_enabled, pose_from_state, RIG_JOINTS
+            if skeleton_enabled():
+                poses = []
+                for f in self.frames:
+                    t = float(f.get("minute", 0)) * 60.0
+                    row = {"minute": f.get("minute"), "t": round(t, 3),
+                           "home": [], "away": []}
+                    for side in ("home", "away"):
+                        for r in f.get(side, []):
+                            state = dict(r)
+                            state.setdefault("grounded",
+                                             str(state.get("vertical_mode",
+                                                          "grounded")) == "grounded")
+                            row[side].append({
+                                "player": r.get("player"),
+                                "pose": pose_from_state(state),
+                            })
+                    poses.append(row)
+                payload["skeleton_rig"] = list(RIG_JOINTS)
+                payload["poses"] = poses
+        except Exception:
+            pass
+        return payload
 
     @classmethod
     def from_json(cls, data: Dict[str, Any]) -> "ReplayData":
@@ -319,8 +386,12 @@ def _decimate_path(path, step: float = 0.5):
         bucket = float(samp[0]) // step
         if bucket != last_bucket:
             last_bucket = bucket
-            # Drop any forensic source tag: the on-disk schema is (t, x, y).
-            out.append(tuple(samp[:3]))
+            # Drop any forensic source tag: the on-disk schema is (t, x, y)
+            # unless a player-z sample is present (Phase 1, flag on): (t,x,y,z).
+            if len(samp) >= 4 and not isinstance(samp[3], str):
+                out.append(tuple(samp[:4]))
+            else:
+                out.append(tuple(samp[:3]))
     return out
 
 
@@ -495,8 +566,43 @@ def export_interpolated(
     step: float = 1.0,
     path: str = "replay.json",
     verbose: bool = True,
+    include_poses: Optional[bool] = None,
 ) -> Dict[str, Any]:
-    """Write one interpolated world-state per ``step`` match-seconds."""
+    """Write one interpolated world-state per ``step`` match-seconds.
+
+    When ``include_poses`` is true (or ``PLOFA_VISUAL_SKELETON=1``) each player
+    row also carries a non-authoritative ``pose`` from ``visual_skeleton``.
+    """
+    if include_poses is None:
+        try:
+            from visual_skeleton import skeleton_enabled
+            include_poses = skeleton_enabled()
+        except Exception:
+            include_poses = False
+    pose_fn = None
+    rig = None
+    if include_poses:
+        from visual_skeleton import pose_from_state, RIG_JOINTS
+        pose_fn = pose_from_state
+        rig = list(RIG_JOINTS)
+
+    def _row(r: Dict[str, Any]) -> Dict[str, Any]:
+        out = {
+            "player": r["player"], "position": r["position"],
+            "x": round(r["x"], 2), "y": round(r["y"], 2),
+        }
+        if pose_fn is not None:
+            state = {
+                "x": r["x"], "y": r["y"],
+                "z": r.get("z", 0.0),
+                "vertical_mode": r.get("vertical_mode", "grounded"),
+                "grounded": r.get("vertical_mode", "grounded") == "grounded",
+            }
+            out["z"] = round(float(state["z"]), 3)
+            out["vertical_mode"] = state["vertical_mode"]
+            out["pose"] = pose_fn(state)
+        return out
+
     states = []
     t = 0.0
     while t <= replay.duration_s + 1e-9:
@@ -514,16 +620,8 @@ def export_interpolated(
             "home_stance": frame.get("home_stance", ""),
             "away_stance": frame.get("away_stance", ""),
             "ball": {"x": round(bx, 2), "y": round(by, 2)},
-            "home": [
-                {"player": r["player"], "position": r["position"],
-                 "x": round(r["x"], 2), "y": round(r["y"], 2)}
-                for r in home
-            ],
-            "away": [
-                {"player": r["player"], "position": r["position"],
-                 "x": round(r["x"], 2), "y": round(r["y"], 2)}
-                for r in away
-            ],
+            "home": [_row(r) for r in home],
+            "away": [_row(r) for r in away],
         })
         t += step
 
@@ -536,6 +634,8 @@ def export_interpolated(
         "subs": replay.subs,
         "states": states,
     }
+    if rig is not None:
+        payload["skeleton_rig"] = rig
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w") as f:
         json.dump(payload, f)
@@ -749,11 +849,16 @@ def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                    help="Export step in match-seconds (used with --export).")
     p.add_argument("--max-minutes", type=float, default=0.0,
                    help="Cap replay at this many match minutes (0 = full match).")
+    p.add_argument("--poses", action="store_true",
+                   help="Export non-authoritative visual skeleton poses "
+                        "(PLOFA_VISUAL_SKELETON=1).")
     return p.parse_args(argv)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = _parse_args(argv)
+    if getattr(args, "poses", False):
+        os.environ["PLOFA_VISUAL_SKELETON"] = "1"
 
     if args.load:
         replay = ReplayData.load(args.load)

@@ -461,6 +461,180 @@ def activity_band_index(speed_mps: float) -> int:
     return len(ACTIVITY_BAND_NAMES) - 1
 
 
+# ── PERSISTENT PLAYER Z (Phase 1, default ON) ────────────────────────────────
+# Full vertical player state is active by default. PLOFA_PLAYER_Z=0 restores the
+# legacy 2D path (same state values/defaults and same RNG draws in match flow).
+PLAYER_Z_FLAG = "PLOFA_PLAYER_Z"
+PLAYER_Z_TRUTHY = {"1", "true", "yes", "on"}
+PLAYER_Z_FALSY = {"0", "false", "no", "off", ""}
+VERTICAL_MODES = {"grounded", "jump_takeoff", "airborne", "landing", "dive", "fallen"}
+GRAVITY_MPS2 = 9.81
+
+
+def player_z_enabled() -> bool:
+    """Persistent player z/vz/grounded state enabled (default ON)."""
+    raw = os.environ.get(PLAYER_Z_FLAG)
+    if raw is None:
+        return True
+    v = raw.strip().lower()
+    if v in PLAYER_Z_FALSY:
+        return False
+    if v in PLAYER_Z_TRUTHY:
+        return True
+    return True
+
+
+def _flag_enabled(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    v = raw.strip().lower()
+    if v in PLAYER_Z_TRUTHY:
+        return True
+    if v in PLAYER_Z_FALSY:
+        return False
+    return default
+
+
+def aerial_z_enabled() -> bool:
+    # Master enables all unless subflag explicitly set.
+    if _flag_enabled("PLOFA_AERIAL_Z", default=False):
+        return True
+    return player_z_enabled() and os.environ.get("PLOFA_AERIAL_Z") is None
+
+
+def gk_z_enabled() -> bool:
+    if _flag_enabled("PLOFA_GK_Z", default=False):
+        return True
+    return player_z_enabled() and os.environ.get("PLOFA_GK_Z") is None
+
+
+def block_z_enabled() -> bool:
+    if _flag_enabled("PLOFA_BLOCK_Z", default=False):
+        return True
+    return player_z_enabled() and os.environ.get("PLOFA_BLOCK_Z") is None
+
+
+def contact_z_enabled() -> bool:
+    # Phase 3: separate gate (default ON; =0 disables).
+    return _flag_enabled("PLOFA_CONTACT_Z", default=True)
+
+
+def vertical_export_enabled() -> bool:
+    """Whether vertical state should be written to exports/snapshots."""
+    return player_z_enabled() or contact_z_enabled()
+
+
+# Brief vertical modes return to grounded after their hold time (Phase 3).
+VERTICAL_BRIEF_HOLD_S = {
+    "fallen": 2.5,
+    "landing": 0.6,
+    "dive": 1.2,
+    "jump_takeoff": 0.4,
+}
+
+
+def normalize_vertical_state(z: float = 0.0, vz: float = 0.0, grounded: bool = True,
+                             vertical_mode: str = "grounded", last_support_t: float = 0.0,
+                             *, enabled: Optional[bool] = None):
+    """Normalize vertical fields. Flag-off path is always grounded zeros."""
+    on = player_z_enabled() if enabled is None else bool(enabled)
+    if not on:
+        return 0.0, 0.0, True, "grounded", 0.0
+    z = max(0.0, float(z))
+    vz = float(vz)
+    mode = str(vertical_mode or "grounded")
+    if mode not in VERTICAL_MODES:
+        mode = "grounded"
+    grounded = bool(grounded) or z <= 1e-9
+    if grounded:
+        z = 0.0
+        vz = 0.0
+        if mode not in ("grounded", "fallen", "landing", "dive"):
+            mode = "grounded"
+    else:
+        if mode == "grounded":
+            mode = "airborne"
+    t = max(0.0, float(last_support_t))
+    return z, vz, grounded, mode, t
+
+
+def reset_vertical_state(state, *, now_s: float = 0.0, enabled: Optional[bool] = None) -> None:
+    """Force state to grounded support at current x/y (Phase 1 default)."""
+    on = player_z_enabled() if enabled is None else bool(enabled)
+    if not on:
+        state.z = 0.0
+        state.vz = 0.0
+        state.grounded = True
+        state.vertical_mode = "grounded"
+        state.last_support_t = 0.0
+        return
+    state.z = 0.0
+    state.vz = 0.0
+    state.grounded = True
+    state.vertical_mode = "grounded"
+    state.last_support_t = max(0.0, float(now_s))
+
+
+def sync_vertical_state(state, *, now_s: Optional[float] = None, enabled: Optional[bool] = None) -> None:
+    """Clamp/normalize an existing state without changing 2D fields."""
+    t = getattr(state, "last_support_t", 0.0) if now_s is None else now_s
+    z, vz, grounded, mode, t = normalize_vertical_state(
+        getattr(state, "z", 0.0), getattr(state, "vz", 0.0),
+        getattr(state, "grounded", True), getattr(state, "vertical_mode", "grounded"),
+        t, enabled=enabled)
+    state.z, state.vz, state.grounded, state.vertical_mode, state.last_support_t = z, vz, grounded, mode, t
+
+
+def set_vertical_state(state, *, z: float = 0.0, vz: float = 0.0, grounded: bool = True,
+                       vertical_mode: str = "grounded", now_s: Optional[float] = None,
+                       enabled: Optional[bool] = None) -> None:
+    """Set vertical state (Phase 2 actions). Flag-off forces grounded zeros."""
+    t = getattr(state, "last_support_t", 0.0) if now_s is None else now_s
+    z, vz, grounded, vertical_mode, t = normalize_vertical_state(
+        z, vz, grounded, vertical_mode, t, enabled=enabled)
+    state.z, state.vz, state.grounded, state.vertical_mode, state.last_support_t = (
+        z, vz, grounded, vertical_mode, t)
+
+
+def mark_contact_fall(states: dict, player_name: str, *, now_s: float = 0.0,
+                      mode: str = "fallen", enabled: Optional[bool] = None) -> None:
+    """Phase 3: mark a brief contact/fall state (flag-gated)."""
+    on = contact_z_enabled() if enabled is None else bool(enabled)
+    if not on or not player_name:
+        return
+    st = states.get(player_name)
+    if st is None:
+        return
+    # fallen is a grounded contact state (event-resolved); no z lift.
+    set_vertical_state(st, z=0.0, vz=0.0, grounded=True, vertical_mode=mode, now_s=now_s, enabled=True)
+
+
+def recover_vertical_states(states: dict, now_s: float, *,
+                            enabled: Optional[bool] = None) -> int:
+    """Return expired brief vertical modes (fallen/landing/dive) to grounded.
+
+    Clocked from ``last_support_t``; deterministic; no 2D fields touched.
+    Returns the number of states recovered.
+    """
+    on = vertical_export_enabled() if enabled is None else bool(enabled)
+    if not on:
+        return 0
+    recovered = 0
+    for st in states.values():
+        mode = str(getattr(st, "vertical_mode", "grounded") or "grounded")
+        hold = VERTICAL_BRIEF_HOLD_S.get(mode)
+        if hold is None:
+            continue
+        last = float(getattr(st, "last_support_t", 0.0) or 0.0)
+        if float(now_s) - last >= hold:
+            set_vertical_state(st, z=0.0, vz=0.0, grounded=True,
+                               vertical_mode="grounded", now_s=now_s,
+                               enabled=True)
+            recovered += 1
+    return recovered
+
+
 @dataclass
 class PlayerSpatialState:
     """
@@ -561,6 +735,16 @@ class PlayerSpatialState:
     pending_y: Optional[float] = None
     pending_ticks: int = 0
 
+    # ── PERSISTENT VERTICAL STATE (Phase 1, default ON) ────────────────
+    # Authoritative player vertical state. Grounded 2D play remains the
+    # default; z/vz become active only when the flag is on and an explicit
+    # vertical action/path uses them.
+    z: float = 0.0
+    vz: float = 0.0
+    grounded: bool = True
+    vertical_mode: str = "grounded"
+    last_support_t: float = 0.0
+
     # ── Fix 4: rate-limited home anchor ───────────────────────────
     # Authored post (stance/pattern/coach) — homes chase this, they do
     # not teleport to it.
@@ -570,6 +754,7 @@ class PlayerSpatialState:
     def __post_init__(self):
         self.current_x = self.home_x
         self.current_y = self.home_y
+        sync_vertical_state(self)
 
     @property
     def zone(self) -> Tuple[int, int]:
@@ -592,7 +777,7 @@ class PlayerSpatialState:
         self.pending_ticks = 0
         self.last_active_minute = minute
 
-    def teleport_to(self, x: float, y: float, minute: int):
+    def teleport_to(self, x: float, y: float, minute: int, now_s: Optional[float] = None):
         """Test/setup-only instant placement. Live engine code must never
         call this: it bypasses the physics integrator and is counted in the
         match's teleport telemetry. Used by tests to arrange scenarios."""
@@ -601,6 +786,7 @@ class PlayerSpatialState:
         self.pending_x = None
         self.pending_y = None
         self.last_active_minute = minute
+        reset_vertical_state(self, now_s=0.0 if now_s is None else now_s)
 
     def drift_toward_home(self, pull_strength: float = 0.35):
         """
@@ -5588,7 +5774,17 @@ class PositionEngine:
         # come from the defending team's own roster list, so we use only the
         # OPPONENTS' spatial states (self.states[].team == attacking_team).
         assignments: Dict[str, MarkAssignment] = {}
-        if attacking_team and attacking_team != team_name:
+        # Own-eyes marking layer (PLOFA_MARKING_SYSTEM): when enabled, the
+        # true-coordinate per-minute assignment yields; this block remains the
+        # ball-geometry shape backstop only.
+        _new_marking_owner = False
+        try:
+            import marking_system as _mk_mod
+            _new_marking_owner = _mk_mod.marking_enabled()
+        except Exception:
+            _new_marking_owner = False
+        if (attacking_team and attacking_team != team_name
+                and not _new_marking_owner):
             defenders = [
                 (n, s.position, s.current_x, s.current_y)
                 for n, s in self.states.items()
@@ -6106,17 +6302,24 @@ class PositionEngine:
     def snapshot(self, team_name: str) -> List[Dict]:
         """Debug/export helper: current spatial state for a whole team."""
         rows = []
+        z_on = vertical_export_enabled()
         for name in self.team_rosters.get(team_name, []):
             s = self.states.get(name)
             if not s:
                 continue
-            rows.append({
+            row = {
                 "player": name, "position": s.position,
                 "home_x": s.home_x, "home_y": s.home_y,
                 "current_x": round(s.current_x, 1), "current_y": round(s.current_y, 1),
                 "drift_from_home": round(s.distance_from_home, 1),
                 "zone": ZoneGrid.zone_name(s.current_x, s.current_y),
-            })
+            }
+            if z_on:
+                row["z"] = round(float(getattr(s, "z", 0.0)), 3)
+                row["vz"] = round(float(getattr(s, "vz", 0.0)), 3)
+                row["grounded"] = bool(getattr(s, "grounded", True))
+                row["vertical_mode"] = str(getattr(s, "vertical_mode", "grounded"))
+            rows.append(row)
         return rows
 
     def remove_player(self, team_name: str, player_name: str):
