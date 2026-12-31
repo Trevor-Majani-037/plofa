@@ -109,6 +109,10 @@ class FBRead:
     carrier_y: float
     mates: Dict[str, Tuple[str, float, float]] = field(default_factory=dict)
     opps: Dict[str, Tuple[str, float, float]] = field(default_factory=dict)
+    #: Perceived velocity cue per KNOWN opponent: (vx, vy, confidence).
+    #: Derived from the observer's own position sightings (onball_vision
+    #: motion_cue), never from engine truth; empty / zero when unavailable.
+    opp_vel: Dict[str, Tuple[float, float, float]] = field(default_factory=dict)
     ball_seen: bool = True
     ball_sigma: float = 0.0
     memory: int = 0
@@ -126,6 +130,16 @@ class FBRead:
 
     def opp_positions(self) -> List[Tuple[float, float]]:
         return [(float(x), float(y)) for (_p, x, y) in self.opps.values()]
+
+    def motion_for(self, name: str) -> Tuple[float, float, float]:
+        """Perceived motion cue (vx, vy, confidence) for a KNOWN actor."""
+        m = self.opp_vel.get(name) if self.opp_vel else None
+        if m is None:
+            return (0.0, 0.0, 0.0)
+        try:
+            return (float(m[0]), float(m[1]), float(m[2]))
+        except Exception:
+            return (0.0, 0.0, 0.0)
 
     def winger_ahead(self, fb_pos: str, attacks_right: bool) -> bool:
         my_nx = _attack_x(self.my_x, attacks_right)
@@ -277,6 +291,7 @@ def build_fb_read(
             continue
         mates_known[n] = (getattr(tm, "position", ""), float(px), float(py))
     opps_known: Dict[str, Tuple[str, float, float]] = {}
+    opps_vel: Dict[str, Tuple[float, float, float]] = {}
     for op in seen_defs:
         n = getattr(op, "name", "")
         if not n:
@@ -286,6 +301,15 @@ def build_fb_read(
         except Exception:
             continue
         opps_known[n] = (getattr(op, "position", ""), float(px), float(py))
+        # Perceived motion cue from the observer's own sighting history
+        # (onball_vision).  Never engine truth; missing cue -> zero.
+        _mvx = _mvy = _mconf = 0.0
+        try:
+            _mc = perceived_pe.motion_cue(n)
+            _mvx, _mvy, _mconf = float(_mc[0]), float(_mc[1]), float(_mc[2])
+        except Exception:
+            _mvx = _mvy = _mconf = 0.0
+        opps_vel[n] = (_mvx, _mvy, _mconf)
 
     carrier: Optional[str] = None
     cdist = 999.0
@@ -320,6 +344,7 @@ def build_fb_read(
         carrier_y=float(cyp),
         mates=mates_known,
         opps=opps_known,
+        opp_vel=opps_vel,
         ball_seen=bool(ball_seen),
         ball_sigma=float(ball_sigma),
         memory=int(meta.get("memory", 0) or 0),

@@ -991,6 +991,9 @@ class TeamProfile:
     patience: float   = 0.0             # circulate-don't-force (0..1)
     starve: float     = 0.0             # opponent-squeeze intensity (0..1)
     has_identity: bool = False           # True when a philosophy was applied
+    # Defensive marking scheme policy for the own-eyes marking layer
+    # (PLOFA_MARKING_SYSTEM): "zonal" | "man" | "hybrid" | None (style).
+    marking_scheme: Optional[str] = None
 
     def __post_init__(self):
         self._apply_style_dna()
@@ -2240,6 +2243,17 @@ class MatchEngine:
         # set-piece travel, persisting across episodes.
         self._patrol: Dict[str, float] = {}
         self._chase_state: Dict[str, Dict[str, float]] = {}
+        # Player-read shape layer (PLOFA_SHAPE_READ, default ON): per-player
+        # press-cycle memory (the gap he left). Created lazily on first use.
+        self._shape_read_state = None
+        # Own-eyes marking system (PLOFA_MARKING_SYSTEM, default ON auto): per-team
+        # claim memory + per-tick target cache. Created lazily on first use.
+        self._marking_state: Dict[str, Any] = {}
+        self._marking_claims_cache: Dict[str, Dict[str, Any]] = {}
+        self._marking_resolve_seq: Dict[str, int] = {}
+        self._marking_tick_cache: Dict[str, Dict[str, Tuple[float, float, Any]]] = {}
+        self._marking_last_defend_seq: Dict[str, int] = {}
+        self._marking_seq: int = -1
         self._minute_start_snapshot: Dict[str, Tuple[float, float]] = {}
         self._top_speed_cache: Dict[str, float] = {}
         self._minute_start_clock: float = 0.0
@@ -2377,6 +2391,14 @@ class MatchEngine:
         inside a tick, so a per-player recompute can give the two centre-backs
         different answers and hand the marker's socket to both of them.
         """
+        # The own-eyes marking layer (PLOFA_MARKING_SYSTEM) owns per-defender
+        # marking when enabled; the scripted CB striker press yields to it.
+        try:
+            import marking_system as _mk
+            if _mk.marking_enabled():
+                return {}
+        except Exception:
+            pass
         seq = self._offball_tick_seq
         if seq != self._striker_press_seq:
             self._striker_press_seq = seq
@@ -2407,6 +2429,169 @@ class MatchEngine:
                     perceived_pe=perceived_pe,
                 )
         return self._striker_press_cache[team]
+
+    def _marking_targets(
+        self, team: str, cross_team: str, ball_x: float, ball_y: float,
+        has_ball: bool,
+    ) -> Dict[str, Tuple[float, float, Any]]:
+        """Own-eyes marking targets for one team, resolved once per tick.
+
+        Each defender in ``MARKING_ROLES`` reads only what he perceives
+        (``marking_system.build_mark_read`` -> own cone + actor memory).  The
+        team clearing (``marking_system.resolve_marking``) only ever sees
+        attackers present in a defender's own read, so an unseen attacker is
+        unmarked.  Claims stay sticky between resolutions; the per-tick
+        integrator chases the cached goal-side target.  Returns
+        ``{defender_name: (target_x, target_y, MarkClaim)}``.
+        """
+        try:
+            import marking_system as _ms
+            if not _ms.marking_enabled():
+                return {}
+        except Exception:
+            return {}
+        seq = self._offball_tick_seq
+        if seq != self._marking_seq:
+            self._marking_seq = seq
+            self._marking_tick_cache = {}
+        if team in self._marking_tick_cache:
+            return self._marking_tick_cache[team]
+        result: Dict[str, Tuple[float, float, Any]] = {}
+        try:
+            state = self._marking_state.get(team)
+            if state is None:
+                state = _ms.MarkingState()
+                self._marking_state[team] = state
+            if has_ball:
+                # Our team has the ball: no defensive claim survives.
+                state.clear()
+                self._marking_claims_cache.pop(team, None)
+                self._marking_resolve_seq.pop(team, None)
+                self._marking_last_defend_seq.pop(team, None)
+                self._marking_tick_cache[team] = {}
+                return {}
+            last_def = self._marking_last_defend_seq.get(team)
+            if (last_def is not None
+                    and (seq - last_def) > _ms.STATE_RESET_TICKS):
+                # A long gap without defending ends the previous phase's
+                # hysteresis (e.g. the team was neither on the ball nor
+                # evaluated as defending for a while).
+                state.clear()
+                self._marking_claims_cache.pop(team, None)
+                self._marking_resolve_seq.pop(team, None)
+            self._marking_last_defend_seq[team] = seq
+            claims = self._marking_claims_cache.get(team)
+            last_seq = self._marking_resolve_seq.get(team, -10 ** 9)
+            _fresh = (claims is None
+                      or (seq - last_seq) >= _ms.RESOLVE_EVERY_TICKS)
+            pe = self.position_engine
+            attacks_right = pe.team_attacks_right.get(team, True)
+            own_goal_x = 0.0 if attacks_right else _ms.PITCH_X
+            now_s = float(getattr(self.state, "match_clock_s", 0.0) or 0.0)
+            players: Dict[str, Any] = {}
+            for _ap in self.active_players.get(team, ()):
+                _an = getattr(_ap, "name", "")
+                if _an:
+                    players[_an] = _ap
+            opp_players = list(self.active_players.get(cross_team, ()))
+            if _fresh:
+                try:
+                    from shape_read import read_quality as _rq_fn
+                except Exception:
+                    _rq_fn = None
+                def_reads = []
+                for _dn in pe.team_rosters.get(team, ()):
+                    _ds = pe.states.get(_dn)
+                    if _ds is None:
+                        continue
+                    _dpos = getattr(_ds, "position", "") or ""
+                    if _dpos not in _ms.MARKING_ROLES:
+                        continue
+                    _dr = _ms.build_mark_read(
+                        self, team, cross_team, _dn, _dpos,
+                        ball_x, ball_y, attacks_right, now_s, now_s / 60.0,
+                        players_by_name=players, opp_players=opp_players,
+                    )
+                    if _dr is None:
+                        continue
+                    _dp = players.get(_dn) or self._player_named(team, _dn)
+                    _rq = 0.6
+                    if _rq_fn is not None:
+                        try:
+                            _rq = float(_rq_fn(_dp, _ds))
+                        except Exception:
+                            _rq = 0.6
+                    def_reads.append(_ms.DefenderRead(
+                        name=_dn, position=_dpos, read=_dr, rq=_rq))
+                profile = (self.away_profile
+                           if team == getattr(self.config, "away_team", None)
+                           else self.home_profile)
+                scheme = _ms.scheme_for_profile(profile, _ms.marking_mode())
+                claims = _ms.resolve_marking(
+                    scheme, def_reads, own_goal_x, state=state, now_s=now_s)
+                self._marking_claims_cache[team] = claims
+                self._marking_resolve_seq[team] = seq
+            elif claims:
+                # Intermediate tick: WHO marks WHOM is fixed until the next
+                # resolution, but WHERE the goal-side spot is gets refreshed
+                # from each marker's own fresh read of HIS man (never true
+                # coordinates).  If the man has left that read, the previous
+                # believed target stands until the next resolution.
+                _out_claims: Dict[str, Any] = {}
+                for _dn, _cl in claims.items():
+                    _cl2 = _cl
+                    try:
+                        _ds = pe.states.get(_dn)
+                        if _ds is not None:
+                            _dpos = (getattr(_ds, "position", "")
+                                     or getattr(_cl, "defender_pos", ""))
+                            _dr = _ms.build_mark_read(
+                                self, team, cross_team, _dn, _dpos,
+                                ball_x, ball_y, attacks_right, now_s,
+                                now_s / 60.0, players_by_name=players,
+                                opp_players=opp_players)
+                            _entry = None
+                            if _dr is not None:
+                                _entry = (getattr(_dr, "opps", None)
+                                          or {}).get(_cl.attacker)
+                            if _entry is not None:
+                                _mv = ((getattr(_dr, "opp_vel", None) or {})
+                                       .get(_cl.attacker))
+                                if _mv is not None:
+                                    _mvx, _mvy, _mconf = (
+                                        float(_mv[0]), float(_mv[1]),
+                                        float(_mv[2]))
+                                else:
+                                    _mvx = _mvy = _mconf = 0.0
+                                _cl2 = _ms.refresh_claim(
+                                    _cl, float(_entry[1]), float(_entry[2]),
+                                    own_goal_x,
+                                    my_x=getattr(_dr, "my_x", None),
+                                    my_y=getattr(_dr, "my_y", None),
+                                    attacker_vx=_mvx,
+                                    attacker_vy=_mvy,
+                                    motion_conf=_mconf,
+                                )
+                                _ms._bump("refreshes")
+                            else:
+                                _ms._bump("refresh_missed")
+                    except Exception:
+                        _cl2 = _cl
+                    _out_claims[_dn] = _cl2
+                claims = _out_claims
+            for _dn, _cl in (claims or {}).items():
+                result[_dn] = (_cl.target_x, _cl.target_y, _cl)
+        except Exception as _mk_exc:
+            try:
+                import marking_system as _ms2
+                _ms2._MARK_PROBE["errors"] = \
+                    _ms2._MARK_PROBE.get("errors", 0) + 1
+                _ms2._MARK_PROBE["last_error"] = repr(_mk_exc)
+            except Exception:
+                pass
+            result = {}
+        self._marking_tick_cache[team] = result
+        return result
 
     def _striker_runs(
         self, team: str, ball_x: Optional[float], ball_y: Optional[float],
@@ -4064,6 +4249,7 @@ class MatchEngine:
         # (cone/range/top-k + actor memory) and ball_vision.perceive_ball.
         # The fullback never reads true opponent/teammate states here; only
         # his own body/home/stamina and what he currently sees or remembers.
+        _fb_choice = "hold"
         if (PLOFA_FB_SUPPORT_DECIDE and has_ball and pos in ("LB", "RB")
                 and not _pending_active
                 and pname != getattr(self, "_dead_ball_owner", None)):
@@ -4123,6 +4309,172 @@ class MatchEngine:
         tx = max(0.0, min(105.0, tx))
         ty = max(0.0, min(68.0, ty))
         cx, cy = st.current_x, st.current_y
+        # ΓöÇΓöÇ PLAYER-READ SHAPE DISCIPLINE (2026-12-28, default ON) ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+        # Each player holds the lane/line/touchline his role gave him, from
+        # his OWN EYES (perceived ball + perceived/remembered actors). This
+        # replaces the team smear only for the player's own shape target; the
+        # constraints below (set-piece, CB ceiling, rest defence, cover,
+        # screen, striker press) stay the engine's backstops. PLOFA_SHAPE_READ=0
+        # restores the byte-identical legacy chain.
+        _shape_recover_effort = 0.0
+        if (pos != "GK" and not _pending_active
+                and pname != getattr(self, "_dead_ball_owner", None)):
+            try:
+                from shape_read import shape_read_enabled as _sr_enabled
+                _sr_on = _sr_enabled()
+            except Exception:
+                _sr_on = False
+            if _sr_on:
+                try:
+                    from shape_read import (
+                        ShapeReadState as _SRState,
+                        build_shape_read as _sr_build,
+                        read_quality as _sr_quality,
+                        observe_press_commit as _sr_observe,
+                        press_recovery_target as _sr_recover,
+                        out_of_possession_target as _sr_drop,
+                        cb_in_possession_target as _sr_cb,
+                        fb_shape_target as _sr_fb,
+                        winger_shape_target as _sr_wg,
+                    )
+                    if (getattr(self.position_engine, "setpiece_target", None)
+                            is not None
+                            and self.position_engine.setpiece_target(pname)
+                            is not None):
+                        _sr_on = False
+                except Exception:
+                    _sr_on = False
+                if _sr_on:
+                    try:
+                        _sr_state = self._shape_read_state
+                        if _sr_state is None:
+                            _sr_state = _SRState()
+                            self._shape_read_state = _sr_state
+                        _sr_players = {}
+                        for _ap in self.active_players.get(team, ()):
+                            _an = getattr(_ap, "name", "")
+                            if _an:
+                                _sr_players[_an] = _ap
+                        _sr_opp = list(self.active_players.get(cross_team, ()))
+                        _sr_now = float(getattr(
+                            self.state, "match_clock_s", 0.0) or 0.0)
+                        _sr_read = _sr_build(
+                            self, team, cross_team, pname, pos,
+                            ball_x, ball_y, _attacks_right,
+                            _sr_now, _sr_now / 60.0,
+                            players_by_name=_sr_players,
+                            opp_players=_sr_opp,
+                        )
+                        if _sr_read is not None:
+                            _sr_pl = (_sr_players.get(pname)
+                                      or self._player_named(team, pname))
+                            _sr_rq = _sr_quality(_sr_pl, st)
+                            _sr_stam = 100.0
+                            try:
+                                if self.sub_controller is not None:
+                                    _sst = self.sub_controller.stamina.get(pname)
+                                    if _sst is not None:
+                                        _sr_stam = float(getattr(
+                                            _sst, "current_stamina", _sst))
+                            except Exception:
+                                _sr_stam = 100.0
+                            _sr_home_x = float(getattr(st, "home_x", ax))
+                            _sr_home_y = float(getattr(st, "home_y", ay))
+                            _sr_press = ((not has_ball)
+                                         and math.hypot(
+                                             _sr_read.ball_x - cx,
+                                             _sr_read.ball_y - cy)
+                                         < self._CHASE_TRIGGER)
+                            _sr_observe(
+                                _sr_state, pname, cx, cy,
+                                _sr_home_x, _sr_home_y, _sr_read,
+                                _attacks_right, pressing=_sr_press,
+                                has_ball=has_ball,
+                            )
+                            _sr_applied = None
+                            if not has_ball:
+                                _sr_rec = _sr_recover(
+                                    _sr_state, pname, cx, cy, _sr_read,
+                                    _attacks_right, _sr_rq,
+                                    player=_sr_pl, stamina_pct=_sr_stam,
+                                )
+                                if _sr_rec is not None:
+                                    tx, ty, _shape_recover_effort, _m = \
+                                        _sr_rec
+                                    _sr_applied = _m
+                                else:
+                                    _sr_d = _sr_drop(
+                                        pos, _sr_home_x, _sr_home_y,
+                                        cx, cy, _sr_read, _attacks_right,
+                                        _sr_rq,
+                                    )
+                                    if _sr_d is not None:
+                                        tx, ty, _sr_applied = _sr_d
+                            elif pos == "CB":
+                                tx, ty, _sr_applied = _sr_cb(
+                                    _sr_home_x, _sr_home_y, cx, cy,
+                                    _sr_read, _attacks_right, _sr_rq,
+                                )
+                            elif pos in ("LB", "RB"):
+                                if _fb_choice in ("hold", "show"):
+                                    tx, ty, _sr_applied = _sr_fb(
+                                        _sr_home_x, _sr_home_y, cx, cy,
+                                        _sr_read, _attacks_right, _sr_rq,
+                                    )
+                            elif pos in ("LW", "RW"):
+                                _run_mode = (
+                                    pname_run[3]
+                                    if (pname_run is not None
+                                        and len(pname_run) >= 4) else None)
+                                _sr_w = _sr_wg(
+                                    _sr_home_x, _sr_home_y, cx, cy,
+                                    _sr_read, _attacks_right, _sr_rq,
+                                    run_mode=_run_mode,
+                                )
+                                if _sr_w is not None:
+                                    tx, ty, _sr_applied = _sr_w
+                            if _sr_applied is not None:
+                                tx = max(0.0, min(105.0, tx))
+                                ty = max(0.0, min(68.0, ty))
+                    except Exception:
+                        try:
+                            import shape_read as _sr_mod
+                            _sr_mod._SHAPE_PROBE["errors"] += 1
+                        except Exception:
+                            pass
+        # ΓöÇΓöÇ OWN-EYES MARKING SYSTEM (default ON auto, owner 2026-12-29) ΓöÇΓöÇ
+        # Per-defender claims from each man's own read (cone + actor memory):
+        # only a perceived attacker can be marked; the target is goal-side of
+        # the believed man. Sits after the shape layer (so the marker's own
+        # read wins over the zonal drop) and before the constraint backstops.
+        # Set-piece marking stays with SetPieceMarkingEngine (skipped below).
+        # PLOFA_MARKING_SYSTEM=0 restores the byte-identical legacy path; unset
+        # is ON auto (owner decision 2026-12-29).
+        _mark_recover_effort = 0.0
+        _mark_claim = None
+        try:
+            import marking_system as _mk_ms
+            _mk_on = _mk_ms.marking_enabled()
+        except Exception:
+            _mk_ms = None
+            _mk_on = False
+        if _mk_on and (pos in _mk_ms.MARKING_ROLES) and (not _pending_active):
+            try:
+                if self.position_engine.setpiece_target(pname) is None:
+                    _mk_map = self._marking_targets(
+                        team, cross_team, ball_x, ball_y, has_ball)
+                    if (not has_ball) and pname in _mk_map:
+                        _mk_tx, _mk_ty, _mk_claim = _mk_map[pname]
+                        tx = max(0.0, min(105.0, float(_mk_tx)))
+                        ty = max(0.0, min(68.0, float(_mk_ty)))
+                        _mark_claim = _mk_claim
+                        _mark_recover_effort = _mk_ms.recovery_effort(
+                            _mk_claim, cx, cy)
+            except Exception:
+                try:
+                    _mk_ms._MARK_PROBE["errors"] += 1
+                except Exception:
+                    pass
         # Checkpoint 38 -- LIVE-TICK SPACING GUARD: redirect this runner's
         # target away from any teammate currently inside LIVE_SEP_MIN of him,
         # so two players never stack on the same socket during a build-up
@@ -4164,7 +4516,13 @@ class MatchEngine:
             # never returns. Applied in every phase now, exactly like rest
             # defence. Open play only -- a pending set-piece slot took the
             # branch above and is deliberately exempt.
-            if pos == "CB":
+            # A centre-back who holds an own-eyes marking claim tracks the man
+            # he has perceived: the ceiling is the unclaimed-shape backstop,
+            # not a leash on a marker (the old striker press was likewise
+            # applied after the ceiling).  Rest defence, cover and screen are
+            # in-possession constraints, so they never collide with a claim;
+            # the scripted striker press yields to the marking system entirely.
+            if pos == "CB" and _mark_claim is None:
                 tx = self.position_engine.cb_advance_clamp(tx, _attacks_right)
             if self._rest_defence_violator(team, ball_x, has_ball) == pname:
                 tx, ty = self.position_engine.rest_defence_clamp(
@@ -4210,6 +4568,7 @@ class MatchEngine:
         # Explicit precedence: skip roles/contexts owned by active role owners.
         try:
             if (self._offball_cognition_on() and has_ball
+                    and _mark_claim is None
                     and getattr(st, "pending_x", None) is None
                     and not self.position_engine.setpiece_active()):
                 _owner_active = False
@@ -4298,6 +4657,14 @@ class MatchEngine:
             # ladder covers ~20 m in a 10-15 s possession.  A pin is a run to
             # the line, the same way a box run is a run to the box.
             jog = max(jog, tgt * _position_engine.STRIKER_PIN_SPEED_FLOOR)
+        if _shape_recover_effort > 0.0:
+            # Press-cycle recovery is a run: work rate / stamina decided the
+            # commitment in the player read; the legs have to match it.
+            jog = max(jog, tgt * (0.35 + 0.55 * _shape_recover_effort))
+        if _mark_recover_effort > 0.0:
+            # A beaten / far-from-spot marker has to sprint back to his
+            # goal-side spot, not jog; the read decided how hard.
+            jog = max(jog, tgt * (0.35 + 0.55 * _mark_recover_effort))
         chasing = (not has_ball) and ball_dist < self._CHASE_TRIGGER
         cst = self._chase_state.setdefault(pname, {"p": 0.0, "t": 0.0, "allow": 0.0})
         if chasing:
@@ -5756,6 +6123,13 @@ class MatchEngine:
             self._on_ball_this_minute = set()
             self._patrol = {}
             self._chase_state = {}
+            self._shape_read_state = None
+            self._marking_state = {}
+            self._marking_claims_cache = {}
+            self._marking_resolve_seq = {}
+            self._marking_tick_cache = {}
+            self._marking_last_defend_seq = {}
+            self._marking_seq = -1
             self._team_press_g_cache = {}
             self._offball_press_cache = {}
             self._minute_start_snapshot = {}

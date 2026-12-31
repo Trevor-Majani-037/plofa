@@ -102,6 +102,14 @@ CHECK_MIN_GAP_S = 1.1
 MEMORY_MIN_S = 0.70
 MEMORY_MAX_S = 1.75
 
+#: Minimum elapsed time between sightings for a perceived motion cue.  The
+#: engine reads scenes at 10 Hz (often several times per 0.1 s tick: shape,
+#: marking refresh), so the old 0.2 s floor produced zero velocity in live
+#: play.  Repeated reads at the same clock preserve the last genuine cue
+#: instead of dividing by ~0 and wiping it.
+MIN_VEL_DT_S = 0.08
+MAX_VEL_DT_S = 3.0
+
 #: Touchline margin inside which a player looks infield first rather than out
 #: toward the crowd.
 TOUCHLINE_MARGIN_M = 16.0
@@ -506,7 +514,11 @@ def view_for_scene(
                 vx = vy = 0.0
                 if prev is not None:
                     dt = now_s - prev.seen_at_s
-                    if 0.2 <= dt <= 3.0:
+                    if 0.0 <= dt < MIN_VEL_DT_S:
+                        # Same-tick / repeated read: keep the last real cue.
+                        vx = float(getattr(prev, "vx", 0.0))
+                        vy = float(getattr(prev, "vy", 0.0))
+                    elif MIN_VEL_DT_S <= dt <= MAX_VEL_DT_S:
                         vx = (tx - prev.x) / dt
                         vy = (ty - prev.y) / dt
                 head.memory[tm_name] = _MemoryEntry(
@@ -577,7 +589,11 @@ def view_for_scene(
                 _vx = _vy = 0.0
                 if _prev is not None:
                     _dt = now_s - _prev.seen_at_s
-                    if 0.2 <= _dt <= 3.0:
+                    if 0.0 <= _dt < MIN_VEL_DT_S:
+                        # Same-tick / repeated read: keep the last real cue.
+                        _vx = float(getattr(_prev, "vx", 0.0))
+                        _vy = float(getattr(_prev, "vy", 0.0))
+                    elif MIN_VEL_DT_S <= _dt <= MAX_VEL_DT_S:
                         _vx = (ox - _prev.x) / _dt
                         _vy = (oy - _prev.y) / _dt
                 _oc = 1.0 if o_in_cone else 0.85

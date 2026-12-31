@@ -2738,3 +2738,303 @@ no new match gate for winger/striker/CM in this slice (FB perceived-read n=1
 gate recorded above). Caveat: `fullback_support.deterministic_rng` is stable
 but constant per (name, minute, salt) - deterministic, no global RNG, but
 degenerate as a probability draw until replaced by a counter/hash stream.
+
+## PLAYER-READ SHAPE DISCIPLINE (2026-12-28, default ON)
+
+The off-ball shape used to be a team smear: a home anchor compacted toward
+the true ball plus global steers (danger squeeze, pressure split, wide
+stretch). The replacement is a per-player READ of the role reference the
+player was given (lane / line / touchline), built from his OWN EYES via
+`fullback_support.build_player_read` (`perceive_offball_scene` cone + actor
+memory, `ball_vision.perceive_ball`). No true-coordinate shortcut for unseen
+men, no global RNG.
+
+Flag: `PLOFA_SHAPE_READ` is **ON by default** (owner decision 2026-12-28);
+`=0` restores the byte-identical legacy path. It sits inside
+`_offball_move_player` after the existing preference chain and BEFORE the
+constraints (set-piece slot, CB ceiling, rest defence, cover, screen, striker
+press), which stay the engine backstops.
+
+### Five behaviours (`shape_read.py`)
+
+1. **CB split / cover** (`cb_in_possession_target`): in possession the CB's
+   lane is the gap between his partner CB and same-side FB (min 9 m split),
+   not the ball. Positioning/decisions/anticipation DNA set `read_quality`; a
+   poor reader collapses toward the ball. When the partner is on the ball and
+   a PERCEIVED opponent is within 5.5 m of him, the other CB comes across as
+   cover a few metres off, level in depth (`mode="cover"`). If no FB is in
+   his read the split falls back to 2 x 9 m (`test_cb_keeps_full_split_when_
+   fullback_is_not_in_his_read`).
+2. **FB reads the CB** (`fb_shape_target`): holds the outside lane by default;
+   once the same-side CB is in the inside gap (or on the ball) and the ball is
+   ahead, he steps up at most 4 m up the line, scaled by read quality. Out of
+   possession he tucks inside the same-side CB's shoulder (10 m outside), or
+   falls back to 6 m inside the home touchline when the CB is unseen
+   (`test_fullback_with_unseen_cb_still_tucks_in_out_of_possession`).
+3. **Winger touchline** (`winger_shape_target`): default lane is the touchline
+   itself (3 m inside), not the 6 m formation home; refuses lateral drift
+   toward the ball while no `cut` / `box` / `byline` run owns him.
+4. **Out of possession** (`out_of_possession_target`): CB/LB/RB/CDM/CM drop
+   goal-side of the BELIEVED ball (2.5 m margin) and level with the back line
+   they can see; commitment is read-quality scaled, so a poor reader stays
+   short. Rest defence remains the emergency clamp for the broken case.
+5. **Press cycle** (`observe_press_commit`, `press_recovery_target`): when a
+   defender commits within chase range his gap is remembered; once the ball is
+   past his x he returns goal-side to that gap before looking for the next man,
+   with commitment from work rate, DNA stamina and live stamina (and a jog
+   floor in the movement step). State clears when his team wins the ball.
+
+### Baseline gate (n=8, one process per match, seeds 123..823)
+
+`tools/diag/_gate_shape_read.py --arm {off,on} --seed S`, summarised by
+`tools/diag/_summarize_shape_gate.py` on `brains_v9/_gate_shape_read/`
+(arms only `PLOFA_SHAPE_READ=0` vs default). Per-seed scores OFF -> ON:
+123 1-3 -> 0-2; 223 0-6 -> 1-4; 323 2-3 -> 3-3; 423 0-5 -> 2-2;
+523 2-0 -> 2-3; 623 2-4 -> 0-0; 723 0-4 -> 3-4; 823 1-3 -> 1-5.
+
+| metric (mean per match) | OFF | ON | direction |
+|---|---:|---:|---|
+| goals total | 4.500 | 4.375 | level |
+| xG total | 2.341 | **3.116** | up (away xG +0.767) |
+| shots total | 31.625 | 29.625 | mixed |
+| PASS | 872.25 | **987.50** | +115.25 (7/8 up) |
+| TURNOVER | 182.50 | 191.88 | slightly up |
+| PRESS | 451.25 | 478.13 | slightly up |
+| TACKLE_WON | 25.75 | 27.75 | slightly up |
+| INTERCEPTION | 18.13 | 14.88 | down |
+| CLEARANCE | 22.38 | 21.50 | level |
+| BLOCK | 24.00 | 19.63 | down |
+| THROW_IN | 6.13 | 4.25 | down |
+| CORNER | 5.50 | 2.38 | down |
+| SOT / SOFF | 11.25 / 15.63 | 10.88 / 14.38 | level |
+| `att_cb_split` | 9.248 | **8.026** | **-1.222, 0/8 up (worse)** |
+| `att_cb_split_ge9` | 0.462 | 0.420 | 0/8 up |
+| `att_fb_wide_frac` | 0.148 | **0.210** | 8/8 up |
+| `att_winger_wide_frac` | 0.036 | **0.103** | 8/8 up |
+| `def_goalside_frac` | 0.861 | **0.881** | 7/8 up |
+| `def_goalside_margin_frac` | 0.828 | 0.839 | up |
+| `def_depth_nx` | 27.977 | 28.866 | up |
+| `def_line_width` | 34.968 | **32.821** | -2.147, 0/8 up (narrower) |
+
+Probe totals ON across the 8 matches: reads 6,669,657; read_none 0; errors 0;
+cover_opp 1,192 and cover_fired 1,192; recover_arrived 13,190; recover_reset
+581,492; decisions cover 1,192 / goal_side 2,079,805 / hold_width 488,663 /
+recover 57,498 / split 642,007 / step_up 224,492 / touchline 330,229.
+
+### What is NOT claimed
+
+* That shape-read is a validated outcome gain. n=8: goals level, xG up on
+  average but wins/losses split (per-seed table above), shots and several
+  event volumes move both ways. It is a watched default-ON experiment by owner
+  decision, not a gate pass.
+* That the CB split is fixed. `att_cb_split` is still WORSE than legacy on
+  7-8 of 8 seeds (`att_cb_split_ge9` 0.462 -> 0.420), even though FBs and
+  wingers hold width far better. The cause is unexamined.
+* That the back line narrowing (`def_line_width` -2.15, 0/8 up) is good or
+  bad; it is a measured side-effect of FB tucking inside the CB.
+* That the constants are tuned. 9 m split, 6 m cover gap, 4 m FB step, 3 m
+  touchline lane are first cuts.
+
+Pre-existing unrelated failures confirmed on this tree:
+`tests/test_ball_vision_movement.py::test_movement_misses_true_near_ball_when_belief_is_far`
+and `::test_movement_chases_phantom_when_belief_is_near` fail because the
+test `_PE` stub lacks `SHAPE_ANCHOR_FORMATION` (match_engine.py:3503).
+
+### Files
+
+`shape_read.py` (new), `match_engine.py` (`_shape_read_state`, shape block in
+`_offball_move_player`, jog floor), `tests/test_shape_read.py` (20 tests,
+incl. default-ON flag, CB split/cover, FB lane, winger refusal/yield,
+goal-side drop, press-gap recovery, own-eyes unseen-opponent invariance),
+`tools/diag/_gate_shape_read.py`, `tools/diag/_summarize_shape_gate.py`.
+
+## OWN-EYES MARKING SYSTEM: DEFAULT ON AUTO (2026-12-29, owner decision)
+
+The marking layer is built on each defender's own read (cone + actor memory +
+ball perception via `fullback_support.build_player_read`), never true
+coordinates of unseen men, and uses no global RNG. A defender can only claim
+an opponent he currently sees or remembers; an opponent nobody sees stays
+UNMARKED, and moving an unseen opponent's true position changes nothing.
+
+Flag: `PLOFA_MARKING_SYSTEM` is **ON by default in `auto` mode** (owner decision
+2026-12-29). Unset or `=1`/`=auto` resolves the scheme per team:
+`PLOFA_MARKING_SCHEME` env override -> explicit flag scheme (`=zonal` / `=man` /
+`=hybrid`) -> `profile.marking_scheme` -> style default (`STYLE_SCHEME`) ->
+`hybrid`. `=0` / `false` / `no` / `off` / empty restores the byte-identical
+legacy path. In the gate fixture, auto gives Oxton (fluid_counter) `hybrid` and
+Natrican (attacking) `man`.
+
+### Design and wiring
+
+* `marking_system.py`: scheme resolution, `build_mark_read`, deterministic
+  clearing (`resolve_marking`) with sticky claims/hysteresis/handover, goal-side
+  target on the believed man (`goal_side_target`), intermediate refresh
+  (`refresh_claim`), recovery effort, `_MARK_PROBE`.
+* Schemes: `zonal` marks only inside the defensive third (`ZONAL_ZONE_DEPTH_M =
+  35`) and claim range (16 m); `man` persists up to `MAN_RANGE_M = 26` with
+  handover when beaten; `hybrid` = zonal base + outside-zone marks on threats
+  >= `HYBRID_THREAT_GATE = 0.42` within 48 m, capped at 2 outside marks.
+  Retention hysteresis: zonal +4 m, man +8 m, hybrid +5 m.
+* `match_engine.py`: `_marking_targets` resolves every `RESOLVE_EVERY_TICKS = 2`
+  off-ball ticks, refreshes claimed markers' targets from their own fresher read
+  on intermediate ticks (previous believed target stands on a miss). Marking
+  sits in `_offball_move_player` after the shape layer and before the
+  constraint backstops (set-piece slot exempt; `_pending_active` skipped).
+  Claimed CBs are exempt from `cb_advance_clamp` and the off-ball cognition
+  nudge; `_striker_press_targets` returns `{}` while marking is enabled.
+* `position_engine.py`: `defensive_block` skips legacy true-coordinate
+  `MarkingEngine.assign` man-walk when marking is enabled; set-piece marking
+  stays with `SetPieceMarkingEngine`.
+
+### Gate (n=4, one process per match, seeds 123/223/323/423)
+
+`tools/diag/_gate_marking_system.py` (arms `off`, `zonal`, `man`, `hybrid`);
+`brains_v9/_gate_marking/s{seed}_{arm}.json`, summarised by
+`tools/diag/_summarize_marking_gate.py`. Only `PLOFA_MARKING_SYSTEM` differed;
+fixture Oxton (home, fluid_counter) v Natrican (away, attacking), a strongly
+one-sided baseline (home xG 0.24 vs away 3.44). The gate forced one scheme for
+BOTH teams; **auto itself was not gated**.
+
+Mean per match:
+
+| metric | off | zonal | man | hybrid |
+|---|---:|---:|---:|---:|
+| score (home-away) | 1.50-2.75 | 0.75-3.75 | 1.25-3.25 | 0.00-3.25 |
+| goals total | 4.25 | 4.50 | 4.50 | 3.25 |
+| xG total | 3.683 | 2.180 | 2.015 | 2.097 |
+| xG home / away | 0.24 / 3.44 | 0.28 / 1.90 | 0.28 / 1.73 | 0.08 / 2.02 |
+| shots total | 32.25 | 28.75 | 29.50 | 25.50 |
+| possession home % | 43.95 | 46.05 | 45.03 | 43.48 |
+| PASS | 963.50 | 918.25 | 996.25 | 947.75 |
+| TURNOVER | 189.50 | 166.50 | 178.25 | 167.00 |
+| PRESS | 455.75 | 436.25 | 469.75 | 450.50 |
+| TACKLE_WON | 26.75 | 21.00 | 25.00 | 28.25 |
+| INTERCEPTION | 15.00 | 13.25 | 16.75 | 14.50 |
+| CLEARANCE | 19.50 | 20.00 | 20.50 | 22.50 |
+| FOUL_COMMITTED | 25.50 | 23.25 | 25.50 | 24.25 |
+| BLOCK | 17.00 | 20.00 | 22.00 | 16.25 |
+| THROW_IN | 3.75 | 3.25 | 4.50 | 6.50 |
+| CORNER_WON | 2.00 | 3.00 | 3.50 | 6.75 |
+| SHOT_ON_TARGET | 11.25 | 10.25 | 12.00 | 10.00 |
+| SHOT_OFF_TARGET | 16.50 | 13.25 | 12.25 | 12.25 |
+
+Per-seed scores (xG, shots):
+
+| seed | off | zonal | man | hybrid |
+|---|---|---|---|---|
+| 123 | 0-2 (3.61, 33) | 0-2 (2.42, 26) | 1-3 (1.10, 22) | 0-5 (2.18, 31) |
+| 223 | 1-4 (3.24, 26) | 1-3 (2.12, 29) | 1-3 (2.80, 32) | 0-2 (1.66, 18) |
+| 323 | 3-3 (2.20, 24) | 0-8 (2.43, 41) | 0-2 (2.48, 27) | 0-3 (2.17, 28) |
+| 423 | 2-2 (5.68, 46) | 2-2 (1.75, 19) | 3-5 (1.68, 37) | 0-3 (2.38, 25) |
+
+True-coordinate marking geometry (defending side, out of possession; nearest
+opponent census, NOT the layer's actual claim target):
+
+| metric | off | zonal | man | hybrid |
+|---|---:|---:|---:|---:|
+| nearest opponent dist (m) | 9.597 | 10.641 | 10.186 | 10.613 |
+| tight fraction (<=3 m) | 0.187 | 0.092 | 0.117 | 0.111 |
+| goal-side fraction | 0.741 | 0.706 | 0.703 | 0.708 |
+| goal-side margin (m) | 3.905 | 4.004 | 3.712 | 4.019 |
+| pair count | 5.994 | 5.850 | 6.000 | 5.957 |
+
+Mechanism health across the 12 marking-arm matches: 0 layer errors, 0
+`read_none`, 0 sampler errors. All three schemes resolve every match (mean
+resolves/match ~7.5k zonal, ~7.6k man, ~7.6k hybrid). Four-match totals:
+claims zonal 8,105 / man 17,916 / hybrid 13,381; handovers 675 / 2,344 / 896;
+refresh misses 46 / 274 / 85. Probe states (4-match totals): zonal free 23,229
+/ tight 5,448 / beaten 3,744; man 37,320 / 25,035 / 9,307; hybrid 27,375 /
+21,294 / 4,854.
+
+### What is NOT claimed
+
+* That marking improves football outcomes. xG fell 41-45% (3.683 -> 2.02-2.18)
+  and shots fell 11-21%, but goals did not fall (4.25 off -> 4.50 zonal/man,
+  3.25 hybrid); away xG fell 3.44 -> 1.73-2.02 while away goals stayed
+  3.25-3.75, so conversion against the marking schemes rose. One fixture, n=4,
+  huge seed divergence (323 zonal 0-8, 423 man 3-5). It is a watched
+  default-ON experiment by owner decision, not a validated gain.
+* That auto mode's team-specific mix is measured. The gate forced a single
+  scheme on both teams; auto (e.g. Oxton hybrid / Natrican man here) has not
+  been gated.
+* That the geometry is settled. Every scheme is farther from the nearest
+  opponent, less tight and less often goal-side than legacy by the true
+  census. Some of that is by design (zonal only claims inside its zone; the
+  claim target is not simply the nearest man), but the interaction where
+  `live_spacing_redirect` / `separated_target` still run after marking and can
+  move a claimed marker is unresolved.
+* That constants are tuned. Ranges, retention, threat gate, standoff and
+  resolution cadence are first cuts.
+
+### Files
+
+`marking_system.py` (new, default-ON auto flag), `match_engine.py`
+(`_marking_targets`, marking block / `_mark_claim` precedence, striker-press
+yield, comments), `position_engine.py` (legacy assignment skip),
+`tests/test_marking_system.py` (24 tests), `tests/test_shape_read.py`,
+`tools/diag/_gate_marking_system.py`,
+`tools/diag/_summarize_marking_gate.py`, `brains_v9/_gate_marking/` (16 gate
+JSONs).
+
+## PERCEIVED-VELOCITY MARKING TRACKING (2026-12-29, default ON)
+
+Own-eyes marking now leads the believed attacker's motion. The cue comes from
+the observer's own sighting history (`onball_vision.motion_cue` ->
+`FBRead.opp_vel` `(vx, vy, confidence)`), never engine velocity; memory recall
+decays the cue confidence by age. `marking_system` predicts the attacker's
+short-horizon point (`predicted_attacker_point`: lead = `VELOCITY_LEAD_MAX_S`
+0.50 s x confidence x (`VELOCITY_RQ_FLOOR` 0.55 + 0.45 x rq), speed clamped
+7 m/s, projected point clamped inside the pitch) and computes the goal-side
+target from that predicted point in `resolve_marking`, `refresh_claim` and
+`claim_target_for_belief`. Flag `PLOFA_MARKING_VELOCITY` defaults ON; `=0`
+restores the previous static target path. Unseen men stay unmarked (no cue,
+no claim); mirror-exact; no global RNG. `onball_vision`'s velocity sighting
+threshold moved from 0.2 s to `MIN_VEL_DT_S = 0.08` with the last genuine cue
+preserved on repeated same-tick reads (10 Hz scene reads used to measure dt~0
+and return zero velocity).
+
+One-seed directional probe (`tools/diag/_gate_marking_system.py --arm auto
+--seed 123`, one process per match, only `PLOFA_MARKING_VELOCITY` differing):
+
+| metric | velocity OFF | velocity ON |
+|---|---:|---:|
+| score | 3-3 | 1-4 |
+| shots | 5 / 41 | 4 / 32 |
+| xG | 0.18 / 4.36 | 0.48 / 2.02 |
+| mark_goalside_frac | 0.715 | **0.732** |
+| mark_goalside_m | 3.771 | **5.130** |
+| mark_nearest_dist | 10.101 | 11.311 |
+| mark_tight_frac | 0.103 | 0.095 |
+| mark_pair_count | 5.86 | 6.00 |
+| PASS | 966 | 1233 |
+| TURNOVER | 181 | 209 |
+| velocity_claims | 0 | 38444 |
+
+Mechanism health: 0 marking errors, 0 `read_none`, 0 sampler errors; claims
+resolved for man and zonal schemes. Directionally, the marker sits further
+goal-side (margin +1.36 m) and slightly less tight; the match itself diverged
+strongly, so this is a wiring/direction check, not a quality gate.
+
+### What is NOT claimed
+
+* That outcomes improve. n=1, the score flipped 3-3 -> 1-4 and shots/xG moved
+  as the matches diverged; a paired 4-seed x 2-arm gate is still owed.
+* That the constants are tuned (0.50 s max lead, 7 m/s cap, rq floor 0.55 are
+  first cuts).
+* That the ON-arm `velocity_claims` count is exact: that run was launched
+  before the zero-speed guard was added to the diagnostic counter; the target
+  math itself already returned identity for zero speed, so the outcomes are
+  valid. The counter now requires a non-zero perceived speed.
+* That every read has motion: the legacy perception fallback has no
+  `motion_cue`, so its cues are zero and the target is the static one.
+
+### Files
+
+`fullback_support.py` (`FBRead.opp_vel`, `motion_for`, motion capture in
+`build_fb_read`), `marking_system.py` (`VELOCITY_FLAG`,
+`velocity_tracking_enabled`, `predicted_attacker_point`, lead in resolve /
+refresh / belief target), `match_engine.py` (intermediate-tick refresh
+forwards the defender's perceived cue), `onball_vision.py` (`MIN_VEL_DT_S`,
+`MAX_VEL_DT_S`, repeated-read cue preservation), `tests/test_marking_system.py`
+(30 tests, 6 velocity pins), `tools/diag/_gate_marking_system.py`
+(`velocity_claims` probe).
