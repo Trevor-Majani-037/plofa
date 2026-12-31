@@ -155,11 +155,24 @@ class StandingTimeIsRecordedTests(unittest.TestCase):
         eng = MatchEngine.__new__(MatchEngine)
         eng.position_engine = PE.PositionEngine.__new__(PE.PositionEngine)
         eng.position_engine.states = {"X": st}
-        eng._sprint_state = {}
+        # Bout state lives on the PositionEngine (`_sprint_bout`), not on the
+        # MatchEngine; the fresh PE above is the clean state.
+        # Three 0.1 s ticks at 8.0 m/s book distance and sprint-band TIME ...
         for _ in range(3):
             MatchEngine._record_offball_distance(eng, "X", 0.8, 8.0, 8.0, 0.1)
         self.assertAlmostEqual(st.physics_distance_m, 2.4, places=6)
         self.assertAlmostEqual(st.physics_sprint_time_s, 0.3, places=6)
+        # ... but a 0.3 s micro-burst counts no sprint BOUT: the shared machine
+        # EMA-smooths the speed (tau 0.3 s) and requires a 1.0 s sustained
+        # window (see PositionEngine.advance_sprint_bout, pinned by
+        # tests/test_sprint_bouts.py). Time and count are different facts.
+        self.assertEqual(st.physics_sprint_count, 0.0)
+        # A sustained 2.0 s burst (20 ticks total) crosses the EMA and completes
+        # the window: exactly one bout, never one per tick.
+        for _ in range(17):
+            MatchEngine._record_offball_distance(eng, "X", 0.8, 8.0, 8.0, 0.1)
+        self.assertAlmostEqual(st.physics_distance_m, 16.0, places=6)
+        self.assertAlmostEqual(st.physics_sprint_time_s, 2.0, places=6)
         self.assertEqual(st.physics_sprint_count, 1.0)
 
     def test_the_writer_source_has_no_bare_early_return_on_moved(self):
@@ -395,14 +408,16 @@ class DeadPhaseStillStepsTheOnBallManTests(unittest.TestCase):
         calls = self._calls()
         self.assertIn("_continuous_offball_phase", calls,
                       "anchor is stale — the dead-phase call site moved")
-        self.assertIn("_offball_run", calls,
+        # The live call now sits in `_offball_run_ticks`, the loop body the
+        # `_offball_run` wrapper delegates to (extracted 2026-11).
+        self.assertIn("_offball_run_ticks", calls,
                       "anchor is stale — the live call site moved")
         self.assertTrue(all(v in (True, "flag")
                             for v in calls["_continuous_offball_phase"]),
                         "the dead phase does not step on-ball players")
         self.assertTrue(MatchEngine._DEAD_TIME_ON_BALL,
                         "the dead-phase kill switch is off")
-        self.assertTrue(all(v is None for v in calls["_offball_run"]),
+        self.assertTrue(all(v is None for v in calls["_offball_run_ticks"]),
                         "the live phase must keep excluding on-ball players")
 
 

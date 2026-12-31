@@ -23,7 +23,16 @@ FIX
 1. Accumulate `_physics_stats` across all minutes (sum counts, max top-speed).
 2. Reconcile (max) physics with the baseline instead of replacing it: the trace
    is sparse and known to UNDER-count, so it may only raise counts above the
-   calibrated baseline, never drag them below.
+   measured baseline, never drag them below.
+
+UPDATE 2026-12-31
+-----------------
+The per-position calibrated activity table (`BASE_MINUTE_ACTIVITY`) was
+removed: activity seconds are measured-only and an uncovered remainder is
+standing, never authored movement. The row fixture therefore carries the five
+measured `physics_*_time_s` bands the engine now publishes (a full-coverage
+CM minute by default). The accumulation and max-reconciliation rules are
+unchanged, so the original anti-collapse assertions still apply.
 
 This test reproduces the exact scenario and asserts the fix holds. It does NOT
 run a match, so season_stats / season_state are never touched.
@@ -42,9 +51,17 @@ def _make_player(name, position="CM", work_rate=50.0, pace=60.0):
     return SimpleNamespace(name=name, position=position, dna=dna)
 
 
+# A full-coverage measured CM minute: standing / walk / jog / run / sprint
+# seconds, summing to 60.  The analytics converts sprint seconds to bouts via
+# /6 s and running seconds via /15 s, so this yields 15 sprints and 33 runs
+# over 90 minutes -- the measured-only replacement for the old table baseline.
+_DEFAULT_BAND_S = (24.0, 21.0, 11.0, 3.0, 1.0)
+
+
 def _player_row(name, minute, *, physics_dist=0.0, physics_sprint=0.0,
                 physics_high=0.0, physics_top_speed=0.0, touches=0,
-                distance_touch=1.0, distance_drift=0.5):
+                distance_touch=1.0, distance_drift=0.5,
+                band_s=_DEFAULT_BAND_S):
     return {
         "player": name,
         "position": "CM",
@@ -56,6 +73,11 @@ def _player_row(name, minute, *, physics_dist=0.0, physics_sprint=0.0,
         "touches": touches,
         "peak_touch_jump": 0.0,
         "physics_distance_m": physics_dist,
+        "physics_standing_time_s": band_s[0],
+        "physics_walk_time_s": band_s[1],
+        "physics_jog_time_s": band_s[2],
+        "physics_running_time_s": band_s[3],
+        "physics_sprint_time_s": band_s[4],
         "physics_sprint_count": physics_sprint,
         "physics_high_speed_sprint_count": physics_high,
         "physics_top_speed_mps": physics_top_speed,
