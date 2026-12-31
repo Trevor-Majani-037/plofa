@@ -1,14 +1,19 @@
-"""Live validation of the defensive-action brain vs the heuristic table.
+"""Live validation of the defensive-action brain prior vs the DNA/read arm.
 
 Both arms run the SAME matches (same seeds, same neural on-ball XI) against
-the same opponent.  The ONLY difference is the defensive-action selector:
+the same opponent.  The ONLY difference is the defensive-action prior:
 
   * neural arm:  DefensiveActionBrain (brains_def/ACTION.json, auto-loads)
-  * heuristic arm: legacy _danger_scaled_action_weights table (the exact
-                   behaviour the baseline had before the controller existed)
+                 supplies the 4-way prior, personalised by the acting
+                 defender's DNA + own read (defensive_authority).
+  * no-brain arm: the same player-authority selector with the learned brain
+                 disabled, so DNA aptitudes + the own read are the prior.
+
+The old _danger_scaled_action_weights table was removed in the 2026-12-31
+cleanup; this is no longer a brain-vs-table comparison.
 
 Reported: score, goals conceded, shots faced, defensive event counts, and
-% of clearances/blocks/tackles/interceptions used (proves the brain is
+% of clearances/blocks/tackles/interceptions used (proves the selector is
 actually driving decisions, not silently falling back).
 """
 from __future__ import annotations

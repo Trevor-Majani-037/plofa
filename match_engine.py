@@ -462,26 +462,27 @@ def _player_learning_tap(event) -> None:
 # ─────────────────────────────────────────────
 # DEFENSIVE-ACTION CONTROLLER (DefensiveActionBrain)
 # ─────────────────────────────────────────────
-# ONE 24->32->32->4 brain picks WHICH defensive act to deploy on a contest
-# moment: tackle / interception / clearance / block.  It replaces the
-# hand-tuned _danger_scaled_action_weights table AND the hardcoded
-# "clearance" / recovery weights at the three defensive re/action sites:
+# ONE 24->32->32->4 brain supplies the situational prior over defensive acts
+# on a contest moment: tackle / interception / clearance / block.  The acting
+# defender's own DNA and read personalise that prior (see
+# defensive_authority.choose_defensive_action), and without a controller his
+# DNA aptitudes are the prior.  It replaces the removed hand-tuned
+# _danger_scaled_action_weights table at the three defensive re/action sites:
 #   * open-play contest      (DefensiveChain dispatch, _simulate_minute)
 #   * direct clearance       (ball dead inside our defensive third)
 #   * defensive recovery     (deep block after a turnover)
-# Default: auto-load brains_def/ACTION.json on first use; disabled ->
-# the heuristic selection acts as the baseline.  A PHYSICS safety grip stays:
-# clearance/block far from our goal is refused (a "clearance" 60 m from your
-# own line is just a turnover) -- feasibility is also a sensor (s[19]) so the
-# net learns to stay out of that zone on its own.
+# Default: auto-load brains_def/ACTION.json on first use.  A PHYSICS safety
+# grip stays: clearance/block far from our goal is refused (a "clearance"
+# 60 m from your own line is just a turnover) -- feasibility is also a sensor
+# (s[19]) so the net learns to stay out of that zone on its own.
 _DEF_ACTION_BRAIN = None           # shared DefensiveActionBrain or None
 _DEF_ACTION_AUTO = True            # auto-load BRAINS_DEF_DIR/ACTION.json
 _DEF_ACTION_DIR = "brains_def"     # per-project controller directory
 _DEF_ACTION_LOADED = False
 _DEF_ACTION_SENSOR_IMPORT = None   # cached extract_defensive_sensors callable
 _DEF_ACTION_FEASIBLE = {           # physics gate zones (ball near OUR goal)
-    True: lambda cx: cx > 35.0,    # attacks_right: our goal is x=0
-    False: lambda cx: cx < 70.0,   # attacks_left : our goal is x=105
+    True: lambda cx: cx > 35.0,    # attacking team attacks right: our goal x=105
+    False: lambda cx: cx < 70.0,   # attacking team attacks left : our goal x=0
 }
 
 
@@ -552,6 +553,15 @@ def _def_ownership_on() -> bool:
         return False
 
 
+def _def_authority_on() -> bool:
+    """PLOFA_DEF_AUTHORITY gate (default ON), read lazily."""
+    try:
+        import defensive_authority as _da
+        return _da.authority_enabled()
+    except Exception:
+        return True
+
+
 def _def_action_choice(engine: Any, defending_team: str, attacking_team: str,
                        danger_level: float, ctx_x: float, ctx_y: float,
                        ball_aerial: bool, opponent_distance: Optional[float],
@@ -560,34 +570,49 @@ def _def_action_choice(engine: Any, defending_team: str, attacking_team: str,
                        fallback: Optional[str] = None,
                        site: str = "contest",
                        owner_name: Optional[str] = None,
-                       perception_mult: float = 1.0) -> str:
+                       perception_mult: float = 1.0,
+                       read: Any = None) -> str:
     """Pick the defensive action type for a contest moment.
 
-    Neural brain engaged -> softmax argmax over
-    [tackle, interception, clearance, block].  Otherwise -> the heuristic
-    _danger_scaled_action_weights table (or ``fallback`` for the legacy
-    hardcoded sites).  A PHYSICS grip refuses clearance/block far from our
-    goal (feasibility); if refused, the pick narrows to tackle/interception.
-    ``site`` labels the call origin ("contest", "direct_clearance",
-    "recovery") for collector probes -- not a decision input.
+    The ACTING DEFENDER owns the choice: his own DNA aptitude for tackle /
+    interception / clearance / block, weighted by what he himself reads
+    (perceived danger, certainty, panic, aerial ball) and by the physical
+    feasibility gate (clearance/block are not offered far from our goal).
+    When a learned DefensiveActionBrain is loaded its 4-way distribution is
+    the situational prior which his DNA and read personalise; without one
+    the DNA aptitudes are the prior.  ``site`` labels the call origin for
+    probes -- not a decision input.
 
-    With PLOFA_DEF_OWNERSHIP=1 the acting OWNER's DNA multiplies the prior
-    (learned brain probabilities when loaded, else the danger weights) and
-    the act is sampled for that actor; with PLOFA_DEF_CONTAIN=1 the owner may
-    instead choose to contain/jockey on a tackle or interception decision at
-    an allowed site.  Gate off -> the legacy path is byte-identical.
+    With PLOFA_DEF_OWNERSHIP=1 the named deterministic OWNER is the actor and
+    PLOFA_DEF_CONTAIN=1 lets him choose to contain/jockey on a tackle or
+    interception decision at an allowed site.  PLOFA_DEF_AUTHORITY=0 restores
+    the controller-only / fallback path.
     """
     _ensure_def_action_loaded()
     feasible_fn = _DEF_ACTION_FEASIBLE.get(bool(attacks_right))
     feasible = True
     if ctx_x is not None and feasible_fn is not None:
         feasible = feasible_fn(ctx_x)
-    # clamp to goal-side region so the physics gate makes real sense
-    own_goal_x = 105.0 if not attacks_right else 0.0
-    proj = abs(ctx_x - own_goal_x) / 105.0 if ctx_x is not None else 1.0
 
-    action = None
+    _auth_on = _def_authority_on()
+    _own_on = _def_ownership_on()
+
+    # Resolve the man who is making this choice (named owner, else the
+    # defender whose own read produced the perceived danger).
+    actor = None
+    if _auth_on or _own_on:
+        try:
+            import defensive_ownership as _do
+            actor_name = owner_name
+            if not actor_name and read is not None:
+                actor_name = getattr(read, "name", None)
+            actor = _do.resolve_actor(
+                engine, defending_team, ctx_x, ctx_y, owner_name=actor_name)
+        except Exception:
+            actor = None
+
     sens = None
+    base = None
     brain = _DEF_ACTION_BRAIN
     if brain is not None:
         try:
@@ -595,58 +620,61 @@ def _def_action_choice(engine: Any, defending_team: str, attacking_team: str,
                 engine, defending_team, attacking_team,
                 ball_x, ball_y, danger_level, ball_aerial,
                 ctx_x, ctx_y, opponent_distance or 0.0, press_occurred)
-            action = brain.predict(sens)
+            try:
+                probs = brain.forward(sens)
+                if len(probs) == 4:
+                    base = [float(p) for p in probs]
+            except Exception:
+                base = None
         except Exception:
-            action = None
-    if _def_ownership_on():
+            sens = None
+            base = None
+
+    if _own_on:
         try:
             import defensive_ownership as _do
-            actor = _do.resolve_actor(
-                engine, defending_team, ctx_x, ctx_y,
-                owner_name=owner_name)
             if actor is not None:
-                base = None
-                if brain is not None and sens is not None:
-                    try:
-                        probs = brain.forward(sens)
-                        base = [float(p) for p in probs]
-                    except Exception:
-                        base = None
-                if base is None or len(base) != 4:
+                if base is None:
                     if fallback in _do.ACTION_NAMES:
                         base = [0.0, 0.0, 0.0, 0.0]
                         base[_do.ACTION_NAMES.index(fallback)] = 1.0
                     else:
-                        base = _danger_scaled_action_weights_static(danger_level)
+                        base = [0.25] * 4
                 return _do.choose_actor_action(
                     engine, defending_team, actor, danger_level, feasible,
                     base, perception_mult=perception_mult, site=site)
         except Exception:
             pass
+
+    if _auth_on:
+        try:
+            import defensive_authority as _da
+            action, _md = _da.choose_defensive_action(
+                actor, read=read, danger=danger_level,
+                perception_mult=perception_mult, ball_aerial=ball_aerial,
+                feasible=feasible, base=base, site=site)
+            return action
+        except Exception:
+            pass
+
+    # Authority explicitly disabled: keep the pre-authority controller path
+    # (deterministic brain argmax) and the site's material fallback.  With
+    # neither, draw uniformly (the hand-tuned danger table is gone).
+    action = None
+    if brain is not None and sens is not None:
+        try:
+            action = brain.predict(sens)
+        except Exception:
+            action = None
     if action is None:
         if fallback is not None:
             action = fallback
         else:
-            action = random.choices(
-                ["tackle", "interception", "clearance", "block"],
-                weights=_danger_scaled_action_weights_static(danger_level),
-            )[0]
-
+            action = random.choice(
+                ["tackle", "interception", "clearance", "block"])
     if action in ("clearance", "block") and not feasible:
         action = "tackle" if random.random() < 0.6 else "interception"
     return action
-
-
-# module-level mirror of MatchEngine._danger_scaled_action_weights so the
-# controller hook can fall back without an engine instance.
-def _danger_scaled_action_weights_static(danger: float) -> List[float]:
-    if danger >= 85:
-        return [0.15, 0.08, 0.48, 0.29]
-    if danger >= 60:
-        return [0.20, 0.12, 0.44, 0.24]
-    if danger >= 30:
-        return [0.28, 0.25, 0.27, 0.20]
-    return [0.32, 0.28, 0.22, 0.18]
 
 
 # Dedicated RNG for cosmetic, non-football randomness (e.g. how long a
@@ -1586,7 +1614,7 @@ class MomentumEngine:
         already fully priced in. This prevents the momentum snowball from permanently
         locking out the losing team's attacking numbers.
         """
-        shift = random.uniform(18, 30)   # Big momentum swing
+        shift = 24.0   # Deterministic goal swing (no random magnitude)
         if scoring_team == home_team:
             current = state.momentum
             # Diminishing returns when already dominating
@@ -1607,7 +1635,7 @@ class MomentumEngine:
     @staticmethod
     def after_red_card(state: MatchState, carded_team: str, home_team: str) -> float:
         """Red card is a massive momentum shift."""
-        shift = random.uniform(25, 40)
+        shift = 32.5
         if carded_team == home_team:
             return max(-100, state.momentum - shift)
         else:
@@ -1616,7 +1644,7 @@ class MomentumEngine:
     @staticmethod
     def after_save(state: MatchState, saving_team: str, home_team: str) -> float:
         """Big saves shift momentum toward the saving team."""
-        shift = random.uniform(5, 12)
+        shift = 8.5
         if saving_team == home_team:
             return min(100, state.momentum + shift)
         else:
@@ -1874,10 +1902,6 @@ class XGEngine:
                 base *= 0.41
             elif sdist >= 17.0:
                 base *= 0.57
-
-        # Small random variation (+/-5% instead of +/-10%) -- keeps xG realistic
-        noise = random.uniform(0.95, 1.05)
-        base *= noise
 
         return round(min(base, 0.99), 4)
 
@@ -3297,7 +3321,7 @@ class MatchEngine:
     _CHASE_LETOFF = 6.0      # burst decay factor per second once spent
     _CHASE_BURST_T = 2.7     # max seconds a burst is fully sustained
     _CHASE_RESUSTAIN = 6.0    # ball this close -> re-trigger a fresh burst
-    _CHASE_EFFORT = 0.95      # burst peak as fraction of player top speed
+    _CHASE_EFFORT = 1.0       # burst peak: full top speed (realistic max sprint)
 
     # Ball-path fluidity: a chain whose ball starts farther than this from
     # where the last one ended (a restart re-spot, a set-piece placement) is
@@ -3443,6 +3467,7 @@ class MatchEngine:
         # the same timestamps (the run-in walks him 42 m; the clock-advance
         # sample says he is already there).
         frozen = getattr(self, "_frozen_players", None) or {}
+        z_on = _position_engine.vertical_export_enabled()
         for team in (home, away):
             for name in self.position_engine.team_rosters.get(team, []):
                 _fw = frozen.get(name)
@@ -3453,12 +3478,13 @@ class MatchEngine:
                     continue
                 if name not in pt:
                     pt[name] = team
+                z = st.z if z_on else None
                 self._append_player_sample(name, t,
-                                           st.current_x, st.current_y)
+                                           st.current_x, st.current_y, z=z)
 
     def _append_player_sample(self, name: str, t: float,
                               x: float, y: float,
-                              src: str = "tick") -> None:
+                              src: str = "tick", z: Optional[float] = None) -> None:
         """One player sample, always in time order.
 
         The replay's interpolators (`np.interp`, `searchsorted`) require an
@@ -3473,6 +3499,8 @@ class MatchEngine:
             lst = []
             self.state.player_path[name] = lst
         row = (round(float(t), 2), round(float(x), 1), round(float(y), 1))
+        if z is not None and _position_engine.vertical_export_enabled():
+            row = row + (round(float(z), 3),)
         import os as _os
         if _os.environ.get("PLOFA_TRACE_JUMPS"):
             row = row + (str(src),)
@@ -3484,7 +3512,12 @@ class MatchEngine:
     def _record_setpiece_tick(self, name: str, t: float,
                               x: float, y: float) -> None:
         """Recorder hook for a synchronous set-piece run-in (Fix 11)."""
-        self._append_player_sample(name, t, x, y, src="setpiece")
+        z = None
+        if _position_engine.vertical_export_enabled() and self.position_engine is not None:
+            st = self.position_engine.states.get(name)
+            if st is not None:
+                z = st.z
+        self._append_player_sample(name, t, x, y, src="setpiece", z=z)
 
     def _record_offball_distance(self, name: str, moved: float,
                                  speed: float, top: float,
@@ -3610,22 +3643,40 @@ class MatchEngine:
         # unserved forever; now a keeper sprints to his pending socket at
         # top speed like any outfield man, then rejoins the shape loop.
         if getattr(st, "position", "") == "GK":
-            if getattr(st, "pending_x", None) is None:
-                return
             _gcx, _gcy = st.current_x, st.current_y
-            _gdx, _gdy = st.pending_x - _gcx, st.pending_y - _gcy
-            _gd = math.hypot(_gdx, _gdy)
-            if _gd <= 2.0:
-                st.pending_x = None; st.pending_y = None
+            if getattr(st, "pending_x", None) is not None:
+                _gdx, _gdy = st.pending_x - _gcx, st.pending_y - _gcy
+                _gd = math.hypot(_gdx, _gdy)
+                if _gd <= 2.0:
+                    st.pending_x = None; st.pending_y = None
+                else:
+                    _gtgt = self._top_speed_cache.get(pname, 7.0)
+                    _gstep = min(_gtgt * DT, _gd)
+                    st.current_x = _gcx + _gdx / _gd * _gstep
+                    st.current_y = _gcy + _gdy / _gd * _gstep
+                    self._record_offball_distance(pname, _gstep, _gtgt, _gtgt, DT)
+                    st.pending_ticks += 1
+                    if st.pending_ticks > 600:
+                        st.pending_x = None; st.pending_y = None
                 return
-            _gtgt = self._top_speed_cache.get(pname, 7.0)
-            _gstep = min(_gtgt * DT, _gd)
-            st.current_x = _gcx + _gdx / _gd * _gstep
-            st.current_y = _gcy + _gdy / _gd * _gstep
-            self._record_offball_distance(pname, _gstep, _gtgt, _gtgt, DT)
-            st.pending_ticks += 1
-            if st.pending_ticks > 600:
-                st.pending_x = None; st.pending_y = None
+            # No pending touch target: keep GK active with measured positioning.
+            # Small goal-line/box adjustments follow the anchor and ball line,
+            # so distance/time are physically measured (not templated).
+            _gtx, _gty = float(getattr(st, "home_x", _gcx)), float(getattr(st, "home_y", _gcy))
+            # modest lateral/forward adjustment toward ball line
+            _gtx += max(-3.0, min(3.0, (ball_x - _gtx) * 0.05))
+            _gty += max(-2.0, min(2.0, (ball_y - _gty) * 0.08))
+            _gdx, _gdy = _gtx - _gcx, _gty - _gcy
+            _gd = math.hypot(_gdx, _gdy)
+            if _gd > 0.5:
+                _gspeed = min(2.0, max(0.4, _gd * 0.6))
+                _gstep = min(_gspeed * DT, _gd)
+                st.current_x = _gcx + _gdx / _gd * _gstep
+                st.current_y = _gcy + _gdy / _gd * _gstep
+                self._record_offball_distance(pname, _gstep, _gspeed, _gspeed, DT)
+            else:
+                # still active/measured time, no displacement
+                self._record_offball_distance(pname, 0.0, 0.0, 0.0, DT)
             return
         # Fix 8: an ON-BALL man is only skipped when he has nowhere to be.
         # The live window used to freeze him for the whole minute, and since
@@ -4309,7 +4360,7 @@ class MatchEngine:
         tx = max(0.0, min(105.0, tx))
         ty = max(0.0, min(68.0, ty))
         cx, cy = st.current_x, st.current_y
-        # ΓöÇΓöÇ PLAYER-READ SHAPE DISCIPLINE (2026-12-28, default ON) ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+        # ── PLAYER-READ SHAPE DISCIPLINE (2026-12-28, default ON) ──────
         # Each player holds the lane/line/touchline his role gave him, from
         # his OWN EYES (perceived ball + perceived/remembered actors). This
         # replaces the team smear only for the player's own shape target; the
@@ -4442,7 +4493,7 @@ class MatchEngine:
                             _sr_mod._SHAPE_PROBE["errors"] += 1
                         except Exception:
                             pass
-        # ΓöÇΓöÇ OWN-EYES MARKING SYSTEM (default ON auto, owner 2026-12-29) ΓöÇΓöÇ
+        # ── OWN-EYES MARKING SYSTEM (default ON auto, owner 2026-12-29) ──
         # Per-defender claims from each man's own read (cone + actor memory):
         # only a perceived attacker can be marked; the target is goal-side of
         # the believed man. Sits after the shape layer (so the marker's own
@@ -4630,6 +4681,7 @@ class MatchEngine:
         involved = abs(bx - self._minute_start_snapshot.get(pname, (cx, cy))[0]) < 30.0
         if not involved:
             jog = jog * 0.30
+        _dist_to_target = math.hypot(tx - cx, ty - cy)
         if _box_run:
             # A box run is a RUN. The generic ladder trots at the role jog
             # speed (~1.8 m/s) and the far-side involvement gate cuts that to
@@ -4638,25 +4690,33 @@ class MatchEngine:
             # and a median standing x of 53.8 while the ball was wide in the
             # attacking half. Attacking the penalty area is the one off-ball
             # action that is a sprint, so it gets a run-speed floor.
-            jog = max(jog, tgt * 0.72)
+            # Only force the run while far from the target; once close,
+            # normal speed avoids continuous sprinting.
+            if _dist_to_target > 6.0:
+                jog = max(jog, tgt * 0.72)
         if _transition_run:
             # A transition recovery is also a run (see the module constant):
             # the winger is short of the final third while the attack has
             # already moved beyond him, and the jog ladder would need 18-60 s
             # to cover a recovery the possession finishes in 10-15 s.
-            jog = max(jog, tgt * TRANSITION_RUN_FLOOR)
+            if _dist_to_target > 6.0:
+                jog = max(jog, tgt * TRANSITION_RUN_FLOOR)
         if _ladder_run:
             # Holding a ladder band is a run, not a drift: the chain exists so
             # the near forward option is ARRIVED at when the carrier looks up.
             # Same floor as the box run, which is the pattern this copies.
-            jog = max(jog, tgt * _position_engine.LADDER_SPEED_FLOOR)
+            if _dist_to_target > 6.0:
+                jog = max(jog, tgt * _position_engine.LADDER_SPEED_FLOOR)
         if _striker_pinned:
             # The pin target is only useful if the striker ARRIVES at it.
             # Measured with the target floor alone: it bound on 37 % of ST
             # ticks, but the median standing x stayed 54.5 m because the jog
             # ladder covers ~20 m in a 10-15 s possession.  A pin is a run to
             # the line, the same way a box run is a run to the box.
-            jog = max(jog, tgt * _position_engine.STRIKER_PIN_SPEED_FLOOR)
+            # Only force the run while far from the pin target; once close,
+            # normal speed avoids sprinting for the whole in-possession phase.
+            if _dist_to_target > 6.0:
+                jog = max(jog, tgt * _position_engine.STRIKER_PIN_SPEED_FLOOR)
         if _shape_recover_effort > 0.0:
             # Press-cycle recovery is a run: work rate / stamina decided the
             # commitment in the player read; the legs have to match it.
@@ -5292,8 +5352,13 @@ class MatchEngine:
         """The per-tick body of `_offball_run` (split out so the frozen-window
         bookkeeping can be released in a `finally`)."""
         ball_x, ball_y = self.state.last_ball_x, self.state.last_ball_y
+        _recover_vert = (_position_engine.player_z_enabled()
+                         or _position_engine.contact_z_enabled())
         for i in range(ticks):
             _tick_t = t0 + (i + 1) * DT
+            if _recover_vert:
+                _position_engine.recover_vertical_states(
+                    self.position_engine.states, _tick_t)
             # Spend the set-piece window as the integrated time actually
             # elapses, so `setpiece_target()` stays live for every one of the
             # `ticks` steps it was opened for and closes on the last one.
@@ -5489,9 +5554,14 @@ class MatchEngine:
                         _ost.pending_y = ball_y
                         _ost.pending_ticks = 0
 
+        _recover_vert = (_position_engine.player_z_enabled()
+                         or _position_engine.contact_z_enabled())
         for ti in range(ticks):
             ball_x = self.state.last_ball_x
             ball_y = self.state.last_ball_y
+            if _recover_vert:
+                _position_engine.recover_vertical_states(
+                    self.position_engine.states, self.state.match_clock_s + DT)
             self._offball_tick_seq += 1
             for team in (home, away):
                 has_ball = (team == home) == home_has_ball
@@ -5667,7 +5737,9 @@ class MatchEngine:
         # believed danger still steers the act.
         _urgency = self._attempt_danger(defending_team, danger)
         prob = 0.55 + min(0.25, _urgency / 400.0)
-        if random.random() >= prob:
+        if not self._recovery_commit(
+                defending_team, sx, sy, _read, def_players, minute,
+                mode="race", legacy_prob=prob):
             return False
         return self._defensive_act_at(
             minute, attacking_team, defending_team,
@@ -5943,12 +6015,18 @@ class MatchEngine:
             if minute == 1 and not self.state.pending_kickoff_for:
                 self.state.pending_kickoff_for = self.state.first_half_kickoff_team
             if minute == 46 and self.state.pending_second_half_kickoff:
-                second_half_team = (
-                    self.config.home_team if random.random() < 0.5
-                    else self.config.away_team
-                )
+                # Laws of the game: the team that did NOT kick off the first
+                # half kicks off the second.  State-derived, not a fresh coin.
+                if self.state.first_half_kickoff_team == self.config.home_team:
+                    second_half_team = self.config.away_team
+                else:
+                    second_half_team = self.config.home_team
                 self.state.pending_kickoff_for = second_half_team
                 self.state.pending_second_half_kickoff = False
+
+            # ── TOUCHLINE MANAGER / BENCH STAFF (opt-in, default OFF) ──
+            # Runs even when no sub_controller is wired (e.g. isolated harnesses).
+            self._maybe_apply_touchline_manager(minute)
 
             # ── SUBSTITUTION CHECK (before the minute plays out) ──
             if self.sub_controller is not None:
@@ -6141,7 +6219,7 @@ class MatchEngine:
                     for _p in _pls:
                         _pace = float(getattr(getattr(getattr(_p, "dna", None),
                                                      "physical", None), "pace", 60.0))
-                        self._top_speed_cache[_p.name] = 5.0 + _pace * 0.042
+                        self._top_speed_cache[_p.name] = 5.0 + _pace * 0.052
                 # Hand the SAME speeds to the run tracker, so its jump guard
                 # uses the integrator's real limit. Without this the tracker
                 # has no way to tell a 99 m possession-episode position sync
@@ -6278,7 +6356,7 @@ class MatchEngine:
                 side = "home" if team == self.config.home_team else "away"
                 for r in self.position_engine.snapshot(team):
                     activity = self.position_engine.pop_minute_activity(r["player"])
-                    frame[side].append({
+                    row = {
                         "player": r["player"],
                         "position": r["position"],
                         "x": r["current_x"],
@@ -6297,7 +6375,13 @@ class MatchEngine:
                         "physics_sprint_count": activity.get("physics_sprint_count", 0.0),
                         "physics_high_speed_sprint_count": activity.get("physics_high_speed_sprint_count", 0.0),
                         "physics_top_speed_mps": activity.get("physics_top_speed_mps", 0.0),
-                    })
+                    }
+                    if _position_engine.vertical_export_enabled():
+                        row["z"] = r.get("z", 0.0)
+                        row["vz"] = r.get("vz", 0.0)
+                        row["grounded"] = r.get("grounded", True)
+                        row["vertical_mode"] = r.get("vertical_mode", "grounded")
+                    frame[side].append(row)
             self.position_log.append(frame)
 
             # ── MOMENTUM DECAY ─────────────────────────────────────
@@ -6314,6 +6398,7 @@ class MatchEngine:
         # First 90 minutes
         for minute in range(1, 91):
             _run_minute(minute)
+            self._maybe_apply_touchline_manager(minute)
 
             # ── HALF-TIME RECOVERY (minute 45) ──────────────────────
             # In real football the 15-minute half-time break does not fully
@@ -6360,6 +6445,17 @@ class MatchEngine:
         # consume) is moot: the match is over. Clear it so no dangling carry
         # leaks past full-time.
         self.state.possession_winner = ""
+
+        # Persist touchline staff notebook/careers (default ON; set PLOFA_MANAGER_TOUCHLINE=0 to disable).
+        if os.environ.get("PLOFA_MANAGER_TOUCHLINE", "1") == "1" and hasattr(self, "_touchline_benches"):
+            try:
+                from coaching_staff import persist_staff_bench
+                for _bench in (self._touchline_benches or {}).values():
+                    for _m in getattr(_bench, "members", []):
+                        _m.career_matches += 1
+                    persist_staff_bench(_bench)
+            except Exception:
+                pass
 
         # Final whistle -- set minutes for everyone still on pitch.
         # Extra time counts towards minutes played, so a player who survives to
@@ -6599,6 +6695,35 @@ class MatchEngine:
         if player_off_obj is None or player_on_obj is None:
             return
 
+        # Bench watcher mental readiness/carryover (watching with eyes+memory, not playing).
+        try:
+            watchers = (getattr(self, "_bench_watchers", {}) or {}).get(team, [])
+            w = next((x for x in watchers if getattr(x, "name", "") == name_on), None)
+            if w is not None:
+                from bench_watchers import build_entry_carryover
+                carry = build_entry_carryover(w, minute)
+                carry["sub_in_minute"] = int(minute)
+                player_on_obj._bench_watch_readiness = carry.get("mental_readiness", 0.45)
+                player_on_obj._bench_watch_notes = carry.get("notes_count", 0)
+                player_on_obj._bench_watch_carryover = carry
+                player_on_obj.sub_in_minute = minute
+                # Small bounded entry boost: mentally ready subs start a bit sharper.
+                if self.sub_controller is not None and hasattr(self.sub_controller, "stamina"):
+                    st = self.sub_controller.stamina.get(name_on)
+                    if st is not None and hasattr(st, "current_stamina"):
+                        bonus = max(0.0, min(2.5, (float(carry.get("mental_readiness", 0.45)) - 0.45) * 6.0))
+                        st.current_stamina = min(100.0, float(st.current_stamina) + bonus)
+                # Bench/staff briefing note (staff pointing + watcher memory).
+                try:
+                    bench = (getattr(self, "_touchline_benches", {}) or {}).get(team)
+                    if bench is not None and getattr(w, "notes", None):
+                        top = w.notes[-1]
+                        bench.notebook.add(minute, f"Sub in {name_on}: watched '{top.topic}' before entry.", source="BENCH_WATCH", importance=0.45)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
         # ── ONE KEEPER ON THE PITCH ─────────────────────────────────────
         # The picking layer refuses to send a keeper on for an outfielder
         # (squad_manager._ranked_bench), but a late forced change can still
@@ -6638,6 +6763,18 @@ class MatchEngine:
             # sub_in_minute alone does NOT mean the player came on,
             # so final-whistle minutes must key off this flag.
             player_on_obj._entered_pitch = True
+
+        # Mark outgoing player off-pitch and stop tracking them. The movement
+        # and run-sampling loops iterate position_engine.team_rosters, so
+        # leaving a subbed-off player there keeps accumulating distance, runs
+        # and activity seconds for the rest of the match (measured: a starter
+        # subbed off at 20' accumulated 98 minutes of activity).
+        if player_off_obj is not None:
+            player_off_obj._subbed_off = True
+        if self.position_engine is not None:
+            roster = self.position_engine.team_rosters.get(team)
+            if roster and name_off in roster:
+                roster.remove(name_off)
 
         # Set minutes
         if hasattr(player_off_obj, "dna"):
@@ -6705,6 +6842,7 @@ class MatchEngine:
             )
 
         # Emit substitution event
+        carry = getattr(player_on_obj, "_bench_watch_carryover", None)
         sub_event = MatchEvent(
             minute=minute,
             second=0,
@@ -6721,6 +6859,8 @@ class MatchEngine:
                 "freshness": sub.get("freshness", 1.0),
                 "stamina_at_exit": sub.get("stamina_at_exit", 0),
                 "location_source": loc_source,
+                "bench_watch_readiness": getattr(player_on_obj, "_bench_watch_readiness", None),
+                "bench_watch_cues": list((carry or {}).get("cues", {}).keys()) if isinstance(carry, dict) else [],
             }
         )
         if inj_event is not None:
@@ -6840,6 +6980,188 @@ class MatchEngine:
         return self.physics.resolve_pass(start, end, kind=kind,
                                          intended=intended, names=names)
 
+    def _maybe_apply_touchline_manager(self, minute: int) -> None:
+        """Touchline manager control (default ON).
+
+        Gated by PLOFA_MANAGER_TOUCHLINE (default 1; set =0 to disable).
+        Reads the game through manager_perception (coarse/delayed, no internals)
+        and applies manager instructions to tactical profile + substitution urgency.
+        """
+        if os.environ.get("PLOFA_MANAGER_TOUCHLINE", "1") != "1":
+            return
+        try:
+            from touchline_manager import touchline_instructions
+        except Exception:
+            return
+
+        if not hasattr(self.state, "touchline_instructions"):
+            self.state.touchline_instructions = {}
+        if not hasattr(self.state, "touchline_history"):
+            self.state.touchline_history = []
+        if not hasattr(self, "_touchline_benches"):
+            self._touchline_benches = {}
+            try:
+                from coaching_staff import get_or_create_staff_bench
+                for _t, _m in ((self.config.home_team, getattr(self, "home_manager", None)), (self.config.away_team, getattr(self, "away_manager", None))):
+                    name = getattr(_m, "name", "Head Coach") if _m is not None else "Head Coach"
+                    self._touchline_benches[_t] = get_or_create_staff_bench(_t, manager_name=str(name))
+            except Exception:
+                self._touchline_benches = {}
+
+        for team_name, profile, manager in (
+            (self.config.home_team, self.home_profile, getattr(self, "home_manager", None)),
+            (self.config.away_team, self.away_profile, getattr(self, "away_manager", None)),
+        ):
+            try:
+                inst = touchline_instructions(self, team_name, brain=None, mind=getattr(manager, "mind", None))
+            except Exception:
+                continue
+
+            # Bench staff reads (analysts/software/medical) -> coach decides.
+            bench_decision = None
+            bench = (getattr(self, "_touchline_benches", {}) or {}).get(team_name)
+            if bench is not None:
+                try:
+                    from coaching_staff import bench_update
+                    b = bench_update(self, team_name, bench)
+                    bench_decision = b.get("decision")
+                    self.state.touchline_instructions[f"__bench__{team_name}"] = bench_decision
+                except Exception:
+                    bench_decision = None
+
+            # Bench watchers (subs/unavailable watching with eyes+memory).
+            try:
+                from bench_watchers import update_bench_watchers, refresh_active_carryovers
+                if minute % 5 == 0:
+                    bw = update_bench_watchers(self, minute)
+                    self.state.touchline_instructions["__bench_watchers__"] = bw
+                else:
+                    # keep carryover decay active between watcher updates
+                    self.state.touchline_instructions["__active_carryovers__"] = refresh_active_carryovers(self, minute)
+            except Exception:
+                pass
+
+            posture = inst.posture
+            sub_urgency = float(inst.sub_urgency)
+            if bench_decision:
+                tpost = str(bench_decision.get("tactical_posture") or posture)
+                if tpost in ("HOLD", "PRESS", "PROTECT", "COMMIT", "RESET"):
+                    # Coach listens to bench but keeps own read as base.
+                    if tpost != posture:
+                        posture = tpost
+                sub_urgency = max(sub_urgency, float(bench_decision.get("sub_urgency", sub_urgency)))
+
+            # Tactical control (bounded nudge). Stronger when manager is losing late.
+            gd = (self.state.home_goals - self.state.away_goals) if team_name == self.config.home_team else (self.state.away_goals - self.state.home_goals)
+            alpha = 0.45 if (gd < 0 and minute >= 60) else 0.30
+            if hasattr(profile, "press_intensity"):
+                profile.press_intensity = max(0.05, min(1.0, float(profile.press_intensity) * (1 - alpha) + inst.pressing_intensity * alpha))
+            if hasattr(profile, "defensive_line"):
+                line_target = {"PROTECT": 0.32, "HOLD": 0.50, "RESET": 0.45, "PRESS": 0.64, "COMMIT": 0.74}.get(posture, 0.5)
+                profile.defensive_line = max(0.05, min(1.0, float(profile.defensive_line) * (1 - alpha) + line_target * alpha))
+            if hasattr(profile, "width"):
+                profile.width = max(0.05, min(1.0, float(getattr(profile, "width", 0.5)) * (1 - alpha) + inst.width * alpha))
+            if hasattr(profile, "tempo"):
+                profile.tempo = max(0.05, min(1.0, float(getattr(profile, "tempo", 0.5)) * (1 - alpha) + inst.tempo * alpha))
+            if hasattr(profile, "directness"):
+                direct_target = 0.62 if posture == "COMMIT" else (0.56 if posture == "PRESS" else (0.40 if posture == "PROTECT" else 0.50))
+                profile.directness = max(0.05, min(1.0, float(getattr(profile, "directness", 0.5)) * (1 - alpha) + direct_target * alpha))
+            if hasattr(profile, "compactness"):
+                compact_target = 0.62 if posture in ("PROTECT", "RESET") else (0.48 if posture == "COMMIT" else 0.52)
+                profile.compactness = max(0.05, min(1.0, float(getattr(profile, "compactness", 0.5)) * (1 - alpha) + compact_target * alpha))
+
+            # Stance control.
+            try:
+                if hasattr(self.state, "team_stances") and isinstance(self.state.team_stances, dict):
+                    stance = {"HOLD":"BALANCED","PRESS":"PRESSING","PROTECT":"DEFENSIVE","COMMIT":"ATTACKING","RESET":"BALANCED"}.get(posture, inst.team_stance)
+                    self.state.team_stances[team_name] = stance
+            except Exception:
+                pass
+
+            # Substitution control (manager urgency + player targets). This feeds existing sub controller.
+            try:
+                if self.sub_controller is not None and hasattr(self.sub_controller, "set_manager_urgency"):
+                    self.sub_controller.set_manager_urgency(team_name, float(max(0.0, min(1.0, sub_urgency))))
+                if self.sub_controller is not None and hasattr(self.sub_controller, "set_sub_targets") and bench_decision:
+                    targets = list(bench_decision.get("sub_targets") or [])
+                    # Rotation/protect-star plan: in low-risk matches, if comfortable after 60,
+                    # rest heavy-minute players and give bench/youth minutes.
+                    try:
+                        from coaching_staff import season_context_snapshot
+                        from rotation_policy import rotation_advice
+                        ctx = season_context_snapshot(self, team_name)
+                        heavy = [t.get("name") for t in targets if isinstance(t, dict) and t.get("name")]
+                        mgr = getattr(self, "home_manager" if team_name == self.config.home_team else "away_manager", None)
+                        personality = str(getattr(mgr, "personality", getattr(getattr(mgr, "profile", None), "personality", "balanced")))
+                        ra = rotation_advice(team_name, str(ctx.get("opponent") or ""), team_rank=ctx.get("team_rank"), opp_rank=ctx.get("opp_rank"),
+                                             heavy_minute_players=heavy, manager_personality=personality)
+                        self.state.touchline_instructions[f"__rotation__{team_name}"] = ra.to_dict()
+                        if ra.rotation_window and minute >= 60 and gd >= 0:
+                            # increase urgency slightly for planned protection
+                            sub_urgency = max(sub_urgency, 0.55)
+                            if self.sub_controller is not None and hasattr(self.sub_controller, "set_manager_urgency"):
+                                self.sub_controller.set_manager_urgency(team_name, float(max(0.0, min(1.0, sub_urgency))))
+                            for t in targets:
+                                if isinstance(t, dict):
+                                    t["urgency"] = max(float(t.get("urgency", 0.5)), 0.55)
+                    except Exception:
+                        pass
+                    bench_players = [p for p in (self.squads.get(team_name, {}).get("substitutes", []) or []) if not getattr(p, "_used_as_sub", False)]
+                    used = set()
+                    for t in targets:
+                        if not isinstance(t, dict): continue
+                        off_name = t.get("name")
+                        off = next((p for p in (self.active_players.get(team_name, []) or []) if getattr(p, "name", "") == off_name), None)
+                        pos = getattr(getattr(off, "dna", None), "position", getattr(off, "position", "")) if off else ""
+                        cand = None
+                        for bp in bench_players:
+                            bname = getattr(bp, "name", "")
+                            if bname in used: continue
+                            bpos = getattr(getattr(bp, "dna", None), "position", getattr(bp, "position", ""))
+                            if pos and bpos == pos:
+                                cand = bp; break
+                        if cand is None:
+                            for bp in bench_players:
+                                bname = getattr(bp, "name", "")
+                                if bname not in used:
+                                    cand = bp; break
+                        if cand is not None:
+                            t["preferred_on"] = getattr(cand, "name", "")
+                            used.add(t["preferred_on"])
+                    self.sub_controller.set_sub_targets(team_name, targets)
+            except Exception:
+                pass
+
+            # Expose for inspection/export.
+            try:
+                payload = inst.to_dict()
+                payload["final_posture"] = posture
+                payload["final_sub_urgency"] = round(float(sub_urgency), 3)
+                if bench_decision:
+                    payload["bench_decision"] = bench_decision
+                self.state.touchline_instructions[team_name] = payload
+                history = self.state.touchline_history
+                if not history or history[-1].get("minute") != minute or history[-1].get("team") != team_name:
+                    # Keep sparse history (changes / key minutes).
+                    prev = self.state.touchline_instructions.get(f"__prev__{team_name}")
+                    changed = (prev != (posture, round(inst.pressing_intensity, 2), round(float(sub_urgency), 2)))
+                    if changed or minute in (1, 10, 30, 45, 46, 60, 75, 85, 90):
+                        history.append({
+                            "minute": minute,
+                            "team": team_name,
+                            "posture": posture,
+                            "stance": {"HOLD":"BALANCED","PRESS":"PRESSING","PROTECT":"DEFENSIVE","COMMIT":"ATTACKING","RESET":"BALANCED"}.get(posture, inst.team_stance),
+                            "pressing": round(inst.pressing_intensity, 3),
+                            "sub_urgency": round(float(sub_urgency), 3),
+                            "reason": inst.reason,
+                            "bench": (bench_decision.get("decision") if bench_decision else None),
+                        })
+                        self.state.touchline_instructions[f"__prev__{team_name}"] = (posture, round(inst.pressing_intensity, 2), round(float(sub_urgency), 2))
+                        if len(history) > 120:
+                            del history[:-120]
+            except Exception:
+                pass
+
     def physics_report(self) -> str:
         """Diagnostics for the physics layer, or a note that it is off."""
         if self.physics is None:
@@ -6864,12 +7186,15 @@ class MatchEngine:
             self.config.away_team if kickoff_team == self.config.home_team
             else self.config.home_team
         )
+        z_on = _position_engine.player_z_enabled()
         for team_name, team_players in self.active_players.items():
             for p in team_players:
                 name = getattr(p, "name", "")
                 state = self.position_engine.states.get(name)
                 if not state:
                     continue
+                if z_on:
+                    _position_engine.reset_vertical_state(state, now_s=self.state.match_clock_s)
                 if team_name != kickoff_team:
                     # Fix 3: migrate as a pending sprint target, never a snap.
                     # The body jogs home over the celebration window (GOAL
@@ -6888,14 +7213,27 @@ class MatchEngine:
                     state.pending_y = max(0.0, min(68.0, ry))
                     state.pending_ticks = 0
                     continue
-                # Kicking team: push attackers toward the centre circle
+                # Kicking team: push attackers toward the centre circle in a
+                # deterministic kickoff shape (sorted by name within the unit,
+                # evenly spaced around the centre -- no random jitter).
                 pos = getattr(p, "position", "")
                 if pos in ("ST", "LW", "RW", "CAM"):
-                    rx = 50.0 + random.uniform(-3.0, 3.0)
-                    ry = 34.0 + random.uniform(-8.0, 8.0)
+                    group = sorted(
+                        (getattr(pl, "name", "") for pl in team_players
+                         if getattr(pl, "position", "") in
+                         ("ST", "LW", "RW", "CAM")))
+                    gi = group.index(name) if name in group else 0
+                    n = max(1, len(group))
+                    rx = 50.0 + ((gi % 3) - 1) * 2.0
+                    ry = 34.0 + (gi - (n - 1) / 2.0) * 5.0
                 elif pos in ("CM", "CDM"):
-                    rx = 42.0 + random.uniform(-4.0, 4.0)
-                    ry = 34.0 + random.uniform(-10.0, 10.0)
+                    group = sorted(
+                        (getattr(pl, "name", "") for pl in team_players
+                         if getattr(pl, "position", "") in ("CM", "CDM")))
+                    gi = group.index(name) if name in group else 0
+                    n = max(1, len(group))
+                    rx = 42.0 + ((gi % 3) - 1) * 2.0
+                    ry = 34.0 + (gi - (n - 1) / 2.0) * 6.0
                 else:
                     rx = state.home_x
                     ry = state.home_y
@@ -7599,11 +7937,12 @@ class MatchEngine:
                     _opp_dist = self._contest_distance(
                         defending_team, attacking_team, ctx_x, ctx_y,
                         defender_name=_owner)
-                    # Action type: learned DefensiveActionBrain when engaged,
-                    # else the heuristic danger-scaled weights.  The physical
-                    # clearance/block feasibility grip lives inside
-                    # _def_action_choice (a "clearance" 60 m from our own goal
-                    # line is a turnover, not an act).
+                    # Action type: the acting defender's own DNA + read
+                    # (with the learned DefensiveActionBrain as situational
+                    # prior when loaded).  The physical clearance/block
+                    # feasibility grip lives inside _def_action_choice (a
+                    # "clearance" 60 m from our own goal line is a turnover,
+                    # not an act).
                     action_type = _def_action_choice(
                         self, defending_team, attacking_team,
                         danger, ctx_x, ctx_y,
@@ -7615,6 +7954,7 @@ class MatchEngine:
                         site="contest",
                         owner_name=_owner,
                         perception_mult=perception_mult,
+                        read=read,
                     )
                     if action_type == "contain":
                         # Owner chose to jockey: no event, no phantom duel;
@@ -7651,15 +7991,21 @@ class MatchEngine:
                 ctx_x = last_evt.end_x if last_evt.end_x is not None else last_evt.location_x
                 ctx_y = last_evt.end_y if last_evt.end_y is not None else last_evt.location_y
                 dangerous_def = ctx_x > 80 if attacks_right else ctx_x < 25
-                if dangerous_def and random.random() < 0.50:
+                _direct_commit = False
+                danger_now = perception_mult = read_meta = read = None
+                if dangerous_def:
                     # Own-eyes read: the defender's believed danger decides
                     # whether this is a panic hoof or a calm act. When the
                     # read says the ball is not near our goal, the hardcoded
-                    # "clearance" fallback is withdrawn and the danger-scaled
-                    # weights choose (tackle/interception are feasible there).
+                    # "clearance" fallback is withdrawn and the acting
+                    # defender's own DNA/read choose the act.
                     danger_now, perception_mult, read_meta, read = \
                         self._perceived_danger(
                             defending_team, ctx_x, ctx_y, attacks_right)
+                    _direct_commit = self._recovery_commit(
+                        defending_team, ctx_x, ctx_y, read, def_players,
+                        minute, mode="race", legacy_prob=0.50)
+                if dangerous_def and _direct_commit:
                     _own_goal_x = 105.0 if attacks_right else 0.0
                     _owner = self._owner_name_for(
                         defending_team, ctx_x, ctx_y, read)
@@ -7690,6 +8036,7 @@ class MatchEngine:
                         site="direct_clearance",
                         owner_name=_owner,
                         perception_mult=perception_mult,
+                        read=read,
                     )
                     if action_type == "contain":
                         # Owner chose to jockey: no event, no phantom duel;
@@ -7801,73 +8148,42 @@ class MatchEngine:
             )
             if random.random() < shot_prob and not poss_result.shot_taken \
                     and in_final_third:
-                situation = self._determine_situation(att_profile, phase, style)
-
-                if situation in (SituationType.CORNER, SituationType.DIRECT_FREEKICK,
-                                  SituationType.CROSSED_FREEKICK, SituationType.PENALTY):
-                    # Fix: anchor set piece to last ball state -- the situation
-                    # was generated from the ball's actual location, not a new
-                    # independent random zone. Free kicks and corners happen
-                    # where the ball was, not where a separate random draw lands.
-                    if situation in (SituationType.DIRECT_FREEKICK, SituationType.CROSSED_FREEKICK):
-                        # NOTE: this clamp is home-frame only and is NOT the
-                        # reason direct free kicks never fire. Measured
-                        # (_diag_fk_site.py, 1 match): 100% of free kicks reach
-                        # the dispatcher via the OFFSIDE queue at 4627, which
-                        # passes `pending_offside_fk_x` raw and unclamped;
-                        # this branch is never taken. Ordinary fouls award
-                        # cards/penalties but never queue a free kick at all.
-                        fk_x = min(90.0, max(65.0, self.state.last_ball_x))
-                        fk_y = max(15.0, min(53.0, self.state.last_ball_y))
-                        self.state.last_ball_x = fk_x
-                        self.state.last_ball_y = fk_y
-                    sp_result = ChainDispatcher.set_piece(
-                        minute, attacking_team, defending_team,
-                        att_players, def_players, self.state, situation,
-                        attacks_right=attacks_right,
-                        context_x=(self.state.last_ball_x
-                                   if situation in (SituationType.DIRECT_FREEKICK,
-                                                    SituationType.CROSSED_FREEKICK) else None),
-                        context_y=(self.state.last_ball_y
-                                   if situation in (SituationType.DIRECT_FREEKICK,
-                                                    SituationType.CROSSED_FREEKICK) else None),
-                        position_engine=self.position_engine,
-                        routine=self._sp_routine(
-                            attacking_team, situation, minute, att_players),
-                    )
-                    if self._absorb_chain(sp_result, minute): break
-                else:
-                    # This funnel produced the BULK of the match's shots and it
-                    # used to pass no names at all, so AttackChain drew the
-                    # shooter by role weight and distance -- a player who may
-                    # never have touched the ball, shooting from a position he
-                    # was not at. The possession episode that just ran knows
-                    # exactly who holds the ball and who gave it to him, so
-                    # pass both. This is the same causation the matrix hand-off
-                    # above established; leaving it off here was why the engine
-                    # could name a creator for 2 shots in a match while its own
-                    # ledger found a real setup pass for 30.
-                    #
-                    # `ball_carrier` is empty when the possession did not end
-                    # with the ball at a player's feet (a turnover, a throw-in, a
-                    # goal kick). `_named_shooter` resolves "" to None, so the
-                    # chain falls back exactly as it did before -- we do not
-                    # invent a name to fill the slot.
-                    att_result = ChainDispatcher.attack(
-                        minute, attacking_team, defending_team,
-                        att_players, def_players,
-                        att_profile, def_profile, self.state, situation,
-                        position_engine=self.position_engine,
-                        context_x=self.state.last_ball_x,
-                        context_y=self.state.last_ball_y,
-                        attacks_right=attacks_right,
-                        shooter_name=poss_result.shoot_player
-                                     or poss_result.ball_carrier,
-                        assister_name=poss_result.shoot_assister
-                                      or poss_result.ball_carrier_passed_by,
-                    )
-                    self._maybe_var_overturn(att_result, poss_result, minute, attacking_team)
-                    if self._absorb_chain(att_result, minute): break
+                # This funnel produced the BULK of the match's shots and it
+                # used to pass no names at all, so AttackChain drew the
+                # shooter by role weight and distance -- a player who may
+                # never have touched the ball, shooting from a position he
+                # was not at. The possession episode that just ran knows
+                # exactly who holds the ball and who gave it to him, so
+                # pass both. This is the same causation the matrix hand-off
+                # above established; leaving it off here was why the engine
+                # could name a creator for 2 shots in a match while its own
+                # ledger found a real setup pass for 30.
+                #
+                # `ball_carrier` is empty when the possession did not end
+                # with the ball at a player's feet (a turnover, a throw-in, a
+                # goal kick). `_named_shooter` resolves "" to None, so the
+                # chain falls back exactly as it did before -- we do not
+                # invent a name to fill the slot.
+                #
+                # Situation is not prenamed: this is an in-play final-third
+                # chance (open play by cause). Corners/penalties/free kicks are
+                # created by their own causal queues and restart chains.
+                att_result = ChainDispatcher.attack(
+                    minute, attacking_team, defending_team,
+                    att_players, def_players,
+                    att_profile, def_profile, self.state,
+                    SituationType.OPEN_PLAY,
+                    position_engine=self.position_engine,
+                    context_x=self.state.last_ball_x,
+                    context_y=self.state.last_ball_y,
+                    attacks_right=attacks_right,
+                    shooter_name=poss_result.shoot_player
+                                 or poss_result.ball_carrier,
+                    assister_name=poss_result.shoot_assister
+                                  or poss_result.ball_carrier_passed_by,
+                )
+                self._maybe_var_overturn(att_result, poss_result, minute, attacking_team)
+                if self._absorb_chain(att_result, minute): break
 
 
         # ── FOUL / DISCIPLINE ────────────────────────────────────
@@ -7925,6 +8241,7 @@ class MatchEngine:
                 x=foul_x, y=foul_y,
                 attacks_right=att_right,
                 box_penalty_chance=box_conviction,
+                position_engine=self.position_engine,
             )
             self._absorb_chain(disc_result, minute)
 
@@ -7997,26 +8314,40 @@ class MatchEngine:
                 self.state.pending_foul_fk_x = foul_x
                 self.state.pending_foul_fk_y = foul_y
 
-    def _danger_scaled_action_weights(self, danger: float) -> List[float]:
-        """
-        Checkpoint 9 -- how the live danger level steers which defensive
-        action the team reaches for:
+    def _recovery_commit(self, defending_team, ctx_x, ctx_y, read, def_players,
+                         minute, mode="race", legacy_prob=0.22) -> bool:
+        """Does the defending player himself decide to go and win this ball?
 
-            danger 0        -> unchanged baseline (tackle-heavy)
-            danger >= 30     -> mild shift toward clearances
-            danger >= 60     -> clear the lines (clearance/block heavy)
-            danger >= 85     -> six-yard scramble: bodies on everything
-
-        The danger-0 branch is byte-for-byte the pre-feature weights, which
-        is what keeps the no-threat baseline statistically unchanged.
+        With PLOFA_DEF_AUTHORITY on (default), the defender whose own read
+        named him commits on his DNA + read (``defender_commits``: stakes,
+        certainty, proximity, material floor).  The old urgency-keyed coin is
+        the PLOFA_DEF_AUTHORITY=0 / no-read fallback only.
         """
-        if danger >= 85:
-            return [0.15, 0.08, 0.48, 0.29]   # tackle, interception, clearance, block
-        if danger >= 60:
-            return [0.20, 0.12, 0.44, 0.24]
-        if danger >= 30:
-            return [0.28, 0.25, 0.27, 0.20]
-        return [0.32, 0.28, 0.22, 0.18]
+        if _def_authority_on():
+            try:
+                import defensive_authority as _da
+                if read is not None:
+                    pname = getattr(read, "name", None)
+                    player = next(
+                        (p for p in (def_players or [])
+                         if getattr(p, "name", None) == pname), None)
+                    if player is not None:
+                        st_pos = self.position_engine.states.get(pname)
+                        dist = 0.0
+                        if (st_pos is not None
+                                and getattr(st_pos, "current_x", None) is not None):
+                            dist = math.hypot(
+                                float(st_pos.current_x) - float(ctx_x),
+                                float(st_pos.current_y) - float(ctx_y))
+                        stakes = _da.stakes_factor(
+                            self.state, self, defending_team, read,
+                            mode="engage")
+                        return _da.defender_commits(
+                            read, player, mode=mode, stakes=stakes,
+                            distance=dist)
+            except Exception:
+                pass
+        return random.random() < legacy_prob
 
     def _defensive_recovery(self, minute, poss_result, attacking_team,
                             defending_team, att_players, def_players,
@@ -8050,7 +8381,9 @@ class MatchEngine:
         # really force a response); the belief above still chooses the act.
         _urgency = self._attempt_danger(defending_team, danger)
         recovery_prob = 0.22 + min(0.20, _urgency / 250.0)
-        if random.random() >= recovery_prob:
+        if not self._recovery_commit(
+                defending_team, ctx_x, ctx_y, _read, def_players, minute,
+                mode="race", legacy_prob=recovery_prob):
             return False
         return self._defensive_act_at(
             minute, attacking_team, defending_team,
@@ -8100,6 +8433,7 @@ class MatchEngine:
             site=site,
             owner_name=owner,
             perception_mult=perception_mult,
+            read=read,
         )
         # Defensive guard: contain is not a legal act at the forced sites.
         if action_type == "contain":
@@ -8328,7 +8662,7 @@ class MatchEngine:
                 nearest_name = pn
         if nearest_name is None:
             return min(100.0, base_danger), 1.0
-        # 2. Get ball certainty from ball_vision track.
+        # 2. Get ball certainty from ball_vision track. Here, it means: 
         tracks = _bv_tracks(self)
         track = tracks.get(nearest_name)
         certainty = 1.0
@@ -8414,15 +8748,51 @@ class MatchEngine:
 
     def _infer_ball_height(self, events, last_evt) -> float:
         """
-        Checkpoint 10 -- the Z-AXIS. A ball the defence has to react to that
-        came from a cross / corner / free-kick cross / aerial duel / headed
-        touch is above hip height; a low ball is on the deck or a low bounce.
-        This height (metres) is what picks the headed vs foot clearance tool
-        (Z > 1.2m ⇒ head).
+        Ball height (metres) for defensive reaction/clearance choice.
+
+        Prefer a measured z from event metadata (physics/flight/contact).
+        Fall back to a deterministic cause-based default from event type.
+        No random: same situation should not produce arbitrary height noise.
         """
+        def _coerce_z(v):
+            try:
+                z = float(v)
+            except Exception:
+                return None
+            if not math.isfinite(z):
+                return None
+            return max(0.0, min(5.0, z))
+
+        def _z_from_event(evt):
+            if evt is None:
+                return None
+            md = getattr(evt, "metadata", None) or {}
+            for key in ("ball_z", "contact_z", "z", "end_z", "target_z", "shot_z"):
+                z = _coerce_z(md.get(key))
+                if z is not None:
+                    return z
+            physics = md.get("physics")
+            if isinstance(physics, dict):
+                for key in ("ball_z", "contact_z", "z", "end_z", "target_z"):
+                    z = _coerce_z(physics.get(key))
+                    if z is not None:
+                        return z
+            return None
+
+        z = _z_from_event(last_evt)
+        if z is None:
+            for evt in reversed(events or []):
+                z = _z_from_event(evt)
+                if z is not None:
+                    break
+
+        if z is not None:
+            return round(z, 2)
+
+        # No measured z: deterministic cause-based fallback.
         if self._infer_aerial_ball(events, last_evt):
-            return round(random.uniform(1.4, 2.6), 2)
-        return round(random.uniform(0.2, 1.1), 2)
+            return 1.8
+        return 0.6
 
     def _defender_facing_at(self, def_team: str, bx: float, by: float,
                             own_goal_x: float,
@@ -9109,19 +9479,6 @@ class MatchEngine:
         ))
         return False
 
-    def _emit_press_event(self, minute: int, pressing_team: str, attacked_team: str):
-        """Emit a pressing event."""
-        presser = self._pick_player(
-            pressing_team,
-            preferred_positions=['ST', 'LW', 'RW', 'CAM', 'CM']
-        )
-        self._emit_event(
-            minute=minute,
-            event_type=EventType.PRESS,
-            team=pressing_team,
-            player=presser,
-        )
-
     def _emit_event(self, minute: int, event_type: EventType, team: str,
                     player: str, **kwargs) -> MatchEvent:
         """Create and record an event."""
@@ -9145,166 +9502,6 @@ class MatchEngine:
         return event
 
     # ── HELPER METHODS ───────────────────────────────────────
-
-    def _pick_player(
-        self,
-        team: str,
-        preferred_positions: List[str] = None,
-        exclude_pos: List[str] = None,
-        exclude_player: str = None,
-    ) -> str:
-        """Pick a player from the active squad, weighted by position."""
-        players = self.active_players.get(team, [])
-        if not players:
-            return f"{team}_Unknown"
-
-        # Filter
-        candidates = [
-            p for p in players
-            if (exclude_pos is None or getattr(p, 'position', 'CM') not in exclude_pos)
-            and (exclude_player is None or getattr(p, 'name', '') != exclude_player)
-        ]
-
-        if not candidates:
-            candidates = players
-
-        # Weight by preferred positions
-        if preferred_positions:
-            weights = []
-            for p in candidates:
-                pos = getattr(p, 'position', 'CM')
-                if pos in preferred_positions:
-                    weights.append(4.0)
-                else:
-                    weights.append(1.0)
-            chosen = random.choices(candidates, weights=weights, k=1)[0]
-        else:
-            chosen = random.choice(candidates)
-
-        return getattr(chosen, 'name', str(chosen))
-
-    def _get_shooter_quality(self, shooter_name: str) -> float:
-        """Get a shooter's finishing quality modifier."""
-        for team_players in self.active_players.values():
-            for p in team_players:
-                if getattr(p, 'name', '') == shooter_name:
-                    specs = getattr(p, 'specialties', [])
-                    if 'clinical_finisher' in specs or 'fox_in_box' in specs:
-                        return 1.25
-                    elif 'poacher' in specs:
-                        return 1.15
-                    elif 'shooter' in specs:
-                        return 1.10
-        return 1.0
-
-    def _determine_situation(
-        self, profile, phase: MatchPhase, style: TeamStyle = None
-    ) -> SituationType:
-        """Determine how the chance was created."""
-        # Base weights.
-        # Checkpoint 6: CORNER's independent weight is deliberately small now.
-        # Most corners are generated CAUSALLY (blocked shots, ineffective
-        # clearances/blocks -> pending_corners_home/away, consumed at the top of
-        # the sequence loop) rather than by this random draw. What remains
-        # here is a residual for real-world corner sources this engine
-        # doesn't model discretely yet (keeper tipping over, a cross
-        # knocked behind under no direct pressure, etc.) -- not the primary
-        # source of corners anymore.
-        weights = {
-            SituationType.OPEN_PLAY:        58,
-            SituationType.FAST_BREAK:       17,
-            SituationType.CORNER:           5,
-            SituationType.DIRECT_FREEKICK:  9,
-            SituationType.CROSSED_FREEKICK: 8,
-            # NOTE: SituationType.PENALTY is intentionally ABSENT from this
-            # weights table. A penalty is NOT a generic shot situation -- it is
-            # always the consequence of a defending-team foul inside its own
-            # box, which the DisciplineChain reports via `box_conviction` and
-            # queues through `pending_penalty_*`. Leaving PENALTY here generated
-            # "phantom" penalty kicks out of ordinary attacking moves (a kick
-            # nobody fouled for), inflating counts and double-charging the
-            # conceding defence. Penalties are now produced exclusively by the
-            # box-foul conviction path below.
-        }
-
-        # Resolve style -- profile may be EffectiveTactics (no .style attr) or TeamProfile
-        team_style = getattr(profile, 'style', style) or TeamStyle.BALANCED
-        # Style adjustments
-        if team_style == TeamStyle.WING_PLAY:
-            weights[SituationType.CORNER] += 3
-        if team_style == TeamStyle.FLUID_COUNTER:
-            weights[SituationType.FAST_BREAK] += 10
-
-        if team_style == TeamStyle.ROUTE_ONE:
-            weights[SituationType.CROSSED_FREEKICK] += 5
-
-        # Late game = more corners and set pieces
-        if phase in (MatchPhase.FINAL_PUSH, MatchPhase.ADDED_TIME):
-            weights[SituationType.CORNER] += 2
-            weights[SituationType.DIRECT_FREEKICK] += 3
-
-        situations = list(weights.keys())
-        wts = list(weights.values())
-        return random.choices(situations, weights=wts, k=1)[0]
-
-    def _determine_shot_characteristics(
-        self, situation: SituationType, profile: TeamProfile
-    ) -> Tuple[str, str]:
-        """Return (zone, body_part) for a shot."""
-        if situation == SituationType.PENALTY:
-            return "penalty_spot", random.choice(["right_foot", "left_foot"])
-
-        if situation == SituationType.CORNER:
-            zone = random.choices(
-                ["six_yard_box", "inside_box", "edge_of_box"],
-                weights=[35, 50, 15]
-            )[0]
-            body_part = random.choices(["head", "right_foot", "left_foot"], weights=[55, 25, 20])[0]
-            return zone, body_part
-
-        if situation == SituationType.DIRECT_FREEKICK:
-            zone = random.choices(
-                ["edge_of_box", "outside_box"],
-                weights=[60, 40]
-            )[0]
-            body_part = random.choice(["right_foot", "left_foot"])
-            return zone, body_part
-
-        # Open play / fast break
-        if situation == SituationType.FAST_BREAK:
-            zone = random.choices(
-                ["six_yard_box", "inside_box", "edge_of_box"],
-                weights=[25, 55, 20]
-            )[0]
-        else:
-            zone = random.choices(
-                ["six_yard_box", "inside_box", "edge_of_box", "outside_box"],
-                weights=[12, 45, 28, 15]
-            )[0]
-
-        body_part = random.choices(
-            ["right_foot", "left_foot", "head"],
-            weights=[45, 35, 20]
-        )[0]
-
-        return zone, body_part
-
-
-# ─────────────────────────────────────────────
-# MATCH RESULT -- What simulation returns
-# ─────────────────────────────────────────────
-
-def _terrs(d: Dict[str, float]) -> str:
-    if not d:
-        return "n/a"
-    return (f"{d.get('att_third', 0):.0f}/"
-            f"{d.get('mid_third', 0):.0f}/"
-            f"{d.get('def_third', 0):.0f}")
-
-
-def _pcts(v: Optional[float]) -> str:
-    return f"{v:.0f}%" if v is not None else "n/a"
-
 
 @dataclass
 class MatchResult:
@@ -9524,12 +9721,12 @@ class MatchResult:
             f"{self.away_possession_pct}% {self.config.away_team}",
             f"  Territorial (att%/mid%/def%): "
             f"{self.config.home_team} "
-            f"{_terrs(self.territorial_possession().get(self.config.home_team, {}))} | "
+            #f"{_terrs(self.territorial_possession().get(self.config.home_team, {}))} | "
             f"{self.config.away_team} "
-            f"{_terrs(self.territorial_possession().get(self.config.away_team, {}))}",
+            #f"{_terrs(self.territorial_possession().get(self.config.away_team, {}))}",
             f"  Press responsiveness: "
-            f"{_pcts(self.press_responsiveness().get(self.config.home_team))} / "
-            f"{_pcts(self.press_responsiveness().get(self.config.away_team))}",
+            #f"{_pcts(self.press_responsiveness().get(self.config.home_team))} / "
+            #f"{_pcts(self.press_responsiveness().get(self.config.away_team))}",
             f"  Goals: {len(self.goals)} | Cards: {len(self.cards)}",
             f"  Timeline events: {len(self.timeline)}",
             f"  Added time: {self.state.added_time}'",

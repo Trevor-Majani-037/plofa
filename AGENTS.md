@@ -3038,3 +3038,160 @@ forwards the defender's perceived cue), `onball_vision.py` (`MIN_VEL_DT_S`,
 `MAX_VEL_DT_S`, repeated-read cue preservation), `tests/test_marking_system.py`
 (30 tests, 6 velocity pins), `tools/diag/_gate_marking_system.py`
 (`velocity_claims` probe).
+
+
+## ENGINE CLEANUP: DEAD PICKERS OUT, THE ACTOR OWNS THE ACT, RANDOM CONTEXT REMOVED (2026-12-31)
+
+Owner-approved five-category cleanup of hardcoded/stochastic engine logic.
+This is a hygiene/authority pass, NOT a calibrated lever: no paired match
+gate was run, and seeded matches will not reproduce pre-cleanup timelines
+because several shared-RNG draws were deleted and the default defensive
+selector changed.
+
+### 1. Dead legacy pickers removed
+
+* `MatchEngine._pick_player` and `event_chain.position_weight` had zero
+  production callers and are deleted (the only surviving textual mention of
+  `_pick_player` is inside the historical docstring of
+  `tools/diag/_diag_shot_pipeline_split.py`, which describes the removed
+  fabricated shot pipeline; that script is already stale because
+  `_simulate_shot_sequence` is gone).
+* The unused `MatchEngine._emit_press_event` emitter is also gone.
+
+### 2. Defensive action choice is the acting defender's (was a danger table)
+
+The hand-tuned `_danger_scaled_action_weights` method and
+`_danger_scaled_action_weights_static` table are deleted. New in
+`defensive_authority.py`:
+
+* `_dna_act_aptitudes(player)` — per-act aptitude for tackle /
+  interception / clearance / block from the player's OWN attributes
+  (tackling+aggression+strength, interceptions+anticipation+positioning,
+  clearances+aerial+composure, blocking+bravery), never the role label.
+* `defensive_action_weights(...)` — the loaded `DefensiveActionBrain`
+  4-way distribution is only the situational PRIOR; DNA aptitudes and the
+  actor's own read (danger, certainty, panic multiplier, aerial ball)
+  personalise it. Without a brain the DNA aptitudes are the prior.
+  `feasible=False` zeroes clearance/block far from the defending goal.
+* `choose_defensive_action(...)` samples and returns actor/site/weights
+  metadata and updates the authority probe.
+
+`match_engine._def_action_choice` now resolves the actor
+(`defensive_ownership.resolve_actor`: named owner, else the read's name),
+runs the ownership block first when `PLOFA_DEF_OWNERSHIP=1` (still default
+OFF), then `choose_defensive_action` when `PLOFA_DEF_AUTHORITY` is on
+(default ON; `_def_authority_on()` fails open to ON). The three call sites
+(open-play contest, direct clearance, `_defensive_act_at` recovery) pass the
+per-actor `read`.
+
+Commit decisions were moved the same way: new
+`MatchEngine._recovery_commit(...)` routes the deep-recovery, second-ball
+and direct-clearance commit coins through
+`defensive_authority.defender_commits` (own read + DNA + stakes + distance)
+when authority is on and the read is usable; the old urgency coin is the
+authority-OFF / no-read fallback only.
+
+**OFF is no longer byte-identical legacy for action SELECTION** — the
+danger table was intentionally deleted. With authority off the path is:
+brain argmax (`brain.predict`) -> site material `fallback` -> uniform draw,
+with the same feasibility clamp. `PLOFA_DEF_OWNERSHIP` /
+`PLOFA_DEF_CONTAIN` remain independent.
+
+### 3. Context that is law/state, not a fresh coin
+
+* **Second-half kickoff** is now the opposite of
+  `state.first_half_kickoff_team` (Law 8); it used to be a second
+  independent `random.random() < 0.5`.
+* **Kickoff shape** in `_reset_positions_to_halves` is deterministic:
+  attackers and CM/CDM groups are sorted by name and spaced evenly around
+  the centre instead of `random.uniform` jitter.
+* **Goal-kick restart marker**: the two
+  `restart_x = random.uniform(8, 18)` draws (PossessionChain and
+  AttackChain out-of-bounds detection) are now the constant
+  `GOAL_KICK_MARKER_X = 12.0`. The field is a dead hint for goal kicks:
+  `GoalKickChain` emits the real kick coordinates itself and the engine
+  only reads `pending_restart_x` for throw-ins. The old draw advanced the
+  shared RNG without changing one event. (The marker convention matches
+  `tests/test_restart_implementation.py`'s pinned 12.0.)
+* Left deliberately stochastic: the pre-match first-half kickoff toss,
+  possession winner / carry rolls, sequence counts per minute, and the
+  contest / foul / shot / transition probabilities — these are match
+  flow and outcome resolution, not authority decisions.
+
+### 4. Engine noise removed (raw or deterministic)
+
+* `XGEngine.calculate` no longer multiplies by
+  `random.uniform(0.95, 1.05)`; the geometric model was already
+  deterministic.
+* `MomentumEngine.after_goal / after_red_card / after_save` use fixed
+  midpoint shifts **24.0 / 32.5 / 8.5** instead of
+  `uniform(18,30) / uniform(25,40) / uniform(5,12)`; the diminishing-return
+  clamp logic is unchanged.
+
+### 5. Rule-thresholded authority review (no change to press)
+
+The chase press path is `_PRESS_PROB[role] * team-brain g * individual
+readiness` (or the off-ball position brain's own p(press)). Verdict: the
+role table is a positional/coach PRIOR (the noun), while
+`defensive_vision.press_readiness` (work rate, aggression, anticipation,
+decisions, concentration, stamina, acceleration, high-press tendency) is
+the individual multiplier `0.55 + 0.90*r`; the evolved off-ball brain
+replaces the rate entirely when wired. That split is consistent with the
+brain/matrix seam, so the table stays. Remaining `random.*` sites were
+classified as legitimate physics/outcome resolution (block deflection
+angles, foul-location dispersion around the live ball, aerial 0.5 rolls,
+shot/xG Bernoulli, cosmetic RNG kept on a separate stream).
+
+### Verification
+
+* `py_compile` clean on `match_engine.py`, `event_chain.py`,
+  `defensive_authority.py`, `defensive_ownership.py`, `football_brain.py`,
+  `tests/quick_match.py`.
+* `135 passed` across `tests/test_defensive_ownership.py`,
+  `tests/test_defensive_authority.py` (incl. 4 new
+  `TestDefensiveActionOwnership` pins: DNA shapes weights, infeasible
+  excludes clearance/block, read danger favours emergency acts, meta
+  names the actor), `tests/test_football_brain.py`,
+  `tests/test_momentum_model.py`.
+* `tests/test_restart_implementation.py` 5 passed;
+  `tests/tests.py -k "xg or shot or kickoff or momentum or restart"`
+  6 passed.
+* `tests/test_preservation_properties.py`: 3 failed / 7 passed — the same
+  three failures already recorded as pre-existing in the 2026-12-18
+  section (`test_realistic_shot_woodwork_and_rebound_preserved`,
+  `test_position_engine_updates_on_touch`,
+  `test_position_engine_drift_toward_home`).
+* Full smoke match via `tests/quick_match.py` ran to completion
+  (Oxton 0-1 Natrican, 53.8 % home possession, cards/second-yellows
+  processed). The script then died on a stale `result.events` print;
+  `MatchResult` exposes `timeline`, so the print was corrected. The
+  simulation itself did not error.
+
+### What is NOT claimed
+
+* No football-quality gain is measured. This removes dead code, hidden
+  RNG noise and table-driven authority; the only match-level run is one
+  smoke match, not a gate.
+* Seeded timelines change on purpose (deleted RNG draws + default-ON
+  action authority); do not diff new runs against old fingerprints.
+* `GoalKickChain` still emits a fixed x=6 own-goal-frame kick with no
+  `attacks_right` parameter; whether away-side goal-kick coordinates are
+  mirrored downstream was NOT audited in this slice. The dead marker
+  cleanup does not touch that chain.
+* The press role prior and the remaining outcome probabilities were
+  reviewed and kept; they are not claimed calibrated.
+
+### Files
+
+`match_engine.py` (`_def_action_choice`, `_def_authority_on`,
+`_recovery_commit`, the three call sites with `read=`, removed
+`_danger_scaled_action_weights` / `_emit_press_event` / `_pick_player`,
+Law-8 kickoff, deterministic kickoff shape, momentum shifts, xG noise
+removal, feasibility comments), `defensive_authority.py`
+(`_dna_act_aptitudes`, `defensive_action_weights`,
+`choose_defensive_action`), `event_chain.py` (`GOAL_KICK_MARKER_X` and the
+two goal-kick marker sites; `position_weight` removed),
+`football_brain.py` (controller docstring),
+`tests/test_defensive_authority.py` (4 pins), `tests/quick_match.py`
+(`result.timeline`), `tools/gates/validate_defensive.py` (stale
+brain-vs-table docstring corrected).

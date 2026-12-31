@@ -1098,6 +1098,15 @@ class RosterLoader:
             if avail is None:
                 return value
             rot = float(getattr(avail, 'rotation_score', 0.0) or 0.0)
+            # Low-risk development window (default ON): when a player is carrying
+            # heavy load, slightly reduce effective standing so trusted 2nd/3rd-team
+            # options can start. Important/final XI decisions still dominated by value.
+            import os as _os
+            window = _os.environ.get("PLOFA_XI_ROTATION", "1") != "0"
+            if window and rot > 0.0:
+                age = float(getattr(p, "age", 25) or 25)
+                # protect veterans less; rest stars/heavy-minute players more
+                rot = min(1.0, rot + (0.08 if age >= 28 else 0.0))
             if rot <= 0.0:
                 return value
             # Lazy local import: the constant is owned by squad_manager

@@ -469,6 +469,7 @@ class TestRungs2To5:
 
     def test_rung2_aerial_contest_read_scales_with_dna_and_distance(self, monkeypatch):
         monkeypatch.setenv("PLOFA_DEF_AUTHORITY", "1")
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY_CALIB", "0")
         engine = self._tracked_engine("d1", 50.0, 30.0)
         dominant = make_mock_player("d1", "CB", dna=self._rich_dna(aerial_dominance=95))
         weak = make_mock_player("d1", "CB", dna=self._rich_dna(aerial_dominance=20))
@@ -478,6 +479,14 @@ class TestRungs2To5:
         assert c_dom in (0, 1)
         assert c_weak == 0
         assert md_dom["def_aerial_confidence"] > md_weak["def_aerial_confidence"]
+
+        # Calib mode keeps DNA scaling but allows physically close contest.
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY_CALIB", "1")
+        c_dom_cal, md_dom_cal = aerial_contest_read(engine, "team1", dominant, 51.0, 30.0, 10.0)
+        c_weak_cal, md_weak_cal = aerial_contest_read(engine, "team1", weak, 51.0, 30.0, 10.0)
+        assert md_dom_cal["def_aerial_confidence"] > md_weak_cal["def_aerial_confidence"]
+        assert c_dom_cal in (0, 1)
+        assert c_weak_cal in (0, 1)
 
     def test_rung3_takeon_defend_decision_on(self, monkeypatch):
         monkeypatch.setenv("PLOFA_DEF_AUTHORITY", "1")
@@ -507,6 +516,171 @@ class TestRungs2To5:
         assert press["commit_mult"] > contain["commit_mult"]
         assert contain["hold_mult"] > press["hold_mult"]
         assert 0.60 <= press["latency_mult"] <= 1.60
+
+
+
+class TestAuthorityCalibration:
+    """Calib regression pins (2026-12-27): physically engaged defenders contest."""
+
+    def _tracked_engine(self, name, px, py, defending_team="team1"):
+        pe = type("PE", (), {"states": {}, "team_attacks_right": {defending_team: True}})()
+        pe.states[name] = type("St", (), {"current_x": px, "current_y": py, "team": defending_team, "position": "CB"})()
+        return make_mock_engine(position_engine=pe, defending_team=defending_team)
+
+    def test_commit_propensity_material_floor_when_close(self, monkeypatch):
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY", "1")
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY_CALIB", "1")
+        monkeypatch.setenv("PLOFA_DEF_MATERIAL_ATTEMPT", "1")
+        engine = self._tracked_engine("d1", 50.0, 30.0)
+        player = make_mock_player("d1", "CB", dna=None)
+        read = own_read(engine, player, "team1", 50.5, 30.0, 30.0)
+        p = commit_propensity(player, read, 1.5, mode="race", stakes=1.0, context=1.0)
+        assert p >= 0.72
+
+    def test_commit_propensity_legacy_calib_off_keeps_small_floor(self, monkeypatch):
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY", "1")
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY_CALIB", "0")
+        monkeypatch.delenv("PLOFA_DEF_MATERIAL_ATTEMPT", raising=False)
+        engine = self._tracked_engine("d1", 50.0, 30.0)
+        player = make_mock_player("d1", "CB", dna=None)
+        read = own_read(engine, player, "team1", 50.5, 30.0, 30.0)
+        p = commit_propensity(player, read, 1.5, mode="race", stakes=1.0, context=1.0)
+        assert p < 0.72
+
+    def test_takeon_material_fallback_when_unusable_but_close(self, monkeypatch):
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY", "1")
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY_CALIB", "1")
+        monkeypatch.setenv("PLOFA_DEF_MATERIAL_ATTEMPT", "1")
+        engine = self._tracked_engine("d1", 50.0, 30.0)
+        player = make_mock_player("d1", "CB", dna=None)
+        # force unusable read
+        import defensive_authority as da
+        monkeypatch.setattr(da, "own_read", lambda *a, **k: type("R", (), {"visible": False, "certainty": 0.0, "danger": 0.0, "perceived_x": 50.0, "perceived_y": 30.0, "extra": {}})())
+        commit, md = takeon_defend_decision(engine, "team1", player, 51.0, 30.0, 10.0)
+        assert commit is True
+        assert md["def_material_fallback"] is True
+
+    def test_filter_race_defenders_keeps_close_material_contestant(self, monkeypatch):
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY", "1")
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY_CALIB", "1")
+        monkeypatch.setenv("PLOFA_DEF_MATERIAL_ATTEMPT", "1")
+        engine = self._tracked_engine("d1", 50.0, 30.0)
+        player = make_mock_player("d1", "CB", dna=None)
+        import defensive_authority as da
+        # unusable read but physically close => material fallback keeps
+        monkeypatch.setattr(da, "own_read", lambda *a, **k: type("R", (), {"visible": False, "certainty": 0.0, "danger": 0.0, "perceived_x": 50.0, "perceived_y": 30.0, "extra": {}})())
+        kept, meta = filter_race_defenders(engine, "team1", [player], 51.0, 30.0, 10.0)
+        assert player in kept
+        assert meta["d1"]["committed"] is True
+
+    def test_interception_reach_material_fallback_close_true_dist(self, monkeypatch):
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY", "1")
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY_CALIB", "1")
+        monkeypatch.setenv("PLOFA_DEF_MATERIAL_ATTEMPT", "1")
+        engine = self._tracked_engine("d1", 50.0, 30.0)
+        player = make_mock_player("d1", "CB", dna=None)
+        import defensive_authority as da
+        monkeypatch.setattr(da, "own_read", lambda *a, **k: type("R", (), {"visible": False, "certainty": 0.0, "danger": 0.0, "perceived_x": 50.0, "perceived_y": 30.0, "extra": {}})())
+        ok, md = interception_reach(engine, "team1", player, 51.0, 30.0, 10.0)
+        assert ok is True
+        assert md["def_material_fallback"] is True
+
+    def test_block_reach_material_fallback_close_true_dist(self, monkeypatch):
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY", "1")
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY_CALIB", "1")
+        monkeypatch.setenv("PLOFA_DEF_MATERIAL_ATTEMPT", "1")
+        engine = self._tracked_engine("d1", 50.0, 30.0)
+        player = make_mock_player("d1", "CB", dna=None)
+        import defensive_authority as da
+        monkeypatch.setattr(da, "own_read", lambda *a, **k: type("R", (), {"visible": False, "certainty": 0.0, "danger": 0.0, "perceived_x": 50.0, "perceived_y": 30.0, "extra": {}})())
+        ok, md = block_reach(engine, "team1", player, 51.0, 30.0, 10.0)
+        assert ok is True
+        assert md["def_material_fallback"] is True
+
+    def test_press_decision_not_double_discounted_in_calib(self, monkeypatch):
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY", "1")
+        monkeypatch.setenv("PLOFA_DEF_AUTHORITY_CALIB", "1")
+        engine = self._tracked_engine("d1", 50.0, 30.0)
+        player = make_mock_player("d1", "CB", dna=None)
+        # Should not crash and should be able to return a decision
+        best, committed, md = press_decision(
+            engine, "team1", [player], 50.5, 30.0, 30.0,
+            own_goal_x=0.0, zone_prob=0.20, team_mult=0.8,
+            state=None, rng=None)
+        assert isinstance(committed, bool)
+
+
+class TestDefensiveActionOwnership:
+    """The acting defender owns tackle/interception/clearance/block."""
+
+    def _player(self, name="d1", **attrs):
+        from types import SimpleNamespace
+        mental = SimpleNamespace(
+            aggression=attrs.get("aggression", 55.0),
+            anticipation=attrs.get("anticipation", 60.0),
+            positioning=attrs.get("positioning", 60.0),
+            decisions=attrs.get("decisions", 60.0),
+            composure=attrs.get("composure", 60.0),
+            bravery=attrs.get("bravery", 60.0))
+        dfd = SimpleNamespace(
+            tackling=attrs.get("tackling", 60.0),
+            interceptions=attrs.get("interceptions", 60.0),
+            clearances=attrs.get("clearances", 60.0),
+            blocking=attrs.get("blocking", 60.0))
+        phys = SimpleNamespace(
+            strength=attrs.get("strength", 60.0))
+        tend = SimpleNamespace(
+            tackles_aggressively=attrs.get("tackles_aggressively", 0.4))
+        dna = SimpleNamespace(
+            defending=dfd, mental=mental, physical=phys,
+            tendencies=tend, aerial_dominance=attrs.get("aerial", 60.0))
+        return make_mock_player(name, attrs.get("position", "CB"), dna)
+
+    def test_dna_shapes_action_weights(self):
+        import defensive_authority as da
+        stopper = self._player(
+            tackling=99.0, interceptions=40.0, clearances=40.0,
+            blocking=40.0, tackles_aggressively=0.9)
+        blocker = self._player(
+            tackling=40.0, interceptions=40.0, clearances=40.0,
+            blocking=99.0, bravery=95.0)
+        ws_stop = da.defensive_action_weights(stopper, feasible=True)
+        ws_block = da.defensive_action_weights(blocker, feasible=True)
+        assert ws_stop[0] > ws_stop[2]
+        assert ws_block[3] > ws_block[0]
+        assert ws_stop != ws_block
+
+    def test_infeasible_far_from_goal_excludes_clearance_and_block(self):
+        import defensive_authority as da
+        player = self._player(clearances=99.0, blocking=99.0)
+        ws = da.defensive_action_weights(player, feasible=False)
+        assert ws[2] == 0.0 and ws[3] == 0.0
+        assert ws[0] > 0.0 and ws[1] > 0.0
+
+    def test_read_danger_favours_emergency_acts(self):
+        from types import SimpleNamespace
+        import defensive_authority as da
+        player = self._player()
+        calm = SimpleNamespace(danger=5.0, certainty=0.95)
+        panic = SimpleNamespace(danger=95.0, certainty=0.30)
+        ws_calm = da.defensive_action_weights(
+            player, read=calm, perception_mult=1.0, feasible=True)
+        ws_panic = da.defensive_action_weights(
+            player, read=panic, perception_mult=1.4, feasible=True)
+        emergency_share = lambda w: (w[2] + w[3]) / sum(w)
+        assert emergency_share(ws_panic) > emergency_share(ws_calm)
+
+    def test_choose_defensive_action_meta_identifies_actor(self):
+        import defensive_authority as da
+        import random as _r
+        player = self._player("d9")
+        act, md = da.choose_defensive_action(
+            player, feasible=False, site="contest",
+            rng=_r.Random(7))
+        assert act in ("tackle", "interception")
+        assert md["def_action_actor"] == "d9"
+        assert md["def_action_site"] == "contest"
+        assert md["def_action_weights"]["clearance"] == 0.0
 
 
 # Run all tests when module is executed

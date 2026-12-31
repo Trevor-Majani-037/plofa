@@ -617,9 +617,9 @@ class DefensiveActionBrain:
     open play or a deep recovery), the engine must pick WHICH act to deploy:
     a standing/sliding TACKLE, an INTERCEPTION pass lane, a CLEARANCE away
     from our goal, or throwing the body at a shot BLOCK.  The old code chose
-    from four hand-tuned weight rows keyed only on ``danger``
-    (match_engine._danger_scaled_action_weights).  This net replaces that
-    table: it reads a 24-d DEFENSIVE-state vector (ball zone vs our goal,
+    from four hand-tuned weight rows keyed only on ``danger`` (since removed;
+    the acting defender's own DNA + read personalise this net's prior).  This
+    net reads a 24-d DEFENSIVE-state vector (ball zone vs our goal,
     danger, ball aerial/ground, contest locality, attacker/defender density
     at the ball, who the nearest defender is, unit compactness, score/phase,
     clearance feasibility) and emits a softmax over

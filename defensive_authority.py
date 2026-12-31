@@ -19,10 +19,11 @@ physics layer still decides whether the action succeeds.
 
 Gate
 ----
-``PLOFA_DEF_AUTHORITY=1`` enables this layer (default OFF, byte-identical
-legacy path when off).  The flag is read lazily so one-process-per-match A/B
-children and unit tests can flip it.  ``PLOFA_DEF_OWNERSHIP`` /
-``PLOFA_DEF_CONTAIN`` (Step 1) remain independent.
+``PLOFA_DEF_AUTHORITY`` enables this layer (default ON since the owner
+decision recorded 2026-12-26; ``=0`` restores the controller/fallback path).
+The flag is read lazily so one-process-per-match A/B children and unit tests
+can flip it.  ``PLOFA_DEF_OWNERSHIP`` / ``PLOFA_DEF_CONTAIN`` (Step 1) remain
+independent.
 """
 from __future__ import annotations
 
@@ -47,6 +48,28 @@ def _flag_on(name: str) -> bool:
 def authority_enabled() -> bool:
     """PLOFA_DEF_AUTHORITY (default ON)."""
     return str(os.environ.get("PLOFA_DEF_AUTHORITY", "1")).strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+def authority_calib_enabled() -> bool:
+    """PLOFA_DEF_AUTHORITY_CALIB (default ON).
+
+    Calibrates authority commit/reach thresholds so physically engaged
+    defenders contest actions realistically. OFF restores pre-calibration
+    authority behavior for A/B. Only meaningful when authority is ON.
+    """
+    return str(os.environ.get("PLOFA_DEF_AUTHORITY_CALIB", "1")).strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+def material_attempt_enabled() -> bool:
+    """PLOFA_DEF_MATERIAL_ATTEMPT (default ON).
+
+    When ON, physically close/engaged defenders get a material contest
+    floor even with a poor read. This keeps real challenges from being
+    skipped by perception noise while preserving player-owned reads.
+    """
+    return str(os.environ.get("PLOFA_DEF_MATERIAL_ATTEMPT", "1")).strip().lower() in (
         "1", "true", "yes", "on")
 
 
@@ -404,22 +427,186 @@ def commit_propensity(player: Any, read: Optional[dv.DefensiveRead],
     ready = _clamp(dv.press_readiness(player))
     cert = _clamp(getattr(read, "certainty", 0.0))
     danger = _clamp(getattr(read, "danger", 0.0) / 100.0)
-    prox = _clamp(1.0 - 0.55 * (max(0.0, float(distance)) / 18.0), 0.25, 1.0)
-    # A visible read with high certainty is worth a lot; a remembered one
-    # still counts but is discounted by certainty.
-    p = ((0.25 + 0.75 * suit) * (0.35 + 0.65 * rq)
-         * (0.45 + 0.55 * ready) * (0.20 + 0.80 * cert)
-         * (0.55 + 0.45 * danger) * prox
-         * float(stakes) * float(context))
+    dist = max(0.0, float(distance))
+    stakes = float(stakes)
+    context = float(context)
+
+    if not authority_calib_enabled():
+        prox = _clamp(1.0 - 0.55 * (dist / 18.0), 0.25, 1.0)
+        # A visible read with high certainty is worth a lot; a remembered one
+        # still counts but is discounted by certainty.
+        p = ((0.25 + 0.75 * suit) * (0.35 + 0.65 * rq)
+             * (0.45 + 0.55 * ready) * (0.20 + 0.80 * cert)
+             * (0.55 + 0.45 * danger) * prox
+             * stakes * context)
+        if getattr(read, "visible", False):
+            p = max(p, 0.08)
+        return _clamp(p, 0.0, 0.95)
+
+    # Calibrated: keep DNA/read ownership but remove over-suppression.
+    # Close, physically engaged defenders should usually contest; distant or
+    # uncertain defenders can still decline.
+    base = (0.35 + 0.65 * suit) * (0.50 + 0.50 * rq) * (0.55 + 0.45 * ready)
+    read_term = (0.40 + 0.60 * cert) * (0.72 + 0.28 * danger)
+    prox = _clamp(1.0 - 0.45 * (dist / 14.0), 0.30, 1.0)
+    p = base * read_term * prox * stakes * context
     if getattr(read, "visible", False):
-        p = max(p, 0.08)
-    return _clamp(p, 0.0, 0.95)
+        p = max(p, 0.18)
+    # Material engagement floor: a defender physically on top of the play
+    # contests unless they genuinely cannot read it (read_usable already gated).
+    if material_attempt_enabled():
+        if dist <= 1.8:
+            p = max(p, 0.72)
+        elif dist <= 3.0:
+            p = max(p, 0.52)
+        elif dist <= 5.0:
+            p = max(p, 0.32)
+        elif dist <= 8.0:
+            p = max(p, 0.20)
+    return _clamp(p, 0.0, 0.96)
 
 
 def _roll(prop: float, rng: Any = None) -> bool:
     if rng is None:
         rng = random
     return bool(rng.random() < float(prop))
+
+
+# ---------------------------------------------------------------------------
+# Defensive action choice (tackle / interception / clearance / block)
+# ---------------------------------------------------------------------------
+# The acting player's own decision: his DNA aptitude for each act, weighted by
+# what he himself reads (danger, certainty, panic, whether the ball is aerial)
+# and what the laws/geometry allow (clearance/block are not offered when the
+# ball is far from his own goal).  No position-role table and no danger-bucket
+# table chooses for him.
+
+DEF_ACTION_MODES = ("tackle", "interception", "clearance", "block")
+
+
+def _dna_act_aptitudes(player: Any) -> Dict[str, float]:
+    """Per-act aptitude from the player's own attributes (never role label)."""
+    dna = _dna(player)
+    if dna is None:
+        return {a: 0.35 for a in DEF_ACTION_MODES}
+    dfd = getattr(dna, "defending", None)
+    mental = getattr(dna, "mental", None)
+    phys = getattr(dna, "physical", None)
+    tend = getattr(dna, "tendencies", None)
+
+    def n(obj: Any, attr: str, default: float = 50.0) -> float:
+        return _clamp(_val(obj, attr, default) / 100.0)
+
+    aerial = n(dna, "aerial_dominance")
+    tackle_aggr = _clamp(_val(tend, "tackles_aggressively", 0.40))
+    tackle = (0.55 * n(dfd, "tackling")
+              + 0.20 * tackle_aggr
+              + 0.15 * n(mental, "aggression", 55.0)
+              + 0.10 * n(phys, "strength"))
+    interception = (0.50 * n(dfd, "interceptions")
+                    + 0.25 * n(mental, "anticipation")
+                    + 0.15 * n(mental, "positioning")
+                    + 0.10 * n(mental, "decisions"))
+    clearance = (0.45 * n(dfd, "clearances")
+                 + 0.20 * aerial
+                 + 0.20 * n(mental, "composure")
+                 + 0.15 * n(phys, "strength"))
+    block = (0.55 * n(dfd, "blocking")
+             + 0.20 * n(mental, "bravery")
+             + 0.15 * n(mental, "positioning")
+             + 0.10 * n(mental, "anticipation"))
+    return {
+        "tackle": max(1e-3, tackle),
+        "interception": max(1e-3, interception),
+        "clearance": max(1e-3, clearance),
+        "block": max(1e-3, block),
+    }
+
+
+def defensive_action_weights(
+    player: Any,
+    *,
+    read: Optional[dv.DefensiveRead] = None,
+    danger: Optional[float] = None,
+    perception_mult: float = 1.0,
+    ball_aerial: bool = False,
+    feasible: bool = True,
+    base: Optional[Sequence[float]] = None,
+) -> List[float]:
+    """Action weights owned by the acting defender.
+
+    ``base`` (e.g. a loaded action controller's 4-way distribution) is only
+    the situational prior; the actor's DNA and own read multiply it.  Without
+    a controller the DNA aptitudes ARE the prior.  ``feasible`` zeroes
+    clearance/block when the ball is far from the player's own goal.
+    """
+    apt = _dna_act_aptitudes(player)
+    if base is not None and len(base) == len(DEF_ACTION_MODES):
+        prior = [max(1e-6, float(p)) for p in base]
+        normalize_prior = sum(prior) or 1.0
+        prior = [p / normalize_prior for p in prior]
+        ws = [prior[i] * apt[a] for i, a in enumerate(DEF_ACTION_MODES)]
+    else:
+        ws = [apt[a] for a in DEF_ACTION_MODES]
+
+    # Read context: danger urgency and uncertain-read panic favour the
+    # emergency acts; a clean read supports the composed ones.
+    if read is not None:
+        if danger is None:
+            danger = getattr(read, "danger", 0.0)
+        cert = _clamp(getattr(read, "certainty", 0.6))
+    else:
+        cert = 0.6
+    d = _clamp(float(danger or 0.0) / 100.0)
+    panic = max(0.0, float(perception_mult or 1.0) - 1.0)
+    emergency = 1.0 + 0.45 * d + 0.35 * panic
+    composure = 1.0 + 0.35 * (cert - 0.6)
+    ws[0] *= composure
+    ws[1] *= composure
+    ws[2] *= emergency * (1.15 if ball_aerial else 1.0)
+    ws[3] *= emergency
+    if not feasible:
+        ws[2] = 0.0
+        ws[3] = 0.0
+    if sum(ws) <= 0.0:
+        ws = [1.0, 1.0, 0.0, 0.0]
+    return [float(w) for w in ws]
+
+
+def choose_defensive_action(
+    player: Any,
+    *,
+    read: Optional[dv.DefensiveRead] = None,
+    danger: Optional[float] = None,
+    perception_mult: float = 1.0,
+    ball_aerial: bool = False,
+    feasible: bool = True,
+    base: Optional[Sequence[float]] = None,
+    site: str = "contest",
+    rng: Any = None,
+) -> Tuple[str, Dict[str, Any]]:
+    """Sample the acting defender's own act and return (action, meta)."""
+    ws = defensive_action_weights(
+        player, read=read, danger=danger, perception_mult=perception_mult,
+        ball_aerial=ball_aerial, feasible=feasible, base=base)
+    r = rng or random
+    action = r.choices(DEF_ACTION_MODES, weights=ws)[0]
+    md: Dict[str, Any] = {
+        "def_action_actor": str(getattr(player, "name", "") or ""),
+        "def_action_feasible": bool(feasible),
+        "def_action_site": site,
+    }
+    if read is not None:
+        md.update(read_meta(read))
+    md["def_action_weights"] = {
+        a: round(ws[i], 4) for i, a in enumerate(DEF_ACTION_MODES)}
+    _set_last({
+        "seam": "def_action", "actor": md["def_action_actor"],
+        "site": site, "action": action,
+        "danger": round(float(danger if danger is not None
+                              else (getattr(read, "danger", 0.0) if read else 0.0)), 1),
+    })
+    return action, md
 
 
 @dataclass
@@ -599,7 +786,14 @@ def press_decision(engine: Any, defending_team: str,
     committed defender is the one recorded as pressing.  If nobody commits,
     the team does not press this touch.
     """
-    context = max(0.05, float(zone_prob) * float(team_mult))
+    zone_prob = float(zone_prob)
+    team_mult = float(team_mult)
+    if authority_calib_enabled():
+        # Team instruction scales appetite once; do not double-discount via
+        # both candidate context and post-hoc multiplier.
+        context = _clamp(0.35 + 0.65 * zone_prob * team_mult, 0.20, 1.0)
+    else:
+        context = max(0.05, zone_prob * team_mult)
     cands = _evaluate_candidates(
         engine, defending_team, def_players, x, y, minute,
         own_dir=own_dir, own_goal_x=own_goal_x, mode="press",
@@ -612,7 +806,8 @@ def press_decision(engine: Any, defending_team: str,
         danger = _clamp(c.read.danger / 100.0)
         # Engagement range derived from the player's own read certainty/distance,
         # not a fixed table: a sharp reader engages at farther distance.
-        engage = min(1.0, max(0.5, 12.0 / max(3.0, c.distance)) * _clamp(c.read.certainty, 0.5, 1.0))
+        engage_scale = max(6.0, float(engage_range))
+        engage = min(1.0, max(0.5, engage_scale / max(3.0, c.distance)) * _clamp(c.read.certainty, 0.5, 1.0))
         # Goal-side factor from the player's own perception of position,
         # not hardcoded 1.12/0.85 geometry.
         claim_px = float(c.read.perceived_x) if c.read.perceived_x is not None else c.px
@@ -621,9 +816,32 @@ def press_decision(engine: Any, defending_team: str,
         else:
             goal_side = 1.0
         st = stakes_factor(state, engine, defending_team, c.read, mode="press")
-        c.propensity = _clamp(
-            c.propensity * engage * (0.55 + 0.90 * danger) * goal_side
-            * (st / max(0.1, 1.0)), 0.0, 0.90)
+        if authority_calib_enabled():
+            c.propensity = _clamp(
+                c.propensity * engage * (0.70 + 0.55 * danger) * goal_side,
+                0.0, 0.95)
+            if material_attempt_enabled() and c.distance <= 2.5:
+                c.propensity = max(c.propensity, 0.55)
+            elif material_attempt_enabled() and c.distance <= 4.5:
+                c.propensity = max(c.propensity, 0.35)
+        else:
+            c.propensity = _clamp(
+                c.propensity * engage * (0.55 + 0.90 * danger) * goal_side
+                * (st / max(0.1, 1.0)), 0.0, 0.90)
+        # Bench-watching carryover cue (small, decaying, no omniscience)
+        try:
+            from bench_watchers import carryover_bias as _carryover_bias
+            b = _carryover_bias(c.player, int(minute))
+            if b:
+                side = "protect_left" if float(y) < 22 else ("protect_right" if float(y) > 46 else "")
+                if side and side in b:
+                    c.propensity = _clamp(c.propensity + 0.05 * float(b[side]), 0.0, 0.95)
+                if "press_trigger" in b:
+                    c.propensity = _clamp(c.propensity + 0.03 * float(b["press_trigger"]), 0.0, 0.95)
+                if "rest_defence" in b:
+                    c.propensity = _clamp(c.propensity - 0.02 * float(b["rest_defence"]), 0.0, 0.95)
+        except Exception:
+            pass
         c.committed = _roll(c.propensity, rng)
     best = _best_committed(cands, "press")
     if best is None:
@@ -689,6 +907,14 @@ def filter_race_defenders(engine: Any, defending_team: str,
         st = stakes_factor(state, engine, defending_team, read, mode=mode)
         prop = commit_propensity(p, read, dist, mode=mode, stakes=st)
         committed = read_usable(read) and _roll(prop, rng)
+        # Material contest: physically engaged defender contests even if the
+        # perception/read roll declined. Keeps real challenges from vanishing.
+        if (not committed and authority_calib_enabled() and material_attempt_enabled()
+                and tp is not None and dist <= 3.5):
+            # Must have at least some read signal (seen or memory) OR be very close.
+            if read_usable(read) or dist <= 1.8:
+                committed = True
+                prop = max(prop, 0.45 if dist <= 2.0 else 0.25)
         meta[name] = {
             "seen": bool(read.visible),
             "certainty": round(read.certainty, 3),
@@ -697,6 +923,7 @@ def filter_race_defenders(engine: Any, defending_team: str,
             "perceived_y": round(read.perceived_y, 1),
             "propensity": round(prop, 3),
             "committed": bool(committed),
+            "distance": round(dist, 2),
         }
         if committed:
             kept.append(p)
@@ -931,18 +1158,37 @@ def interception_reach(
 
     read = own_read(engine, defender, defending_team, ball_x, ball_y, minute,
                     own_dir=own_dir, own_goal_x=own_goal_x)
+    px, py = _player_xy(engine, defender)
+    true_dist = math.hypot(px - float(ball_x), py - float(ball_y))
+
     if not read_usable(read):
+        # Material fallback: a defender physically at the contact point can
+        # still contest an interception that physics already placed there.
+        if authority_calib_enabled() and material_attempt_enabled() and true_dist <= 2.8:
+            md = {
+                "def_authority": True,
+                "def_authority_mode": "interception_reach",
+                "def_interception_true_dist": round(true_dist, 1),
+                "def_material_fallback": True,
+                "def_read_usable": False,
+            }
+            _set_last({"seam": "interception_reach", "actor": str(getattr(defender, "name", "")), "committed": True, "material_fallback": True})
+            return True, md
         return False, None
 
-    px, py = _player_xy(engine, defender)
     rbx, rby = _perceived_ball_xy(read, ball_x, ball_y)
     # Distance from the defender to where they perceive the ball vs true ball.
     perceived_dist = math.hypot(px - rbx, py - rby)
-    true_dist = math.hypot(px - float(ball_x), py - float(ball_y))
     # Certainty scales effective reach: certain defenders reach farther.
-    effective_reach = 2.2 * _clamp(getattr(read, "certainty", 0.5), 0.5, 1.0)
+    reach_base = 3.2 if authority_calib_enabled() else 2.2
+    effective_reach = reach_base * _clamp(getattr(read, "certainty", 0.5), 0.5, 1.0)
 
     committed = perceived_dist <= effective_reach
+    # Material fallback: physics placed defender at contact; don't deny reach
+    # just because perception underestimates by a small margin.
+    if (not committed and authority_calib_enabled() and material_attempt_enabled()
+            and true_dist <= 2.5):
+        committed = True
     md = read_meta(read)
     md.update({
         "def_authority": True,
@@ -980,7 +1226,19 @@ def block_reach(
 
     read = own_read(engine, defender, defending_team, ball_x, ball_y, minute,
                     own_dir=own_dir, own_goal_x=own_goal_x)
+    px, py = _player_xy(engine, defender)
+    true_dist = math.hypot(px - float(ball_x), py - float(ball_y))
     if not read_usable(read):
+        if authority_calib_enabled() and material_attempt_enabled() and true_dist <= 3.0:
+            md = {
+                "def_authority": True,
+                "def_authority_mode": "block_reach",
+                "def_block_perceived_dist": round(true_dist, 1),
+                "def_material_fallback": True,
+                "def_read_usable": False,
+            }
+            _set_last({"seam": "block_reach", "actor": str(getattr(defender, "name", "")), "committed": True, "material_fallback": True})
+            return True, md
         return False, None
 
     # DNA tackling attribute (0-100) scaled by read certainty
@@ -989,15 +1247,17 @@ def block_reach(
     certainty = _clamp(getattr(read, "certainty", 0.5), 0.5, 1.0)
 
     # Effective reach = tackling * certainty * baseline
-    baseline = 3.0  # 3m baseline reach for average defender
-    effective_reach = baseline * tackling * certainty
+    baseline = 4.5 if authority_calib_enabled() else 3.0
+    effective_reach = baseline * (0.55 + 0.45 * tackling) * (0.65 + 0.35 * certainty)
 
     # Defender distance to the perceived ball position
-    px, py = _player_xy(engine, defender)
     rbx, rby = _perceived_ball_xy(read, ball_x, ball_y)
     perceived_dist = math.hypot(px - rbx, py - rby)
 
     committed = perceived_dist <= effective_reach
+    if (not committed and authority_calib_enabled() and material_attempt_enabled()
+            and true_dist <= 2.8):
+        committed = True
     md = read_meta(read)
     md.update({
         "def_authority": True,
@@ -1006,6 +1266,7 @@ def block_reach(
         "def_block_certainty": round(certainty, 3),
         "def_block_reach": round(effective_reach, 1),
         "def_block_perceived_dist": round(perceived_dist, 1),
+        "def_block_true_dist": round(true_dist, 1),
     })
     _set_last({
         "seam": "block_reach",
@@ -1035,7 +1296,19 @@ def aerial_contest_read(
 
     read = own_read(engine, defender, defending_team, ball_x, ball_y, minute,
                     own_dir=own_dir, own_goal_x=own_goal_x)
+    px, py = _player_xy(engine, defender)
+    true_dist = math.hypot(px - float(ball_x), py - float(ball_y))
     if not read_usable(read):
+        if authority_calib_enabled() and material_attempt_enabled() and true_dist <= 3.0:
+            md = {
+                "def_authority": True,
+                "def_authority_mode": "aerial_contest_read",
+                "def_material_fallback": True,
+                "def_read_usable": False,
+                "def_aerial_true_dist": round(true_dist, 1),
+            }
+            _set_last({"seam": "aerial_contest_read", "actor": str(getattr(defender, "name", "")), "committed": True, "material_fallback": True})
+            return 1, md
         return 0, None
 
     dna = getattr(defender, "dna", None)
@@ -1043,14 +1316,19 @@ def aerial_contest_read(
     certainty = _clamp(getattr(read, "certainty", 0.5), 0.5, 1.0)
 
     # Defender distance to perceived ball position vs true ball position
-    px, py = _player_xy(engine, defender)
     rbx, rby = _perceived_ball_xy(read, ball_x, ball_y)
     perceived_dist = math.hypot(px - rbx, py - rby)
 
     # Confidence combines read certainty, aerial dominance, and distance
     # Closer ball + better aerial + sharper read = higher contest confidence
-    dist_factor = _clamp(1.0 - perceived_dist / 20.0, 0.0, 1.0)  # falloff beyond 20m
-    confidence = _clamp(aerial * certainty * dist_factor, 0.0, 1.0)
+    if authority_calib_enabled():
+        dist_factor = _clamp(1.0 - perceived_dist / 12.0, 0.0, 1.0)
+        confidence = _clamp((0.30 + 0.45 * aerial) * (0.45 + 0.55 * certainty) * (0.35 + 0.65 * dist_factor), 0.0, 1.0)
+        commit = confidence > 0.18 or (material_attempt_enabled() and true_dist <= 2.5)
+    else:
+        dist_factor = _clamp(1.0 - perceived_dist / 20.0, 0.0, 1.0)  # falloff beyond 20m
+        confidence = _clamp(aerial * certainty * dist_factor, 0.0, 1.0)
+        commit = confidence > 0.5
 
     md = read_meta(read)
     md.update({
@@ -1059,6 +1337,7 @@ def aerial_contest_read(
         "def_aerial_aerial": round(aerial, 3),
         "def_aerial_certainty": round(certainty, 3),
         "def_aerial_perceived_dist": round(perceived_dist, 1),
+        "def_aerial_true_dist": round(true_dist, 1),
         "def_aerial_confidence": round(confidence, 3),
     })
     _set_last({
@@ -1069,7 +1348,7 @@ def aerial_contest_read(
         "perceived_dist": round(perceived_dist, 1),
         "confidence": round(confidence, 3),
     })
-    return int(confidence > 0.5), md  # binary commit decision based on threshold
+    return int(commit), md  # binary commit decision
 
 
 # ─────────────────────────────────────────────
@@ -1083,7 +1362,10 @@ def transition_press_decision(
     state: Any = None, rng: Any = None,
 ) -> Tuple[Optional[Any], bool, Optional[Dict[str, Any]]]:
     """Each pressing player reads the transition and decides to hunt the ball."""
-    context = max(0.05, float(press_intensity))
+    if authority_calib_enabled():
+        context = _clamp(0.45 + 0.55 * float(press_intensity), 0.25, 1.0)
+    else:
+        context = max(0.05, float(press_intensity))
     cands = _evaluate_candidates(
         engine, pressing_team, players, x, y, minute,
         own_dir=own_dir, own_goal_x=own_goal_x,
@@ -1097,8 +1379,14 @@ def transition_press_decision(
         danger = _clamp(c.read.danger / 100.0)
         st = stakes_factor(state, engine, pressing_team, c.read,
                            mode="presser")
-        c.propensity = _clamp(
-            c.propensity * (0.60 + 0.55 * danger) * st, 0.05, 0.90)
+        if authority_calib_enabled():
+            c.propensity = _clamp(
+                c.propensity * (0.75 + 0.40 * danger), 0.05, 0.95)
+            if material_attempt_enabled() and c.distance <= 3.0:
+                c.propensity = max(c.propensity, 0.45)
+        else:
+            c.propensity = _clamp(
+                c.propensity * (0.60 + 0.55 * danger) * st, 0.05, 0.90)
         c.committed = _roll(c.propensity, rng)
     best = _best_committed(cands, "transition_press")
     if best is None:
@@ -1217,12 +1505,13 @@ def takeon_defend_decision(
 
     read = own_read(engine, defender, defending_team, carrier_x, carrier_y,
                     minute, own_dir=own_dir, own_goal_x=own_goal_x)
+    true_px, true_py = _player_xy(engine, defender)
+    true_dist = math.hypot(true_px - float(carrier_x), true_py - float(carrier_y))
     if not read_usable(read):
         # Material contest: physically close defender still contests (no
         # omniscient read required). Preserves physics when authority is on.
-        px, py = _player_xy(engine, defender)
-        dist = math.hypot(px - float(carrier_x), py - float(carrier_y))
-        if dist <= 2.5:
+        material_limit = 3.5 if (authority_calib_enabled() and material_attempt_enabled()) else 2.5
+        if true_dist <= material_limit:
             _bump("takeon_defend", "takeon_commit")
             md = {
                 "def_authority": True,
@@ -1230,7 +1519,7 @@ def takeon_defend_decision(
                 "def_committed": True,
                 "def_read_usable": False,
                 "def_material_fallback": True,
-                "def_distance": round(dist, 2),
+                "def_distance": round(true_dist, 2),
             }
             _set_last({"seam": "takeon_defend", "actor": str(getattr(defender, "name", "")), "committed": True, "material_fallback": True})
             return True, md
@@ -1243,7 +1532,9 @@ def takeon_defend_decision(
     dist = math.hypot(px - rbx, py - rby)
     st = stakes_factor(state, engine, defending_team, read, mode="engage")
     # Take-on is a close contest, but EPL defenders close down from ~7.5m.
-    context = _clamp(1.05 - (dist / 7.5), 0.35, 1.0)
+    ctx_scale = 9.5 if authority_calib_enabled() else 7.5
+    ctx_floor = 0.30 if authority_calib_enabled() else 0.35
+    context = _clamp(1.05 - (dist / ctx_scale), ctx_floor, 1.0)
     prop = commit_propensity(defender, read, dist, mode="engage",
                              stakes=st, context=context)
     # Tackling/anticipation bias: a clean tackler commits; a cautious one jockeys.
@@ -1252,13 +1543,23 @@ def takeon_defend_decision(
     anticipation = _clamp(_dna_attr(dna, "mental", "anticipation", 50.0) / 100.0, 0.0, 1.0)
     aggression = _clamp(_dna_attr(dna, "mental", "aggression", 50.0) / 100.0, 0.0, 1.0)
     style = 0.85 + 0.22 * tackling + 0.15 * anticipation + 0.12 * (aggression - 0.5)
-    prop = _clamp(prop * style, 0.10, 0.95)
+    prop_floor = 0.08 if authority_calib_enabled() else 0.10
+    prop = _clamp(prop * style, prop_floor, 0.96)
     # Material contest floor: a defender physically on top of the carrier
     # can still contest even if the read is poor.
-    if dist <= 2.0:
-        prop = max(prop, 0.55)
-    elif dist <= 3.5:
-        prop = max(prop, 0.30)
+    if authority_calib_enabled() and material_attempt_enabled():
+        mat_dist = min(dist, true_dist)
+        if mat_dist <= 2.0:
+            prop = max(prop, 0.72)
+        elif mat_dist <= 3.5:
+            prop = max(prop, 0.50)
+        elif mat_dist <= 5.0:
+            prop = max(prop, 0.28)
+    else:
+        if dist <= 2.0:
+            prop = max(prop, 0.55)
+        elif dist <= 3.5:
+            prop = max(prop, 0.30)
     commit = _roll(prop, rng)
     key = "takeon_commit" if commit else "takeon_declined"
     _bump("takeon_defend", key)
@@ -1270,6 +1571,7 @@ def takeon_defend_decision(
         "def_takeon_tackling": round(tackling, 3),
         "def_takeon_anticipation": round(anticipation, 3),
         "def_committed": commit,
+        "def_distance_true": round(true_dist, 2),
     })
     _set_last({
         "seam": "takeon_defend",
@@ -1277,6 +1579,7 @@ def takeon_defend_decision(
         "propensity": round(prop, 3),
         "committed": commit,
         "distance": round(dist, 2),
+        "true_dist": round(true_dist, 2),
     })
     return commit, md
 

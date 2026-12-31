@@ -3965,6 +3965,11 @@ class PLOFAExporter:
                 ],
             },
             "defensive_awareness": self._defensive_awareness_json(),
+            "touchline": {
+                "instructions": getattr(self.state, "touchline_instructions", {}),
+                "history": getattr(self.state, "touchline_history", []),
+                "bench_conversations": getattr(self.state, "bench_conversations", []),
+            },
             "third_progression": {
                 "teams": [
                     {

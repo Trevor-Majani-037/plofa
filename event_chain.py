@@ -51,7 +51,7 @@ from set_piece_routines import (
     SetPieceRoutine, corner_delivery, receiver_weight,
 )
 from possession_physics import (
-    PossessionEpisode, aim_shot_flight, aim_penalty_placement,
+    PossessionEpisode, aim_shot_flight, aim_penalty_placement, aim_freekick_placement,
     ground_pass_speed, shot_speed, header_shot_speed,
     sprint_speed, acceleration, reaction_time, control_radius, tackle_radius,
     jump_height, standing_reach, dive_extension, dive_speed, aerial_delivery_speed,
@@ -780,6 +780,15 @@ def _shot_speed_for_player(player: "PlayerProfile", body_part: str = "foot") -> 
 # CHAIN RESULT — What every chain returns
 # ─────────────────────────────────────────────
 
+# Nominal goal-kick restart marker (x, own-goal frame).  This is ONLY the
+# ChainResult/pending-restart hint: the engine never reads restart_x for a
+# goal kick (GoalKickChain emits the real kick coordinates itself; only
+# throw-ins consume pending_restart_x).  It used to be a per-event
+# random.uniform(8, 18) that advanced the shared RNG without affecting a
+# single event -- noise, not variation. 12.0 matches the restart test's
+# pinned GK position.
+GOAL_KICK_MARKER_X = 12.0
+
 @dataclass
 class ChainResult:
     """
@@ -1203,6 +1212,22 @@ class BaseChain:
         agility_attr = float(getattr(getattr(dna, "physical", None), "agility", 50.0))
         body_mass_kg = body_mass(strength_attr)
         balance_val = body_balance(strength_attr, agility_attr, ball_control)
+        pz = pvz = 0.0
+        pgrounded = True
+        pmode = "grounded"
+        if position_engine is not None:
+            st = getattr(position_engine, "states", {}).get(getattr(player, "name", ""))
+            if st is not None:
+                try:
+                    from position_engine import player_z_enabled as _pz_enabled
+                    _z_on = _pz_enabled()
+                except Exception:
+                    _z_on = False
+                if _z_on:
+                    pz = float(getattr(st, "z", 0.0) or 0.0)
+                    pvz = float(getattr(st, "vz", 0.0) or 0.0)
+                    pgrounded = bool(getattr(st, "grounded", True))
+                    pmode = str(getattr(st, "vertical_mode", "grounded") or "grounded")
         return MovingPlayer(
             player=player,
             position=Vec2(x, y),
@@ -1218,6 +1243,7 @@ class BaseChain:
             dive_speed=dive_speed(reflexes) if is_gk else 2.2,
             body_mass_kg=body_mass_kg,
             balance=balance_val,
+            z=pz, vz=pvz, grounded=pgrounded, vertical_mode=pmode,
         )
 
     @classmethod
@@ -1598,10 +1624,6 @@ class BaseChain:
             tight *= 0.55  # chasing from behind = far less dangerous
 
         return max(0.0, min(1.0, tight))
-
-    @staticmethod
-    def position_weight(pos: str, preferred: List[str], weight: float = 4.0) -> float:
-        return weight if pos in preferred else 1.0
 
     # ── DIRECTION-AWARE PITCH HELPERS ──────────────────────────────
     # In real football, home team attacks right (toward x=105) and
@@ -3713,7 +3735,7 @@ class PossessionChain(BaseChain):
                             import defensive_authority as _da
                             _race_pool, _race_reads = _da.filter_race_defenders(
                                 position_engine, _def_team, _race_pool,
-                                x, y, _da._clock_min(state, minute),
+                                end_px, end_py, _da._clock_min(state, minute),
                                 own_dir=not bool(attacks_right),
                                 own_goal_x=(105.0 if attacks_right else 0.0),
                                 mode="race")
@@ -3839,9 +3861,11 @@ class PossessionChain(BaseChain):
                         if pass_resolution.outcome == "intercepted" and pass_resolution.interceptor is not None:
                             _int_player = pass_resolution.interceptor.player
                             _int_reach_ok = True
+                            _int_calib = False
                             if _def_authority_on():
                                 try:
                                     import defensive_authority as _da
+                                    _int_calib = bool(getattr(_da, "authority_calib_enabled", lambda: False)())
                                     _int_reach_ok, _int_reach_md = _da.interception_reach(
                                         position_engine, _def_team, _int_player,
                                         pass_resolution.contact_point.x,
@@ -3854,7 +3878,8 @@ class PossessionChain(BaseChain):
                                         _race_auth_meta["interception_reach"] = _int_reach_md
                                 except Exception:
                                     _int_reach_ok = True
-                            if not _int_reach_ok:
+                            if (not _int_reach_ok) and (not _int_calib):
+                                # Legacy authority behavior: unreachable read cancels.
                                 success = True
                             else:
                                 int_dna = _int_player.dna
@@ -3864,6 +3889,10 @@ class PossessionChain(BaseChain):
                                 passer_skill = passing / 100.0
                                 intercept_prob = 0.15 + (int_skill - passer_skill) * 0.35
                                 intercept_prob = max(0.08, min(0.50, intercept_prob))
+                                if (not _int_reach_ok) and _int_calib:
+                                    # Calib: poor read reduces but does not erase a
+                                    # physically-resolved interception.
+                                    intercept_prob *= 0.35
                                 if random.random() < intercept_prob:
                                     success = False
                                     interceptor = (
@@ -3906,7 +3935,7 @@ class PossessionChain(BaseChain):
                                 import defensive_authority as _da
                                 _fb_pool, _fb_reads = _da.filter_race_defenders(
                                     position_engine, _def_team, _fb_pool,
-                                    x, y, _da._clock_min(state, minute),
+                                    end_px, end_py, _da._clock_min(state, minute),
                                     own_dir=not bool(attacks_right),
                                     own_goal_x=(105.0 if attacks_right else 0.0),
                                     mode="race")
@@ -4131,6 +4160,11 @@ class PossessionChain(BaseChain):
                                 own_goal_x=(105.0 if attacks_right else 0.0),
                                 exclude=receiver.name,
                             )
+                            if _blk is None and bool(getattr(_da, "authority_calib_enabled", lambda: False)()):
+                                _blk, _lane = cls._pick_pass_blocker(
+                                    x, y, end_px, end_py, def_players,
+                                    position_engine, exclude=receiver.name,
+                                )
                         except Exception:
                             _blk, _lane = cls._pick_pass_blocker(
                                 x, y, end_px, end_py, def_players,
@@ -4565,6 +4599,22 @@ class PossessionChain(BaseChain):
                         and aerial_resolution.winner in aerial_attackers
                     )
                     duel_physics = episode.physics_meta("aerial_duel")
+                    try:
+                        from position_engine import player_z_enabled as _pz_on, set_vertical_state as _set_vz
+                        if _pz_on() and position_engine is not None:
+                            _now_s = float(getattr(state, 'match_clock_s', 0.0) or 0.0)
+                            _wn = ''
+                            if getattr(aerial_resolution, 'winner', None) is not None:
+                                _wn = getattr(getattr(aerial_resolution.winner, 'player', None), 'name', '')
+                            for _mp in (aerial_attackers + aerial_defenders):
+                                _nm = getattr(getattr(_mp, 'player', None), 'name', '')
+                                _stz = position_engine.states.get(_nm)
+                                if _stz is None:
+                                    continue
+                                _mode = 'landing' if _nm == _wn and _wn else 'grounded'
+                                _set_vz(_stz, z=0.0, vz=0.0, grounded=True, vertical_mode=_mode, now_s=_now_s)
+                    except Exception:
+                        pass
                 else:
                     att_wins = random.random() < (
                         DNAFactory.get_aerial_success_rate(last_player.dna)
@@ -4725,7 +4775,7 @@ class PossessionChain(BaseChain):
                                         if def_players else "")
                             _tb_pool, _tb_reads = _da.filter_race_defenders(
                                 position_engine, _tb_team, _tb_pool,
-                                x, y, _da._clock_min(state, minute),
+                                end_tx, end_ty, _da._clock_min(state, minute),
                                 own_dir=not bool(attacks_right),
                                 own_goal_x=(105.0 if attacks_right else 0.0),
                                 mode="race")
@@ -4772,7 +4822,12 @@ class PossessionChain(BaseChain):
                             if _tb_auth_meta is not None and _tb_reach_md:
                                 _tb_auth_meta["interception_reach"] = _tb_reach_md
                             if not _tb_reach_ok:
-                                tb_success = True
+                                _tb_calib = bool(getattr(_da, "authority_calib_enabled", lambda: False)())
+                                # Legacy authority: unreachable read cancels.
+                                # Calib: poor read has already been material-checked
+                                # in interception_reach; don't auto-cancel physics.
+                                if not _tb_calib:
+                                    tb_success = True
                         except Exception:
                             pass
                 else:
@@ -5000,6 +5055,8 @@ class PossessionChain(BaseChain):
                         end_drb_y = y
                     end_drb_y = max(5, min(63, end_drb_y))
 
+                    _drb_contested = True
+                    _drb_actual_marker = marker
                     if position_engine is not None:
                         _drb_pool = [
                             defender for defender in def_players
@@ -5025,41 +5082,66 @@ class PossessionChain(BaseChain):
                                 _drb_pool = _drb_committed
                             except Exception:
                                 pass
-                        dribble_resolution = episode.resolve_dribble(
-                            Vec2(x, y), Vec2(end_drb_x, end_drb_y),
-                            cls._moving_player(last_player, position_engine),
-                            [
-                                cls._moving_player(defender, position_engine)
-                                for defender in _drb_pool
-                            ],
-                        )
-                        _drb_out = cls._dribble_confirmation_gate(
-                            dribble_resolution.outcome, last_player, marker
-                        )
-                        drb_success = _drb_out == "retained"
-                        if not drb_success:
-                            end_drb_x = dribble_resolution.contact_point.x
-                            end_drb_y = dribble_resolution.contact_point.y
+                        if _def_authority_on() and not _drb_pool:
+                            # No defender committed to the take-on: no duel, no
+                            # dribble-beat stat. Carrier keeps control without a
+                            # fake "dribbled past" attribution.
+                            _drb_contested = False
+                        if _drb_pool:
+                            # Attribute to an actual contestant when possible.
+                            if marker is not None and marker in _drb_pool:
+                                _drb_actual_marker = marker
+                            else:
+                                _drb_actual_marker = min(
+                                    _drb_pool,
+                                    key=lambda d: math.hypot(
+                                        float((position_engine.get_position(d.name) or (x, y))[0]) - x,
+                                        float((position_engine.get_position(d.name) or (x, y))[1]) - y,
+                                    ),
+                                )
+                        if _drb_contested:
+                            dribble_resolution = episode.resolve_dribble(
+                                Vec2(x, y), Vec2(end_drb_x, end_drb_y),
+                                cls._moving_player(last_player, position_engine),
+                                [
+                                    cls._moving_player(defender, position_engine)
+                                    for defender in _drb_pool
+                                ],
+                            )
+                            _drb_tackler = getattr(dribble_resolution.tackler, "player", None) or _drb_actual_marker
+                            _drb_out = cls._dribble_confirmation_gate(
+                                dribble_resolution.outcome, last_player, _drb_tackler
+                            )
+                            drb_success = _drb_out == "retained"
+                            if not drb_success:
+                                end_drb_x = dribble_resolution.contact_point.x
+                                end_drb_y = dribble_resolution.contact_point.y
+                                _drb_actual_marker = _drb_tackler or _drb_actual_marker
+                        else:
+                            drb_success = True
                     else:
                         drb_success = random.random() < DNAFactory.get_dribble_success_rate(last_player.dna)
 
-                    if drb_success:
+                    if not _drb_contested:
+                        # No contest: carry on without a dribble duel event.
+                        pass
+                    elif drb_success:
                         # Retained: the carrier reaches the selected target.
                         pass
-                        
+
                         result.add(cls.make_event(
                             minute,
                             EventType.DRIBBLE_SUCCESS,
                             attacking_team, last_player.name,
                             phase, game_state,
-                            secondary_player=marker.name if marker else None,
+                            secondary_player=_drb_actual_marker.name if _drb_actual_marker else None,
                             location_x=x, location_y=y,
                             end_x=end_drb_x, end_y=end_drb_y,
                             outcome=True,
                             metadata={
                                 "dribbled_past": True,
                                 "defender_distance": round(min_dist, 2),
-                                "beat_defender": marker.name if marker else "unknown",
+                                "beat_defender": _drb_actual_marker.name if _drb_actual_marker else "unknown",
                                 "resolution": "contact_window" if position_engine is not None else "legacy_dribble",
                                 "physics": episode.physics_meta("dribble") if position_engine is not None else None,
                             },
@@ -5071,19 +5153,19 @@ class PossessionChain(BaseChain):
                     else:
                         # Geometry places the turnover at the tackle contact.
                         fail_reason = "tackled"
-                        
+
                         result.add(cls.make_event(
                             minute,
                             EventType.DRIBBLE_FAIL,
                             attacking_team, last_player.name,
                             phase, game_state,
-                            secondary_player=marker.name if marker else None,
+                            secondary_player=_drb_actual_marker.name if _drb_actual_marker else None,
                             location_x=x, location_y=y,
                             end_x=end_drb_x, end_y=end_drb_y,
                             outcome=False,
                             metadata={
                                 "failure_reason": fail_reason,
-                                "defender_distance": round(min_dist, 2) if marker else None,
+                                "defender_distance": round(min_dist, 2) if _drb_actual_marker else None,
                                 "resolution": "contact_window" if position_engine is not None else "legacy_dribble",
                                 "physics": episode.physics_meta("dribble") if position_engine is not None else None,
                             },
@@ -5297,11 +5379,31 @@ class PossessionChain(BaseChain):
                         if cross_resolution.winner is not None:
                             winner_profile = cross_resolution.winner.player
                             winner_name = getattr(winner_profile, "name", str(winner_profile))
+                            _pz = 0.0
+                            try:
+                                _pz = max(0.0, float(getattr(cross_resolution.contact_point, 'z', 0.0)) - 1.0)
+                            except Exception:
+                                _pz = 0.0
                             episode.update_player_position(
                                 winner_name,
                                 cross_resolution.contact_point.x,
                                 cross_resolution.contact_point.y,
+                                z=_pz,
+                                vz=0.0,
+                                grounded=True,
+                                vertical_mode="landing" if _pz > 0 else "grounded",
                             )
+                            if position_engine is not None:
+                                try:
+                                    from position_engine import player_z_enabled as _pz_on, set_vertical_state as _set_vz
+                                    if _pz_on():
+                                        _stz = position_engine.states.get(winner_name)
+                                        if _stz is not None:
+                                            _set_vz(_stz, z=_pz, vz=0.0, grounded=True,
+                                                    vertical_mode=("landing" if _pz > 0 else "grounded"),
+                                                    now_s=getattr(getattr(state, 'match_clock_s', 0.0), 'real', None) if False else getattr(state, 'match_clock_s', 0.0))
+                                except Exception:
+                                    pass
                         if cross_success:
                             # BODY SHAPE: the cross taker watched the ball
                             # in, so the winner's body faces the delivery.
@@ -5360,6 +5462,32 @@ class PossessionChain(BaseChain):
                             ))
                             x, y = cpx, cpy
                             episode.set_ball(x, y)
+                            try:
+                                from position_engine import player_z_enabled as _pz_on, set_vertical_state as _set_vz
+                                _pz = _pz_on()
+                            except Exception:
+                                _pz = False
+                                _set_vz = None
+                            if _pz:
+                                try:
+                                    episode.update_player_position(gk.name, x, y, z=0.0, vz=0.0, grounded=True,
+                                                                   vertical_mode=("dive" if (runs_out or contact_z > 2.2) else "landing"))
+                                except Exception:
+                                    pass
+                            if position_engine is not None:
+                                try:
+                                    if _pz and _set_vz is not None:
+                                        _gst = position_engine.states.get(gk.name)
+                                        if _gst is not None:
+                                            _set_vz(_gst, z=0.0, vz=0.0, grounded=True,
+                                                    vertical_mode=("dive" if (runs_out or contact_z > 2.2) else "landing"),
+                                                    now_s=float(getattr(state, 'match_clock_s', 0.0) or 0.0))
+                                except Exception:
+                                    pass
+                                try:
+                                    position_engine.record_touch(gk.name, x, y, minute)
+                                except Exception:
+                                    pass
                             result.possession_lost = True
                         else:
                             cx = cross_resolution.contact_point.x
@@ -5521,7 +5649,7 @@ class PossessionChain(BaseChain):
                 result.restart_type = "goal_kick"
                 # Award to defending team (opposite of attacking_team)
                 result.restart_team = ""  # Will be determined by MatchEngine
-                result.restart_x = random.uniform(8, 18)  # GK position
+                result.restart_x = GOAL_KICK_MARKER_X  # nominal GK marker; GoalKickChain owns the real spot
                 result.restart_y = 34.0  # Center of goal area
                 result.possession_lost = True  # Ball is out, possession ends
 
@@ -5999,6 +6127,18 @@ class PossessionChain(BaseChain):
         confidence = getattr(getattr(passer, "dna", None), "form", None)
         conf = (confidence.confidence / 100.0) if confidence is not None else 0.5
         confidence_factor = 0.85 - conf * 0.55   # 0.85 (low conf) .. 0.30 (high conf)
+        # Bench-watching carryover: if passer watched turnovers/risk, prefer safer option.
+        try:
+            from bench_watchers import carryover_bias as _cb
+            _min = int(getattr(match_state, "minute", getattr(match_state, "current_minute", 0)) or 0)
+            _b = _cb(passer, _min)
+            if _b.get("safer_pass"):
+                confidence_factor = min(0.95, confidence_factor + 0.10 * float(_b["safer_pass"]))
+            if _b.get("rest_defence"):
+                # slightly less risky progression when protecting transitions
+                confidence_factor = min(0.95, confidence_factor + 0.05 * float(_b["rest_defence"]))
+        except Exception:
+            pass
 
         # Bug fix (GK positional regression): GK used to share the flat
         # "everyone else" weight (1.0) with CB/LB/RB/CDM here. Measured
@@ -7512,10 +7652,33 @@ class AttackChain(BaseChain):
         shooter_name: str = "",
         assister_name: str = "",
         decision_meta: Optional[Dict[str, Any]] = None,
+        transition: bool = False,
     ) -> ChainResult:
         result = ChainResult()
         phase  = state.phase
         gs     = state.game_state
+
+        # Cause -> label. Restart types (penalty/corner/free kick) are real
+        # causes from the game state. In-play shots are NOT prenamed: a fast
+        # break is a post-hoc classification of a transition-caused attack,
+        # not a label chosen before the shot is played.
+        _restart_situations = {
+            SituationType.PENALTY,
+            SituationType.CORNER,
+            SituationType.DIRECT_FREEKICK,
+            SituationType.CROSSED_FREEKICK,
+        }
+        transition_cause = bool(transition) or (situation == SituationType.FAST_BREAK)
+        if situation in _restart_situations:
+            situation_label = situation
+        elif transition_cause:
+            situation_label = SituationType.FAST_BREAK
+        else:
+            situation_label = SituationType.OPEN_PLAY
+        # Preserve the original `situation` name for existing logic below by
+        # making it the derived label. Gameplay modifiers that used to key on
+        # prenamed FAST_BREAK should key on `transition_cause`.
+        situation = situation_label
 
         default_anchor = 88.0 if attacks_right else 17.0
         anchor_x = context_x if context_x is not None else default_anchor
@@ -7785,23 +7948,67 @@ class AttackChain(BaseChain):
             drb_start_x = x - 5
             drb_end_x = x
             drb_physics = None
+            _ps_contested = True
+            _ps_marker = nearest_defender
             if position_engine is not None:
-                dribble_res = episode.resolve_dribble(
-                    Vec2(x, y), Vec2(x + (3.0 if attacks_right else -3.0), y),
-                    cls._moving_player(shooter, position_engine),
-                    [
-                        cls._moving_player(d, position_engine)
-                        for d in def_players
-                        if getattr(d, "position", "") != "GK"
-                    ],
-                )
-                _drb_out = cls._dribble_confirmation_gate(
-                    dribble_res.outcome, shooter, nearest_defender
-                )
-                success = _drb_out == "retained"
-                drb_end_x = dribble_res.contact_point.x
-                drb_physics = episode.physics_meta("pre_shot_dribble")
-                is_heavy_touch = False
+                _ps_pool = [
+                    d for d in def_players
+                    if getattr(d, "position", "") != "GK"
+                ]
+                if _def_authority_on() and _ps_pool:
+                    try:
+                        import defensive_authority as _da
+                        _ps_team = (getattr(def_players[0], "team_name", "")
+                                    if def_players else "")
+                        _ps_clk = _da._clock_min(state, minute)
+                        _ps_committed = []
+                        for _d in _ps_pool:
+                            _ok, _d_md = _da.takeon_defend_decision(
+                                position_engine, _ps_team, _d,
+                                x, y, _ps_clk,
+                                own_dir=not bool(attacks_right),
+                                own_goal_x=(105.0 if attacks_right else 0.0),
+                                state=state,
+                            )
+                            if _ok:
+                                _ps_committed.append(_d)
+                        _ps_pool = _ps_committed
+                    except Exception:
+                        pass
+                if _def_authority_on() and not _ps_pool:
+                    _ps_contested = False
+                if _ps_pool and nearest_defender not in _ps_pool:
+                    _ps_marker = min(
+                        _ps_pool,
+                        key=lambda d: math.hypot(
+                            float((position_engine.get_position(d.name) or (x, y))[0]) - x,
+                            float((position_engine.get_position(d.name) or (x, y))[1]) - y,
+                        ),
+                    )
+                if _ps_contested:
+                    dribble_res = episode.resolve_dribble(
+                        Vec2(x, y), Vec2(x + (3.0 if attacks_right else -3.0), y),
+                        cls._moving_player(shooter, position_engine),
+                        [
+                            cls._moving_player(d, position_engine)
+                            for d in _ps_pool
+                        ],
+                    )
+                    _ps_tackler = getattr(dribble_res.tackler, "player", None) or _ps_marker
+                    _drb_out = cls._dribble_confirmation_gate(
+                        dribble_res.outcome, shooter, _ps_tackler
+                    )
+                    success = _drb_out == "retained"
+                    drb_end_x = dribble_res.contact_point.x
+                    drb_physics = episode.physics_meta("pre_shot_dribble")
+                    is_heavy_touch = False
+                    if not success:
+                        _ps_marker = _ps_tackler or _ps_marker
+                else:
+                    success = True
+                    drb_end_x = x
+                    drb_physics = None
+                    is_heavy_touch = False
             else:
                 drb_prob = DNAFactory.get_dribble_success_rate(shooter.dna)
                 if nearest_defender:
@@ -7814,21 +8021,24 @@ class AttackChain(BaseChain):
                 heavy_touch_risk = 0.15 * (1.0 - ball_control_quality)
                 is_heavy_touch = random.random() < heavy_touch_risk
 
-            if success and not is_heavy_touch:
+            if not _ps_contested:
+                # No defender committed: no dribble duel event.
+                pass
+            elif success and not is_heavy_touch:
                 # TRUE SUCCESS: Beat defender, create better angle
                 result.add(cls.make_event(
                     minute,
                     EventType.DRIBBLE_SUCCESS,
                     attacking_team, shooter.name,
                     phase, gs,
-                    secondary_player=nearest_defender.name if nearest_defender else None,
+                    secondary_player=_ps_marker.name if _ps_marker else None,
                     location_x=drb_start_x, location_y=y,
                     end_x=x, end_y=y,
                     outcome=True,
                     metadata={
                         "dribbled_past": True,
                         "pre_shot_dribble": True,
-                        "beat_defender": nearest_defender.name if nearest_defender else "unknown",
+                        "beat_defender": _ps_marker.name if _ps_marker else "unknown",
                         "resolution": "contact_window" if position_engine is not None else "legacy_dribble",
                         "physics": drb_physics,
                     },
@@ -7845,7 +8055,7 @@ class AttackChain(BaseChain):
                     EventType.DRIBBLE_FAIL,
                     attacking_team, shooter.name,
                     phase, gs,
-                    secondary_player=nearest_defender.name if nearest_defender else None,
+                    secondary_player=_ps_marker.name if _ps_marker else None,
                     location_x=drb_start_x, location_y=y,
                     end_x=drb_end_x, end_y=y,
                     outcome=False,
@@ -7949,6 +8159,28 @@ class AttackChain(BaseChain):
         )
         shot_out = shot_res.outcome  # goal | saved | woodwork | wide | blocked
         shot_physics = episode.physics_meta("shot")
+        # Phase 2 (flagged): persist explicit vertical state for GK dive/jump and
+        # shooter contact on headed shots. Final state is grounded (event-based).
+        try:
+            from position_engine import player_z_enabled as _pz_on, set_vertical_state as _set_vz
+            if _pz_on() and position_engine is not None:
+                _now_s = float(getattr(state, "match_clock_s", 0.0) or 0.0)
+                if shot_res.goalkeeper is not None:
+                    _gk_name = getattr(getattr(shot_res.goalkeeper, "player", None), "name", "")
+                    _gst = position_engine.states.get(_gk_name)
+                    if _gst is not None:
+                        _gz = 0.0
+                        if shot_out == "saved":
+                            _gz = max(0.0, min(2.2, float(getattr(shot_res.goal_point, "z", 0.0) or 0.0) * 0.35))
+                        _set_vz(_gst, z=0.0, vz=0.0, grounded=True,
+                                vertical_mode=("dive" if (_gz > 0 or getattr(shot_res, "gk_dive_time", 0.0) > 0) else "grounded"),
+                                now_s=_now_s)
+                if body_part == "head":
+                    _sst = position_engine.states.get(getattr(shooter, "name", ""))
+                    if _sst is not None:
+                        _set_vz(_sst, z=0.0, vz=0.0, grounded=True, vertical_mode="landing", now_s=_now_s)
+        except Exception:
+            pass
         # Opta-style shot speed: the launch velocity baked into the flight
         # (20-34 m/s for a struck ball; headers are far slower). Reported as
         # the speed the ball leaves the boot/noggin — not the average over the
@@ -7969,6 +8201,19 @@ class AttackChain(BaseChain):
         })
         shot_x_end = shot_res.goal_point.x
         shot_y_end = shot_res.goal_point.y
+
+        # Phase 2: explicit block/deflection vertical state (flagged).
+        try:
+            from position_engine import player_z_enabled as _pz_on, set_vertical_state as _set_vz
+            if _pz_on() and position_engine is not None:
+                _now_s = float(getattr(state, "match_clock_s", 0.0) or 0.0)
+                if shot_out == "blocked" and getattr(shot_res, "blocker", None) is not None:
+                    _bn = getattr(getattr(shot_res.blocker, "player", None), "name", "")
+                    _bst = position_engine.states.get(_bn)
+                    if _bst is not None:
+                        _set_vz(_bst, z=0.0, vz=0.0, grounded=True, vertical_mode="landing", now_s=_now_s)
+        except Exception:
+            pass
 
         # ── KEEPER SPILL (CALIBRATION 2026-09-17) ─────────────────────
         # Real keepers parry far more than they catch, and a parried strike
@@ -8285,6 +8530,29 @@ class AttackChain(BaseChain):
                 **_shot_situation_kwargs(situation)
             ))
 
+        # ── POST-HOC SHOT SITUATION CLASSIFICATION ────────────────────
+        # Classify from what actually happened, not from a pre-named label.
+        # Restart causes (penalty/corner/free kick) are factual. A fast break
+        # is a transition-caused attack that produced a shot. The label is
+        # stamped after the shot exists.
+        _shot_types = (EventType.SHOT_ON_TARGET, EventType.SHOT_OFF_TARGET,
+                       EventType.SHOT_BLOCKED, EventType.GOAL)
+        _produced_shot = any(e.event_type in _shot_types for e in result.events)
+        if _produced_shot:
+            if situation in _restart_situations:
+                _posthoc = situation
+            elif transition_cause:
+                _posthoc = SituationType.FAST_BREAK
+            else:
+                _posthoc = SituationType.OPEN_PLAY
+            for e in result.events:
+                if e.event_type in _shot_types:
+                    e.metadata["shot_situation"] = _posthoc.value if hasattr(_posthoc, "value") else str(_posthoc)
+                    if _posthoc == SituationType.FAST_BREAK:
+                        e.metadata["fast_break"] = True
+                    if _shot_situation_stamp_on():
+                        e.situation = _posthoc
+
         # ── PHYSICS TRACE STAMP (Checkpoint 27) ─────────────────────
         if episode.trace and result.events:
             last_evt = result.events[-1]
@@ -8325,7 +8593,7 @@ class AttackChain(BaseChain):
                     result.restart_type = "goal_kick"
                     # Award to defending team
                     result.restart_team = defending_team
-                    result.restart_x = random.uniform(8, 18)
+                    result.restart_x = GOAL_KICK_MARKER_X  # nominal marker; GoalKickChain owns the real spot
                     result.restart_y = 34.0
                     result.possession_lost = True
 
@@ -8447,10 +8715,7 @@ class AttackChain(BaseChain):
             # A straight uniform(78,103) over-fed the geometry point-blank
             # chances at x~101-103 where the flight time (0.2s) makes the
             # keeper unreachable — producing near-automatic goals.
-            if situation == SituationType.FAST_BREAK:
-                dist = max(7.0, random.gauss(11.5, 4.0))
-            else:
-                dist = max(7.0, min(32.0, -14.0 * math.log(1.0 - random.random()) + 3.0))
+            dist = max(7.0, min(32.0, -14.0 * math.log(1.0 - random.random()) + 3.0))
             dist = min(32.0, dist)
             x = (105.0 - dist) if attacks_right else dist
             spread = 3.0 + dist * 0.33
@@ -8575,7 +8840,6 @@ class AttackChain(BaseChain):
     def _is_big_chance(cls, situation: SituationType, zone: str, profile: "TeamProfile") -> bool:
         base = profile.big_chance_ratio
         if situation == SituationType.PENALTY:      return True
-        if situation == SituationType.FAST_BREAK:   base *= 1.3
         if zone == "six_yard_box":                  base *= 1.4
         if zone in ("inside_box", "penalty_area"):  base *= 1.1
         return random.random() < min(0.80, base)
@@ -9492,6 +9756,20 @@ class SetPieceChain(BaseChain):
                 winner_team = att_team
             elif winner_name in [p.name for p in def_players]:
                 winner_team = def_team
+            # Phase 2: persist vertical contest outcome (flagged).
+            try:
+                from position_engine import player_z_enabled as _pz_on, set_vertical_state as _set_vz
+                if _pz_on() and position_engine is not None:
+                    _now_s = float(getattr(state, "match_clock_s", 0.0) or 0.0)
+                    for _mp in (attackers + defenders):
+                        _nm = getattr(getattr(_mp, "player", None), "name", "")
+                        _stz = position_engine.states.get(_nm)
+                        if _stz is None:
+                            continue
+                        _mode = "landing" if (_nm == winner_name and winner_name) else "grounded"
+                        _set_vz(_stz, z=0.0, vz=0.0, grounded=True, vertical_mode=_mode, now_s=_now_s)
+            except Exception:
+                pass
 
         # outcome authority branches
         # Who actually heads it. With a real box contested, that is
@@ -9757,6 +10035,28 @@ class SetPieceChain(BaseChain):
                     "contact_z": round((aerial.contact_point.z if aerial is not None else corner_height), 2),
                 },
             ))
+            try:
+                from position_engine import player_z_enabled as _pz_on, set_vertical_state as _set_vz
+                _pz = _pz_on()
+            except Exception:
+                _pz = False
+            if _pz:
+                try:
+                    episode.update_player_position(gk.name, cpx, cpy, z=0.0, vz=0.0, grounded=True,
+                                                   vertical_mode=("dive" if contact_z > 2.2 else "landing"))
+                except Exception:
+                    pass
+            if position_engine is not None:
+                try:
+                    if _pz:
+                        _gst = position_engine.states.get(gk.name)
+                        if _gst is not None:
+                            _set_vz(_gst, z=0.0, vz=0.0, grounded=True,
+                                    vertical_mode=("dive" if contact_z > 2.2 else "landing"),
+                                    now_s=float(getattr(state, 'match_clock_s', 0.0) or 0.0))
+                    position_engine.record_touch(gk.name, cpx, cpy, minute)
+                except Exception:
+                    pass
 
         # ── NO CLEAR WINNER → BALL FALLS LOOSE ────────────────────
         else:
@@ -9853,7 +10153,7 @@ class SetPieceChain(BaseChain):
     #
     # Real direct free kicks get roughly 8-12 s of organisation: the referee
     # signals, the taker steps back, defenders jog across and the wall forms.
-    # 9.0 s at the engine's own top speeds (5.0 + pace*0.042 m/s, 7.3-8.7 in
+    # 9.0 s at the engine's own top speeds (5.0 + pace*0.052 m/s, 7.3-8.7 in
     # practice) is a 65-78 m budget, which every outfielder comfortably
     # covers from anywhere on the pitch — and that is the point. The bound is
     # retained deliberately rather than removed: a keeper 60 m upfield
@@ -9924,7 +10224,7 @@ class SetPieceChain(BaseChain):
                     sx, sy = fk_x, fk_y
                 pace = float(getattr(getattr(p.dna, "physical", None),
                                      "pace", 60.0))
-                top_speed = 5.0 + max(0.0, min(100.0, pace)) * 0.042
+                top_speed = 5.0 + max(0.0, min(100.0, pace)) * 0.052
                 budget = top_speed * cls.WALL_SETUP_S
                 d = _m.hypot(tx - sx, ty - sy)
                 if d > budget and d > 0.0:
@@ -10060,10 +10360,20 @@ class SetPieceChain(BaseChain):
             taker_mp = cls._moving_player(taker, position_engine)
             fk_episode.register([taker_mp] + wall_mps
                                 + ([gk_mp] if gk_mp else []))
+            fk_aim = aim_freekick_placement(taker.dna, fk_x, fk_y, attacks_right)
+            for _e in reversed(result.events):
+                if _e.event_type == EventType.FREEKICK_DIRECT and getattr(_e, "player", None) == taker.name and getattr(_e, "minute", None) == minute:
+                    _md = dict(getattr(_e, "metadata", {}) or {})
+                    _md["fk_aim"] = fk_aim
+                    _e.metadata = _md
+                    break
             flight = aim_shot_flight(
                 taker.dna, fk_x, fk_y,
                 random.choice(["right_foot", "left_foot"]),
                 attacks_right, under_pressure=False,
+                target_y_override=fk_aim["target_y"],
+                target_z_override=fk_aim["target_z"],
+                aim_error_mult=0.85,
             )
             shot_res = fk_episode.resolve_shot(
                 flight, gk_mp, blockers=wall_mps,
@@ -10072,6 +10382,25 @@ class SetPieceChain(BaseChain):
                               if (_gk_read_on() and gk is not None) else 0.0),
             )
             outcome = shot_res.outcome
+            try:
+                from position_engine import player_z_enabled as _pz_on, set_vertical_state as _set_vz
+                if _pz_on() and position_engine is not None:
+                    _now_s = float(getattr(state, "match_clock_s", 0.0) or 0.0)
+                    if shot_res.goalkeeper is not None:
+                        _gk_name = getattr(getattr(shot_res.goalkeeper, "player", None), "name", "")
+                        _gst = position_engine.states.get(_gk_name)
+                        if _gst is not None:
+                            _gz = max(0.0, min(2.2, float(getattr(shot_res.goal_point, "z", 0.0) or 0.0) * 0.35))
+                            _set_vz(_gst, z=0.0, vz=0.0, grounded=True,
+                                    vertical_mode=("dive" if (outcome == "saved" or _gz > 0 or getattr(shot_res, "gk_dive_time", 0.0) > 0) else "grounded"),
+                                    now_s=_now_s)
+                    if outcome == "blocked" and getattr(shot_res, "blocker", None) is not None:
+                        _bn = getattr(getattr(shot_res.blocker, "player", None), "name", "")
+                        _bst = position_engine.states.get(_bn)
+                        if _bst is not None:
+                            _set_vz(_bst, z=0.0, vz=0.0, grounded=True, vertical_mode="landing", now_s=_now_s)
+            except Exception:
+                pass
             # The terminus rides on the event as end_x/end_y, so the shot map
             # draws the real flight rather than reconstructing one.
             end_x, end_y = shot_res.goal_point.x, shot_res.goal_point.y
@@ -10083,6 +10412,11 @@ class SetPieceChain(BaseChain):
                 "flight_time_s": round(shot_res.flight_time, 3),
                 "shot_speed_mps": round(shot_res.ball_speed_at_contact, 2),
                 "resolution": outcome,
+                "fk_aim": fk_aim,
+                "fk_target_y": fk_aim.get("target_y"),
+                "fk_target_z": fk_aim.get("target_z"),
+                "fk_target_side": fk_aim.get("side"),
+                "fk_target_height": fk_aim.get("height"),
             }
 
             if outcome in ("goal", "saved"):
@@ -10638,12 +10972,13 @@ class TransitionChain(BaseChain):
                 minute, counter_team, defending_team,
                 counter_players, def_players,
                 counter_profile, counter_profile,
-                state, SituationType.FAST_BREAK,
+                state, SituationType.OPEN_PLAY,
                 context_x=pass_end_x, context_y=pass_end_y,
                 position_engine=position_engine,
                 attacks_right=counter_attacks_right,
                 shooter_name=shooter.name,
                 assister_name=carrier.name,
+                transition=True,
             )
             result.events.extend(attack.events)
             result.goal_scored    = attack.goal_scored
@@ -10668,12 +11003,13 @@ class TransitionChain(BaseChain):
                 minute, counter_team, defending_team,
                 [carrier], def_players,
                 counter_profile, counter_profile,
-                state, SituationType.FAST_BREAK,
+                state, SituationType.OPEN_PLAY,
                 context_x=x, context_y=y,
                 position_engine=position_engine,
                 attacks_right=counter_attacks_right,
                 shooter_name=carrier.name,
                 assister_name="",
+                transition=True,
             )
             result.events.extend(attack.events)
             result.goal_scored    = attack.goal_scored
@@ -10993,6 +11329,14 @@ class DefensiveChain(BaseChain):
                         outcome=False,
                         metadata={"from_failed_tackle": True}
                     ))
+                    try:
+                        from position_engine import mark_contact_fall as _mark_fall, contact_z_enabled as _cz_on
+                        if _cz_on() and position_engine is not None:
+                            _now_s = float(getattr(state, 'match_clock_s', 0.0) or 0.0)
+                            _mark_fall(position_engine.states, attacker.name if attacker else '', now_s=_now_s, mode='fallen')
+                            _mark_fall(position_engine.states, defender.name if defender else '', now_s=_now_s, mode='landing')
+                    except Exception:
+                        pass
                     if attacker:
                         result.add(cls.make_event(
                             minute, EventType.FOUL_WON,
@@ -11719,6 +12063,7 @@ class DisciplineChain(BaseChain):
         attacks_right: bool = True,
         booked_players: Dict[str, int] = None,
         box_penalty_chance: Optional[float] = None,
+        position_engine: Optional[PositionEngine] = None,
     ) -> ChainResult:
         result = ChainResult()
         phase, gs = state.phase, state.game_state
@@ -11748,6 +12093,14 @@ class DisciplineChain(BaseChain):
             location_x=x, location_y=y,
             metadata={"in_box": PitchZone.is_in_box(x, attacks_right=attacks_right)}
         ))
+        try:
+            from position_engine import mark_contact_fall as _mark_fall, contact_z_enabled as _cz_on
+            if _cz_on() and position_engine is not None:
+                _now_s = float(getattr(state, 'match_clock_s', 0.0) or 0.0)
+                _mark_fall(position_engine.states, victim.name if victim else '', now_s=_now_s, mode='fallen')
+                _mark_fall(position_engine.states, fouler.name if fouler else '', now_s=_now_s, mode='landing')
+        except Exception:
+            pass
 
         # FOUL_WON event for the fouled player
         if victim:
@@ -11986,6 +12339,7 @@ class ChainDispatcher:
         shooter_name: str = "",
         assister_name: str = "",
         decision_meta: Optional[Dict[str, Any]] = None,
+        transition: bool = False,
     ) -> ChainResult:
         res = AttackChain.generate(
             minute, att_team, def_team,
@@ -11997,6 +12351,7 @@ class ChainDispatcher:
             shooter_name=shooter_name,
             assister_name=assister_name,
             decision_meta=decision_meta,
+            transition=transition,
         )
         res.delayed_offside = delayed_offside
         return res
@@ -12110,6 +12465,7 @@ class ChainDispatcher:
         referee_strictness=0.5, x=None, y=None,
         attacks_right: bool = True,
         box_penalty_chance: Optional[float] = None,
+        position_engine: Optional[PositionEngine] = None,
     ) -> ChainResult:
         return DisciplineChain.generate(
             minute, fouling_team, fouled_team,
@@ -12118,6 +12474,7 @@ class ChainDispatcher:
             attacks_right=attacks_right,
             booked_players=state.booked_players,
             box_penalty_chance=box_penalty_chance,
+            position_engine=position_engine,
         )
 
     @staticmethod
@@ -12868,12 +13225,31 @@ class GoalKickChain(BaseChain):
                     if aerial_resolution.winner is not None:
                         winner_name = getattr(aerial_resolution.winner.player, "name", "")
                         if winner_name:
+                            _pz = 0.0
+                            try:
+                                _pz = max(0.0, float(getattr(aerial_resolution.contact_point, 'z', 0.0)) - 1.0)
+                            except Exception:
+                                _pz = 0.0
                             episode.update_player_position(
                                 winner_name,
                                 aerial_resolution.contact_point.x,
                                 aerial_resolution.contact_point.y,
+                                z=_pz,
+                                vz=0.0,
+                                grounded=True,
+                                vertical_mode="landing" if _pz > 0 else "grounded",
                             )
                             if position_engine is not None:
+                                try:
+                                    from position_engine import player_z_enabled as _pz_on, set_vertical_state as _set_vz
+                                    if _pz_on():
+                                        _stz = position_engine.states.get(winner_name)
+                                        if _stz is not None:
+                                            _set_vz(_stz, z=_pz, vz=0.0, grounded=True,
+                                                    vertical_mode=("landing" if _pz > 0 else "grounded"),
+                                                    now_s=getattr(state, 'match_clock_s', 0.0))
+                                except Exception:
+                                    pass
                                 position_engine.record_touch(winner_name, aerial_resolution.contact_point.x, aerial_resolution.contact_point.y, minute)
                 else:
                     att_win = random.random() < 0.50
@@ -12990,12 +13366,31 @@ class ThrowInChain(BaseChain):
                     if aerial_resolution.winner is not None:
                         winner_name = getattr(aerial_resolution.winner.player, "name", "")
                         if winner_name:
+                            _pz = 0.0
+                            try:
+                                _pz = max(0.0, float(getattr(aerial_resolution.contact_point, 'z', 0.0)) - 1.0)
+                            except Exception:
+                                _pz = 0.0
                             episode.update_player_position(
                                 winner_name,
                                 aerial_resolution.contact_point.x,
                                 aerial_resolution.contact_point.y,
+                                z=_pz,
+                                vz=0.0,
+                                grounded=True,
+                                vertical_mode="landing" if _pz > 0 else "grounded",
                             )
                             if position_engine is not None:
+                                try:
+                                    from position_engine import player_z_enabled as _pz_on, set_vertical_state as _set_vz
+                                    if _pz_on():
+                                        _stz = position_engine.states.get(winner_name)
+                                        if _stz is not None:
+                                            _set_vz(_stz, z=_pz, vz=0.0, grounded=True,
+                                                    vertical_mode=("landing" if _pz > 0 else "grounded"),
+                                                    now_s=getattr(state, 'match_clock_s', 0.0))
+                                except Exception:
+                                    pass
                                 position_engine.record_touch(winner_name, aerial_resolution.contact_point.x, aerial_resolution.contact_point.y, minute)
                 else:
                     att_win = random.random() < 0.48

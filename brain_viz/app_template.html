@@ -449,7 +449,7 @@ p{margin:0}
       <div class="mark">Ψ</div>
       <div>
         <h1>Brain Observatory</h1>
-        <p>v5_situational · attention · GRU · memory · plan</p>
+        <p>situational · attention · GRU · memory · plan · scan</p>
       </div>
     </div>
     <div class="topmeta" id="topmeta"></div>
@@ -498,7 +498,7 @@ p{margin:0}
       <article class="panel">
         <header>
           <h3>What it is fed</h3>
-          <span class="tag">47-d situation + 16 tokens</span>
+          <span class="tag" id="inputTag">situation + 16 tokens</span>
         </header>
         <div class="body">
           <div class="sechead"><h4>Attention — the 16 entity tokens</h4><div class="line"></div></div>
@@ -815,14 +815,19 @@ function drawPitch(){
   };
   goal(0, -2.2); goal(105, 2.2);
 
-  // field of view — the cone perception actually let through
+  // field of view — the cone perception actually let through (with head turn/scan)
   if(st.perception){
-    const half = st.perception.fov * Math.PI / 360;
-    const rr = st.perception.radius * sx;
+    const p = st.perception;
+    const scan = p.scan || null;
+    const fdeg = (scan && scan.facingDeg != null) ? scan.facingDeg : 0;
+    const facing = fdeg * Math.PI / 180; // world radians, 0 = attacking right
+    const half = p.fov * Math.PI / 360;
+    const rr = p.radius * sx;
     const fcx = st.carrier.pos[0], fcy = st.carrier.pos[1];
+    // body/held-gaze cone
     ctx.beginPath();
     ctx.moveTo(X(fcx), Y(fcy));
-    ctx.arc(X(fcx), Y(fcy), rr, -half, half);
+    ctx.arc(X(fcx), Y(fcy), rr, -facing-half, -facing+half);
     ctx.closePath();
     ctx.fillStyle = "rgba(62,224,255,.045)";
     ctx.fill();
@@ -830,6 +835,35 @@ function drawPitch(){
     ctx.strokeStyle = "rgba(62,224,255,.22)";
     ctx.lineWidth = 1; ctx.stroke();
     ctx.setLineDash([]);
+    // head-turn scan wedge (shoulder check)
+    if(scan && scan.checked){
+      const sideSign = scan.checkSide === 'left' ? -1 : 1;
+      const checkFacing = sideSign * Math.PI / 4; // CHECK_FLANK_RAD = 45deg off forward
+      const ch = ((scan.checkFovDeg || p.fov) * Math.PI / 360);
+      const crr = ((scan.rangeM || p.radius) * sx);
+      ctx.beginPath();
+      ctx.moveTo(X(fcx), Y(fcy));
+      ctx.arc(X(fcx), Y(fcy), crr, -checkFacing-ch, -checkFacing+ch);
+      ctx.closePath();
+      ctx.fillStyle = "rgba(255,194,102,.055)";
+      ctx.fill();
+      ctx.setLineDash([3,4]);
+      ctx.strokeStyle = "rgba(255,194,102,.35)";
+      ctx.lineWidth = 1; ctx.stroke();
+      ctx.setLineDash([]);
+      // gaze line
+      ctx.beginPath();
+      ctx.moveTo(X(fcx), Y(fcy));
+      ctx.lineTo(X(fcx + Math.cos(checkFacing)*p.radius), Y(fcy + Math.sin(checkFacing)*p.radius));
+      ctx.strokeStyle = "rgba(255,194,102,.55)";
+      ctx.lineWidth = 1.2; ctx.stroke();
+    }
+    // facing/gaze line
+    ctx.beginPath();
+    ctx.moveTo(X(fcx), Y(fcy));
+    ctx.lineTo(X(fcx + Math.cos(facing)*p.radius*0.55), Y(fcy + Math.sin(facing)*p.radius*0.55));
+    ctx.strokeStyle = "rgba(62,224,255,.55)";
+    ctx.lineWidth = 1.2; ctx.stroke();
   }
 
   // goal mouth cone from carrier
@@ -1189,16 +1223,26 @@ function renderPerception(){
   if(!p){ $("#perception").innerHTML = `<div class="hintline">No perception block.</div>`; return; }
   const share = p.seen / Math.max(1, p.total);
   const frameShare = p.mindSeen / Math.max(1, p.total);
-  $("#perTag").textContent = `${p.mindSeen} in frame → ${p.seen} in view`;
+  const scan = p.scan;
+  const scanLine = scan ? (scan.checked
+    ? `<span style="color:var(--amber)">HEAD TURN ${esc(String(scan.checkSide||''))} ${fmt(scan.turnDeg,0)}°</span> · gaze ${fmt(scan.facingDeg,0)}°`
+    : `<span style="color:var(--dim2)">no shoulder check</span> · facing ${fmt(scan.facingDeg,0)}°`) : `facing ${fmt(0,0)}°`;
+  $("#perTag").textContent = scan && scan.checked ? `scan ${scan.checkSide} · ${p.seen} seen` : `${p.mindSeen} in frame → ${p.seen} in view`;
   $("#perception").innerHTML = `
     <div class="mhead">
       <span class="mbig">${p.mindSeen} → ${p.seen}</span>
       <span class="msmall">mind's frame → cone · of ${p.total} others. ${fmt(p.fov,0)}° field of view</span>
     </div>
     <div class="mtrack"><i style="width:${(share*100).toFixed(1)}%"></i><i style="width:${(frameShare*100).toFixed(1)}%;opacity:.35;margin-top:-5px"></i></div>
-    <div class="mechrow"><span class="k">the mind's frame <span style="color:var(--dim2)">· builds the tokens</span></span><span class="v"><b>${p.mindSeen}</b> of ${p.total} · ≤${p.mindCapT} + ${p.mindCapO} inside ${fmt(p.mindRadius,0)} m</span></div>
-    <div class="mechrow"><span class="k">the cone on its own</span><span class="v"><b>${p.coneAll}</b> of ${p.total} inside ${fmt(p.fov,0)}°</span></div>
-    <div class="mechrow"><span class="k">both gates <span style="color:var(--dim2)">· the 24-d state</span></span><span class="v"><b>${p.seen}</b> of ${p.total} · attention slots used ${p.mindSeen}/${p.tokenSlots}</span></div>
+    <div class="mechrow"><span class="k">head / scan <span style="color:var(--dim2)">· on-ball vision</span></span><span class="v">${scanLine}</span></div>
+    ${scan ? `
+    <div class="mechrow"><span class="k">scan wedge</span><span class="v">body ${fmt(scan.fovDeg,0)}° · check ${fmt(scan.checkFovDeg,0)}° · near ${fmt(scan.nearM,1)}m · range ${fmt(scan.rangeM,1)}m</span></div>
+    <div class="mechrow"><span class="k">on-ball seen / memory</span><span class="v"><b>${scan.scanSeen}</b> seen now · ${scan.memorySeen} from memory · fwd ${scan.forwardSeen}/${scan.forwardSeen + scan.forwardHidden}</span></div>
+    <div class="mechrow"><span class="k">opponents read</span><span class="v">seen ${scan.oppSeen} · remembered ${scan.oppMemory}</span></div>
+    ` : ``}
+    <div class="mechrow"><span class="k">the mind's frame <span style="color:var(--dim2)">· context</span></span><span class="v"><b>${p.mindSeen}</b> of ${p.total} · ≤${p.mindCapT} + ${p.mindCapO} inside ${fmt(p.mindRadius,0)} m</span></div>
+    <div class="mechrow"><span class="k">the cone (held gaze)</span><span class="v"><b>${p.coneAll}</b> of ${p.total} inside ${fmt(p.fov,0)}°</span></div>
+    <div class="mechrow"><span class="k">one vision gate <span style="color:var(--dim2)">· feeds brain</span></span><span class="v"><b>${p.seen}</b> of ${p.total} · slots ${p.tokenSlots}</span></div>
     <div class="mechrow"><span class="k">perception radius</span><span class="v"><b>${fmt(p.radius,1)} m</b></span></div>
     <div class="mechrow"><span class="k">positional noise σ</span><span class="v"><b>${fmt(p.sigma,2)} m</b></span></div>
     <div class="mechrow"><span class="k">vision power · accuracy</span><span class="v">${pct(p.power)} · ${pct(p.accuracy)}</span></div>
@@ -1212,7 +1256,7 @@ function renderPerception(){
         <span class="why">${esc(h.why)}</span></div>`).join("")
         : `<div class="hintline">Everyone is inside both gates.</div>`}
     </div>
-    <div class="mnote"><b style="color:var(--dim)">Attention is not perception.</b> The mind's frame runs first — 25 m, the nearest two teammates and two opponents, and <b style="color:var(--dim)">no angle test</b> — and the attention tokens are built from it. The cone (${fmt(p.fov,0)}°, range-scaled) runs afterwards and gates only the <b style="color:var(--dim)">24-d state</b> and the <b style="color:var(--dim)">role block</b>. So an actor can be attended to while the state has already thrown him out, and the 16 token slots are capacity: this touch uses ${p.mindSeen}.</div>`;
+    <div class="mnote"><b style="color:var(--dim)">Reads, scan, perception.</b> The on-ball scan (real <i>onball_vision</i>) gives the body-facing cone and, when there is time and no pressure, a shoulder-check head turn; that held gaze feeds <i>perceive()</i>. The mind frame (25 m, nearest 2+2, no angle) is shown as context. The brain's 24-d state/role/tokens read the <b style="color:var(--dim)">perceived scene</b> (one vision gate, current production path).</div>`;
 }
 
 function renderMemoryDeep(){
@@ -1362,7 +1406,7 @@ function renderPipeline(){
     return `${INTENT_SHORT[d.i]} ${sgn(d.v*100,2)} pts`;
   };
   const cards = [
-    stageCard("01 · forward", "The net speaks", `47-d + 16 tokens → 10 intents`, o.probs, {top:o.chosen}),
+    stageCard("01 · forward", "The net speaks", `${DATA.schema.input}-d + 16 tokens → 10 intents`, o.probs, {top:o.chosen}),
     stageCard("02 · coach", c.active ? `${c.source} instruction` : "No instruction",
       c.active ? `×${fmt(c.listener,2)} listener · log-space bonus` : "BALANCED returns probs untouched",
       c.probs, {delta:`moves ${moveTxt(c.probs,o.probs)}`}),
@@ -1460,7 +1504,7 @@ function renderProvenance(){
         <span>schema</span><span>${esc(b.meta.sensor_schema)} · arch ${b.meta.arch_version}</span>
         <span>training</span><span>${esc(b.meta.training_method)}</span>
         <span>parameters</span><span>${b.params.toLocaleString()}</span>
-        <span>input / hidden</span><span>47 → 32 (GRU) → 10 intents + 4 plans</span>
+        <span>input / hidden</span><span>${DATA.schema.input} → ${DATA.schema.hidden} (GRU) → 10 intents + 4 plans</span>
         <span>role block</span><span>${esc(st.roleNote)}</span>
         <span>this touch</span><span>${esc(st.id)}</span>
       </div>
@@ -1473,7 +1517,7 @@ function renderProvenance(){
         <span>attention α</span><span>softmax(k·q / √32), masked over 16 tokens</span>
         <span>GRU</span><span>z, r, n and h computed by the shipped forward pass</span>
         <span>ablations</span><span>re-run of the same forward pass with one input zeroed</span>
-        <span>perception</span><span>_is_visible() cone + range + role top-k, from the live profile</span>
+        <span>perception</span><span>on-ball scan/head turn + held-gaze cone + range + role top-k</span>
         <span>plan block</span><span>TeamPlan.summary() → 6-d, read by the plan head</span>
         <span>plan switch</span><span>TeamPlan.propose() hysteresis across the three touches</span>
         <span>coach</span><span>_apply_coach_bias() at listener_scale(player)</span>
@@ -1489,11 +1533,12 @@ function renderTopMeta(){
   const b = brain();
   $("#topmeta").innerHTML = `
     <span class="stat"><b>${DATA.schema.name}</b></span>
-    <span class="stat"><b>47</b>-d in</span>
+    <span class="stat"><b>${DATA.schema.input}</b>-d in</span>
     <span class="stat"><b>32</b>-unit GRU</span>
     <span class="stat"><b>16</b> tokens</span>
     <span class="stat"><b>${b.params.toLocaleString()}</b> params</span>
     <span class="stat">${esc(b.meta.training_method)}</span>`;
+  const it = $("#inputTag"); if(it) it.textContent = `${DATA.schema.input}-d situation + 16 tokens`;
 }
 
 /* ───────────────────────── master render ───────────────────────── */

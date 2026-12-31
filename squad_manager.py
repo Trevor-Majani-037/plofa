@@ -1023,6 +1023,23 @@ class SubstitutionController:
         """
         self.urgency_by_team[team] = float(max(0.0, min(1.0, urgency)))
 
+    def set_sub_targets(self, team: str, targets: List[Dict[str, Any]]):
+        """Bench/coach recommended players to take off (soft targets)."""
+        if not hasattr(self, "sub_targets_by_team"):
+            self.sub_targets_by_team = {}
+        clean = []
+        for t in (targets or []):
+            if isinstance(t, dict) and t.get("name"):
+                clean.append({
+                    "name": str(t.get("name")),
+                    "urgency": float(t.get("urgency", 0.5)),
+                    "preferred_on": str(t.get("preferred_on") or ""),
+                })
+        self.sub_targets_by_team[team] = clean[:5]
+
+    def sub_targets_for(self, team: str) -> List[Dict[str, Any]]:
+        return list(getattr(self, "sub_targets_by_team", {}).get(team, []) or [])
+
     def urgency_for(self, team: str) -> float:
         """Resolve which urgency value applies to a team.
 
@@ -1621,6 +1638,24 @@ class SubstitutionController:
         if not ranked:
             return None
 
+        # Bench/coach preferred "on" target for this player off.
+        targets = self.sub_targets_for(team)
+        preferred_on = ""
+        off_name = getattr(player_off, "name", "")
+        for t in targets:
+            if t.get("name") == off_name and t.get("preferred_on"):
+                preferred_on = str(t["preferred_on"])
+                break
+        if preferred_on:
+            pref = [p for p in ranked if getattr(p, "name", "") == preferred_on]
+            if pref:
+                # Still respect quality gate when enabled.
+                if not quality_gate:
+                    return pref[0]
+                ok = self._apply_quality_rule(pref, player_off, minute, team, goal_diff)
+                if ok is not None:
+                    return ok
+
         if quality_gate:
             sub_player = self._apply_quality_rule(
                 ranked, player_off, minute, team, goal_diff
@@ -1748,6 +1783,18 @@ class SubstitutionController:
 
         if not candidates:
             return None
+
+        # Bench/coach soft target: prefer named tired players when available.
+        targets = {t.get("name"): float(t.get("urgency", 0.5)) for t in self.sub_targets_for(team)}
+        targeted = [p for p in candidates if getattr(p, "name", "") in targets]
+        if targeted:
+            return min(
+                targeted,
+                key=lambda p: (
+                    self.stamina.get(getattr(p, "name", ""), PlayerStaminaState("?", "CM")).current_stamina
+                    - (targets.get(getattr(p, "name", ""), 0.5) * 5.0)
+                )
+            )
 
         return min(
             candidates,

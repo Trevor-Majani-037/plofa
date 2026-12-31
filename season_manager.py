@@ -1361,6 +1361,41 @@ class LeagueRunner:
                 if not self.quiet:
                     print(f"  ⚠️  Training week skipped: {e}")
 
+            # Midweek staff plans (default ON): save plan/prep for next matchday.
+            # Injured/unavailable players are flagged as recovery/medical.
+            try:
+                from midweek_training import build_weekly_plan, save_weekly_plan
+                for team in team_profiles:
+                    team_squad: Dict[str, List] = squads.get(team, {})
+                    team_players = (team_squad.get("starters", [])
+                                    + team_squad.get("substitutes", []))
+                    rows = []
+                    for p in team_players:
+                        name = getattr(p, "name", str(p))
+                        pos = getattr(getattr(p, "dna", None), "position", getattr(p, "position", ""))
+                        ok, _reason = self.state.is_available(name)
+                        rows.append({"name": name, "position": pos, "stamina": 100.0 if ok else 40.0, "injured": (not ok)})
+                    mgr = mgr_pool.manager_for(team)
+                    coach_name = getattr(mgr, "name", "Head Coach") if mgr is not None else "Head Coach"
+                    plan = build_weekly_plan(team, matchday=matchday, coach=str(coach_name), player_rows=rows)
+                    save_weekly_plan(plan)
+            except Exception as e:
+                if not self.quiet:
+                    print(f"  ⚠️  Midweek plan skipped: {e}")
+
+        # Board/owners watch + decision report (default ON): writes board_state.json only.
+        try:
+            import os as _os
+            if _os.environ.get("PLOFA_BOARD_WATCH", "1") == "1":
+                from team_board import watch_matchday, save_board_state
+                bs, evals, news, decisions = watch_matchday(matchday, output_root="plofa_output", auto_decide=True)
+                save_board_state(bs)
+                if not self.quiet:
+                    print(f"  🏛️  Board watch: {len(evals)} clubs, {len(news)} news items, {len(decisions)} decisions (no auto-apply)")
+        except Exception as e:
+            if not self.quiet:
+                print(f"  ⚠️  Board watch skipped: {e}")
+
         self.state.save()
         self.table.print_table()
         return results

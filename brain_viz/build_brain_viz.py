@@ -1,12 +1,12 @@
 #!/usr/bin/env python
-"""Build a self-contained HTML observatory for the shipped v5 situational brains.
+"""Build a self-contained HTML observatory for the shipped situational brains.
 
 WHAT THIS DOES
 --------------
-For every position brain in ``brains/<POS>.json`` (v5_situational, 47-d input,
-attention over 16 entity tokens + a 32-unit GRU + memory block + plan block),
-this script reconstructs a set of authored match situations and runs them
-through the REAL production pipeline:
+For every position brain in ``brains/<POS>.json`` (v6_situational, 57-d input in
+the current production set, attention over 16 entity tokens + a 32-unit GRU +
+memory block + plan block), this script reconstructs a set of authored match
+situations and runs them through the REAL production pipeline:
 
     perceive()            -> the 24-d shared state block (+ what is visible)
     entity_tokens()       -> the 16 x 12 attention token set (from the mind frame)
@@ -44,7 +44,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from perception import (                                     # noqa: E402
-    PerceptionConfig, _is_visible, _mental_scale, _resolve_profile, perceive,
+    PerceptionConfig, _is_visible, _is_visible_bearing, _mental_scale, _resolve_profile, perceive,
 )
 from situation_tokens import entity_tokens, N_MAX, TOKEN_D  # noqa: E402
 from situational_brain import (                              # noqa: E402
@@ -54,6 +54,8 @@ from situational_context import role_tail, plan_tail         # noqa: E402
 from memory_features import memory_features                  # noqa: E402
 from role_features import MENU_NAMES, _role_family           # noqa: E402
 from player_state import TeamPlan, player_team               # noqa: E402
+import ball_vision                                           # noqa: E402
+import onball_vision                                         # noqa: E402
 from brain_integration import (                              # noqa: E402
     _apply_coach_bias, _decision_temperature,
 )
@@ -230,12 +232,21 @@ MEMORIES: Dict[str, List[Tuple[str, float, float]]] = {
 }
 
 
-def S(xy, pressure, minute, score, plan, mem, label, note="", over=None):
-    """One authored touch."""
+def S(xy, pressure, minute, score, plan, mem, label, note="", over=None,
+      flight_s=None, face_deg=None):
+    """One authored touch.
+
+    flight_s: incoming-ball flight time (s). None => inferred (0.75s after the
+      first touch, 0.0s on the opener) so on-ball scan can decide whether a
+      shoulder check is possible.
+    face_deg: carrier body facing relative to the attacking direction (deg,
+      0 = straight ahead, + = toward +y/right flank when attacking right).
+      None => inferred (forward, or along the carry from the previous touch).
+    """
     return {
         "xy": xy, "pressure": pressure, "minute": minute, "score": score,
         "plan": plan, "mem": mem, "label": label, "note": note,
-        "over": over or {},
+        "over": over or {}, "flight_s": flight_s, "face_deg": face_deg,
     }
 
 
@@ -664,7 +675,10 @@ def r4(x: float) -> float:
 def perception_block(carrier: Any, position: str, x: float, y: float,
                      positions: Dict[str, Tuple[float, float]],
                      vis_names: set, scene: Any,
-                     mind_names: Optional[set] = None) -> Dict[str, Any]:
+                     mind_names: Optional[set] = None,
+                     facing: Optional[float] = None,
+                     scan: Optional[Dict[str, Any]] = None,
+                     scan_seen: Optional[List[Any]] = None) -> Dict[str, Any]:
     """The two gates, in the order production applies them.
 
     ``mind_names`` is what the mind's frame let through (25 m, 2 + 2, no
@@ -682,6 +696,11 @@ def perception_block(carrier: Any, position: str, x: float, y: float,
     cap = prof.get("max_actors")
     frame = set(mind_names) if mind_names is not None else None
 
+    def _in_cone(px: float, py: float) -> bool:
+        if facing is not None:
+            return _is_visible_bearing(x, y, px, py, float(facing), radius, fov_rad)
+        return _is_visible(x, y, px, py, True, radius, fov_rad)
+
     hidden: List[Dict[str, Any]] = []
     visible = 0        # inside the cone AND inside the mind's frame
     cone_all = 0       # inside the cone, frame ignored
@@ -694,7 +713,7 @@ def perception_block(carrier: Any, position: str, x: float, y: float,
         total += 1
         dist = math.hypot(px - x, py - y)
         in_range = dist <= radius
-        in_cone = _is_visible(x, y, px, py, True, radius, fov_rad)
+        in_cone = _in_cone(px, py)
         in_frame = frame is None or nm in frame
         if in_cone:
             cone_all += 1
@@ -716,6 +735,28 @@ def perception_block(carrier: Any, position: str, x: float, y: float,
             hidden.append({"name": nm, "dist": r4(dist), "why": why})
 
     capped = cap is not None and visible > cap
+    scan_block = None
+    if scan is not None:
+        scan_seen_names = [getattr(p, "name", "?") for p in (scan_seen or [])]
+        scan_block = {
+            "enabled": bool(scan.get("enabled", False)),
+            "baseFacingDeg": r4(math.degrees(float(facing)) if facing is not None else 0.0),
+            "facingDeg": scan.get("facing_deg", 0.0),
+            "checked": bool(scan.get("checked", False)),
+            "checkSide": scan.get("check_side"),
+            "turnDeg": scan.get("turn_deg"),
+            "fovDeg": scan.get("fov_deg", r4(prof["fov_deg"])),
+            "checkFovDeg": scan.get("check_fov_deg"),
+            "nearM": scan.get("near_m"),
+            "rangeM": scan.get("range_m", r4(radius)),
+            "memorySeen": int(scan.get("memory_seen", 0) or 0),
+            "forwardSeen": int(scan.get("forward_seen", 0) or 0),
+            "forwardHidden": int(scan.get("forward_hidden", 0) or 0),
+            "oppSeen": int(scan.get("opp_seen", 0) or 0),
+            "oppMemory": int(scan.get("opp_memory", 0) or 0),
+            "scanSeen": len(scan_seen_names),
+            "scanSeenNames": scan_seen_names[:12],
+        }
     return {
         "fov": r4(prof["fov_deg"]),
         "radius": r4(radius),
@@ -738,6 +779,8 @@ def perception_block(carrier: Any, position: str, x: float, y: float,
         "mindCapO": 2,
         "coneAll": cone_all,
         "tokenSlots": int(N_MAX),
+        "facingSource": "held_scan_gaze" if facing is not None else "forward_default",
+        "scan": scan_block,
     }
 
 
@@ -881,6 +924,8 @@ def build_step(brain: SituationalBrain, position: str, family: str,
                coach_source: str = "BALANCED",
                plan_tracker: TeamPlan | None = None,
                prev_choice: str | None = None,
+               chain_engine: Engine | None = None,
+               prev_xy: Tuple[float, float] | None = None,
                ) -> Tuple[Dict[str, Any], np.ndarray]:
     # ── world ────────────────────────────────────────────────────────
     positions = world_for(mirror)
@@ -890,7 +935,10 @@ def build_step(brain: SituationalBrain, position: str, family: str,
     # The engine is looked up by PLAYER NAME in production (PositionEngine is
     # name-keyed), so translate the keyed world here — otherwise every actor
     # collapses onto the default (52.5, 34) and perception sees an empty pitch.
-    engine = Engine({NAMES.get(k, k): xy for k, xy in positions.items()})
+    # Reuse one engine per chain so on-ball scan/head memory accumulates across
+    # touches (real possession), while positions are refreshed each touch.
+    engine = chain_engine if chain_engine is not None else Engine({})
+    engine.positions = {NAMES.get(k, k): xy for k, xy in positions.items()}
 
     carrier = make_player(carrier_key, position)
     x, y = positions[carrier_key]
@@ -931,36 +979,68 @@ def build_step(brain: SituationalBrain, position: str, family: str,
                              confidence=float(plan_conf0), possession_id=1)
     viz_engine = WrappedEngine(engine, team_plan)
 
+    # ── on-ball scan / head turn (real onball_vision) ───────────────
+    # This is the carrier's shoulder-check: body facing + optional head-turn
+    # wedge when there was time (flight) and no pressure. It stores held gaze
+    # in ball_vision and memory in the engine, like the sim.
+    now_s = float(spec["minute"]) * 60.0 + float(idx) * 4.0
+    flight_s = spec.get("flight_s", None)
+    if flight_s is None:
+        # Default: a normal reception (enough time to scan when not pressed).
+        # Authored scenes can override with flight_s=0.0 for tight/carry touches.
+        flight_s = 0.75
+    if spec.get("face_deg") is not None:
+        base_facing = math.radians(float(spec["face_deg"]))
+    elif prev_xy is not None and math.hypot(x - prev_xy[0], y - prev_xy[1]) > 0.5:
+        base_facing = math.atan2(y - prev_xy[1], x - prev_xy[0])
+    else:
+        base_facing = 0.0  # forward, attacking right
+    try:
+        scan_seen, scan_meta, scan_pe = onball_vision.view_for_scene(
+            carrier, mates, x, y, True, now_s, float(spec["minute"]),
+            facing=base_facing, under_pressure=bool(spec["pressure"]),
+            flight_s=float(flight_s), position_engine=engine, cfg=PERCEPTION,
+            opponents=opps,
+        )
+    except Exception:
+        scan_seen, scan_meta, scan_pe = list(mates), onball_vision._hidden_meta(len(mates)), engine
+    held_facing = ball_vision.facing_for(engine, carrier.name, default=None)
+    carrier_facing = held_facing if held_facing is not None else base_facing
+
     # ── perception → 24-d state + visible scene ─────────────────────
+    # Production (situational_decision): one vision gate. perceive() applies
+    # cone/range/noise/top-k; tokens/state/role read the perceived scene.
+    # Carrier facing is the held head bearing (clamped), as in production.
     base_vec, scene = perceive(
-        carrier, x, y, frame_mates, frame_opps, engine,
+        carrier, x, y, mates, opps, engine,
         spec["pressure"], True, None,
         minute=spec["minute"], team_possession=True,
         score_diff=spec["score"], config=PERCEPTION, return_scene=True,
+        facing=carrier_facing, clamp_facing=True, now_s=now_s,
     )
     vis_mates, vis_opps = scene["teammates"], scene["defenders"]
     seen_engine = WrappedEngine(scene["position_engine"], team_plan)
     vis_names = {getattr(p, "name", "") for p in vis_mates} | \
                 {getattr(p, "name", "") for p in vis_opps}
     percep = perception_block(carrier, position, x, y, positions, vis_names,
-                              scene, mind_names=frame_names)
+                              scene, mind_names=frame_names,
+                              facing=carrier_facing, scan=scan_meta,
+                              scan_seen=scan_seen)
 
     # ── tokens / role / plan (the real extractors) ──────────────────
-    # PRODUCTION FIDELITY (brain_integration._maybe_situational, in order):
-    #   1. mind.perceive()  → the 25 m / 2 + 2 frame        (no cone)
-    #   2. entity_tokens()  → the attention set, from THAT frame
-    #   3. perceive()       → the cone, which gates the 24-d state + role
-    # So the tokens and the state are read from different worlds: a token
-    # can be a man the cone threw out.  Steps 1-3 are the shipped order,
-    # not a reconstruction.
-    tokens, mask = entity_tokens(carrier, x, y, frame_mates, frame_opps,
-                                 engine, True)
+    # Production fidelity (situational_decision, PLOFA_TOKEN_SOURCE=scene):
+    #   1. mind.perceive()  -> 25 m / 2 + 2 frame (shown as context)
+    #   2. onball scan/head turn -> held facing (ball_vision) + scan meta
+    #   3. perceive()       -> ONE vision gate (cone/range/noise/top-k/facing)
+    #   4. tokens/state/role read the perceived SCENE (same world the corpus used)
+    tokens, mask = entity_tokens(carrier, x, y, vis_mates, vis_opps,
+                                 scene.get("position_engine", engine), True)
     role_full = np.asarray(
         role_tail(carrier, x, y, vis_mates, vis_opps, seen_engine, True),
         dtype=np.float64).reshape(-1)
-    # The brain's own width decides how much of the role block it eats: the
-    # shipped v5 files are 47-d, i.e. 24 + 9 + 8 + 6, so the 10 extra role
-    # slots role_tail() now emits are computed and then ignored.
+    # The brain's own width decides how much of the role block it eats.
+    # role_width is derived from the actual brain input (input - 24 - 8 - 6),
+    # so the viz adapts to the shipped schema (v6_situational / 57-d today).
     role_width = int(brain.w_q.shape[0]) - 24 - 8 - 6
     if role_full.size < role_width:
         role = np.pad(role_full, (0, role_width - role_full.size))
@@ -1004,29 +1084,32 @@ def build_step(brain: SituationalBrain, position: str, family: str,
     abl["attention"] = r4((fwd(mask_=np.zeros_like(mask))[k] - base_p) * 100.0)
 
     u_labels: List[str] = [m[1] for m in STATE_META]
-    fam_names = MENU_NAMES[family]
-    role_names = [fam_names[i] if i < len(fam_names) else "(unused pad)"
-                  for i in range(9)]
+    fam_names = MENU_NAMES.get(family, [])
+    role_names = [fam_names[i] if i < len(fam_names) else f"role_{i+1}"
+                  for i in range(role_width)]
     u_labels += [f"role:{n}" for n in role_names]
     u_labels += [f"mem:{m[0]}" for m in MEMORY_META]
-    u_labels += [f"plan:{i}" for i in range(6)]
+    u_labels += [f"plan:{i}" for i in range(plan.size)]
 
     sensors = []
     for i in range(24):
         z = base_vec.copy(); z[i] = 0.0
         sensors.append({"u": i, "block": "state", "label": STATE_META[i][1],
                         "dp": r4((fwd(state=z)[k] - base_p) * 100.0)})
-    for i in range(9):
+    for i in range(role_width):
         z = np.asarray(role).copy(); z[i] = 0.0
         sensors.append({"u": 24 + i, "block": "role", "label": role_names[i],
                         "dp": r4((fwd(role_=z)[k] - base_p) * 100.0)})
-    for i in range(8):
+    mem_off = 24 + role_width
+    for i in range(mem.size):
         z = mem.copy(); z[i] = 0.0
-        sensors.append({"u": 33 + i, "block": "memory", "label": MEMORY_META[i][1],
+        sensors.append({"u": mem_off + i, "block": "memory", "label": MEMORY_META[i][1],
                         "dp": r4((fwd(mem_=z)[k] - base_p) * 100.0)})
-    for i in range(6):
+    plan_off = mem_off + mem.size
+    for i in range(plan.size):
         z = plan.copy(); z[i] = 0.0
-        sensors.append({"u": 41 + i, "block": "plan", "label": PLAN_META[i][0],
+        lbl = PLAN_META[i][0] if i < len(PLAN_META) else f"plan_{i}"
+        sensors.append({"u": plan_off + i, "block": "plan", "label": lbl,
                         "dp": r4((fwd(plan_=z)[k] - base_p) * 100.0)})
 
     # ── attention context attribution (which token feeds each ctx dim) ──
@@ -1048,6 +1131,8 @@ def build_step(brain: SituationalBrain, position: str, family: str,
     w_n = brain.w["w_n"]; w_z = brain.w["w_z"]; w_r = brain.w["w_r"]
 
     units = []
+    u_d = int(u.shape[0])
+    input_d = int(base_vec.size + role.size + mem.size + plan.size)
     for i in range(HIDDEN_D):
         contrib_by_gate = {
             "n": u * w_n[:, i],
@@ -1055,8 +1140,8 @@ def build_step(brain: SituationalBrain, position: str, family: str,
             "r": u * w_r[:, i],
         }
         # pick, per input dim, the gate it drives hardest
-        best = np.zeros(79)
-        gate = np.full(79, "n", dtype=object)
+        best = np.zeros(u_d)
+        gate = np.full(u_d, "n", dtype=object)
         for g, arr in contrib_by_gate.items():
             mask_better = np.abs(arr) > np.abs(best)
             best[mask_better] = arr[mask_better]
@@ -1068,7 +1153,9 @@ def build_step(brain: SituationalBrain, position: str, family: str,
             if j < len(u_labels):
                 lab = u_labels[j]
             else:
-                lab = f"ctx#{j - 47} -> {ctx_top[j - 47]}"
+                ctx_idx = j - input_d
+                ctx_name = ctx_top[ctx_idx] if 0 <= ctx_idx < len(ctx_top) else "-"
+                lab = f"ctx#{ctx_idx} -> {ctx_name}"
             drivers.append({
                 "label": lab, "gate": str(gate[j]),
                 "value": r4(u[j]), "w": r4(best[j]),
@@ -1399,14 +1486,28 @@ def build_brain(position: str) -> Dict[str, Any]:
                            confidence=float(p0[1]), possession_id=1)
         prev_choice = None
         coach_source = COACH_BY_CHAIN.get((family, chain["id"]), "BALANCED")
+        chain_engine = Engine({})
+        # fresh scan/head state per chain (like a new possession)
+        if hasattr(chain_engine, '_obv_heads'):
+            chain_engine._obv_heads = {}
+        try:
+            ball_vision.clear_state(chain_engine)
+        except Exception:
+            pass
+        prev_xy = None
         for idx, spec in enumerate(chain["steps"]):
             step, h = build_step(brain, position, family, ck, chain, spec,
                                  h, mirror, idx, coach_source=coach_source,
                                  plan_tracker=tracker,
-                                 prev_choice=prev_choice)
+                                 prev_choice=prev_choice,
+                                 chain_engine=chain_engine,
+                                 prev_xy=prev_xy)
             step["touch"] = idx + 1
             prev_choice = INTENT_LABELS[step["out"]["sampled"]]
             steps.append(step)
+            # track carrier position for next touch facing inference
+            cxy = spec["xy"]
+            prev_xy = mirror_xy(cxy) if mirror else (float(cxy[0]), float(cxy[1]))
         chains.append({"id": chain["id"], "label": chain["label"],
                        "sub": chain["sub"], "coach": coach_source,
                        "steps": steps})
@@ -1417,6 +1518,7 @@ def build_brain(position: str) -> Dict[str, Any]:
         "id": position,
         "family": family,
         "file": f"brains/{position}.json",
+        "input_size": int(brain.w_q.shape[0]),
         "params": params,
         "hidden": HIDDEN_D,
         "meta": {
@@ -1435,7 +1537,7 @@ def build_brain(position: str) -> Dict[str, Any]:
 # ──────────────────────────────────────────────────────────────────────
 
 def build_document() -> Dict[str, Any]:
-    print("Building v5 situational brain observatory ...")
+    print("Building situational brain observatory ...")
     brains = []
     for pos in POSITIONS:
         print(f"[{pos}]")
@@ -1443,21 +1545,26 @@ def build_document() -> Dict[str, Any]:
 
     state_labels = [{"name": n, "short": s, "desc": d}
                     for n, s, d in STATE_META]
+    # Derive schema from the actual loaded brains (no hardcoded v5/47).
+    sample = brains[0] if brains else {}
+    sample_meta = sample.get("meta", {}) if isinstance(sample, dict) else {}
+    input_d = int(sample_meta.get("input_size") or (24 + 19 + 8 + 6))
+    role_d = max(0, input_d - 24 - 8 - 6)
     role_labels = {}
     for fam, names in MENU_NAMES.items():
         role_labels[fam] = [
-            (names[i] if i < len(names) else "(unused pad)")
-            for i in range(9)
+            (names[i] if i < len(names) else f"(role slot {i+1})")
+            for i in range(role_d)
         ]
 
     return {
-        "version": "1.0",
+        "version": "2.0",
         "title": "Situational Brain Observatory",
         "schema": {
-            "name": "v5_situational",
-            "arch_version": 3,
-            "input": 47,
-            "blocks": {"state": 24, "role": 9, "memory": 8, "plan": 6},
+            "name": sample_meta.get("sensor_schema", "v6_situational"),
+            "arch_version": sample_meta.get("arch_version", 3),
+            "input": input_d,
+            "blocks": {"state": 24, "role": role_d, "memory": 8, "plan": 6},
             "tokens": N_MAX,
             "token_dim": TOKEN_D,
             "hidden": HIDDEN_D,
