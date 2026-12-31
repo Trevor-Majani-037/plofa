@@ -1,0 +1,1064 @@
+{
+  "managers": {
+    "Claw": {
+      "name": "Roger Cyzzo",
+      "club": "Claw",
+      "risk_tolerance": 0.78,
+      "substitution_patience": 0.378,
+      "style_bias": 0.628,
+      "rotation_tendency": 0.55,
+      "man_management": 0.4,
+      "prefer_possession": 0.45,
+      "nationality": "French",
+      "tactical_philosophy": "Gegenpress",
+      "face_pressure": 0.57,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          3,
+          1.6840000000000002
+        ],
+        [
+          10,
+          3,
+          1.324
+        ],
+        [
+          11,
+          3,
+          0.94
+        ],
+        [
+          12,
+          0,
+          3.0879999999999996
+        ],
+        [
+          13,
+          1,
+          0.478
+        ],
+        [
+          14,
+          0,
+          0.9820000000000001
+        ],
+        [
+          15,
+          0,
+          1.0
+        ],
+        [
+          16,
+          3,
+          0.05800000000000016
+        ]
+      ]
+    },
+    "Club Chovers": {
+      "name": "Chilan Strain",
+      "club": "Club Chovers",
+      "risk_tolerance": 0.58,
+      "substitution_patience": 0.511,
+      "style_bias": 0.641,
+      "rotation_tendency": 0.48,
+      "man_management": 0.52,
+      "prefer_possession": 0.32,
+      "nationality": "Danish",
+      "tactical_philosophy": "Counter",
+      "face_pressure": 0.61,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          1,
+          1.504
+        ],
+        [
+          10,
+          3,
+          1.282
+        ],
+        [
+          11,
+          0,
+          1.924
+        ],
+        [
+          12,
+          1,
+          0.88
+        ],
+        [
+          13,
+          0,
+          1.666
+        ],
+        [
+          14,
+          1,
+          0.526
+        ],
+        [
+          15,
+          0,
+          0.6519999999999999
+        ],
+        [
+          16,
+          3,
+          1.45
+        ]
+      ]
+    },
+    "Justice": {
+      "name": "Patrick Quintin",
+      "club": "Justice",
+      "risk_tolerance": 0.3,
+      "substitution_patience": 0.582,
+      "style_bias": 0.616,
+      "rotation_tendency": 0.25,
+      "man_management": 0.6,
+      "prefer_possession": 0.4,
+      "nationality": "Danish",
+      "tactical_philosophy": "Defensive",
+      "face_pressure": 0.675,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          0,
+          0.7240000000000001
+        ],
+        [
+          10,
+          0,
+          1.318
+        ],
+        [
+          11,
+          1,
+          0.892
+        ],
+        [
+          12,
+          1,
+          1.1199999999999999
+        ],
+        [
+          13,
+          0,
+          2.176
+        ],
+        [
+          14,
+          3,
+          0.886
+        ],
+        [
+          15,
+          3,
+          1.192
+        ],
+        [
+          16,
+          0,
+          0.29200000000000004
+        ]
+      ]
+    },
+    "Lige-8": {
+      "name": "Don Goyle",
+      "club": "Lige-8",
+      "risk_tolerance": 0.45,
+      "substitution_patience": 0.461,
+      "style_bias": 0.736,
+      "rotation_tendency": 0.45,
+      "man_management": 0.55,
+      "prefer_possession": 0.8,
+      "nationality": "Italian",
+      "tactical_philosophy": "Possession",
+      "face_pressure": 0.54,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          3,
+          2.17
+        ],
+        [
+          10,
+          3,
+          2.806
+        ],
+        [
+          11,
+          1,
+          1.108
+        ],
+        [
+          12,
+          3,
+          0.49
+        ],
+        [
+          13,
+          1,
+          1.8519999999999999
+        ],
+        [
+          14,
+          0,
+          1.54
+        ],
+        [
+          15,
+          3,
+          1.576
+        ],
+        [
+          16,
+          0,
+          1.9419999999999997
+        ]
+      ]
+    },
+    "Oxton": {
+      "name": "Jack Patro",
+      "club": "Oxton",
+      "risk_tolerance": 0.42,
+      "substitution_patience": 0.436,
+      "style_bias": 0.762,
+      "rotation_tendency": 0.35,
+      "man_management": 0.62,
+      "prefer_possession": 0.72,
+      "nationality": "Portuguese",
+      "tactical_philosophy": "Patient",
+      "face_pressure": 0.61,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          0,
+          0.0
+        ],
+        [
+          10,
+          0,
+          0.718
+        ],
+        [
+          11,
+          0,
+          0.52
+        ],
+        [
+          12,
+          0,
+          0.09400000000000008
+        ],
+        [
+          13,
+          3,
+          0.724
+        ],
+        [
+          14,
+          0,
+          0.652
+        ],
+        [
+          15,
+          1,
+          1.096
+        ],
+        [
+          16,
+          0,
+          0.5020000000000001
+        ]
+      ]
+    },
+    "Pearls": {
+      "name": "Nurem Sopan",
+      "club": "Pearls",
+      "risk_tolerance": 0.85,
+      "substitution_patience": 0.435,
+      "style_bias": 0.82,
+      "rotation_tendency": 0.52,
+      "man_management": 0.48,
+      "prefer_possession": 0.55,
+      "nationality": "Italian",
+      "tactical_philosophy": "Attacking",
+      "face_pressure": 0.51,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          0,
+          0.838
+        ],
+        [
+          10,
+          1,
+          1.024
+        ],
+        [
+          11,
+          0,
+          1.06
+        ],
+        [
+          12,
+          0,
+          2.0439999999999996
+        ],
+        [
+          13,
+          1,
+          0.31599999999999995
+        ],
+        [
+          14,
+          3,
+          0.4600000000000001
+        ],
+        [
+          15,
+          3,
+          1.348
+        ],
+        [
+          16,
+          3,
+          1.318
+        ]
+      ]
+    },
+    "Seafcea": {
+      "name": "Picaster Levi",
+      "club": "Seafcea",
+      "risk_tolerance": 0.5,
+      "substitution_patience": 0.285,
+      "style_bias": 0.68,
+      "rotation_tendency": 0.4,
+      "man_management": 0.5,
+      "prefer_possession": 0.5,
+      "nationality": "Dutch",
+      "tactical_philosophy": "Balanced",
+      "face_pressure": 0.575,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          0,
+          0.31599999999999995
+        ],
+        [
+          10,
+          0,
+          0.6819999999999999
+        ],
+        [
+          11,
+          0,
+          1.54
+        ],
+        [
+          12,
+          0,
+          1.51
+        ],
+        [
+          13,
+          3,
+          0.3340000000000001
+        ],
+        [
+          14,
+          0,
+          0.5800000000000001
+        ],
+        [
+          15,
+          3,
+          0.0
+        ],
+        [
+          16,
+          3,
+          1.006
+        ]
+      ]
+    },
+    "Telbey": {
+      "name": "Meso Jones",
+      "club": "Telbey",
+      "risk_tolerance": 0.3,
+      "substitution_patience": 0.458,
+      "style_bias": 0.81,
+      "rotation_tendency": 0.25,
+      "man_management": 0.6,
+      "prefer_possession": 0.4,
+      "nationality": "German",
+      "tactical_philosophy": "Defensive",
+      "face_pressure": 0.675,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          3,
+          1.24
+        ],
+        [
+          10,
+          1,
+          1.216
+        ],
+        [
+          11,
+          3,
+          1.48
+        ],
+        [
+          12,
+          3,
+          1.456
+        ],
+        [
+          13,
+          3,
+          0.0
+        ],
+        [
+          14,
+          3,
+          1.42
+        ],
+        [
+          15,
+          0,
+          0.982
+        ],
+        [
+          16,
+          0,
+          0.6819999999999999
+        ]
+      ]
+    },
+    "Trendboys": {
+      "name": "Lucas Roe",
+      "club": "Trendboys",
+      "risk_tolerance": 0.55,
+      "substitution_patience": 0.561,
+      "style_bias": 0.825,
+      "rotation_tendency": 0.4,
+      "man_management": 0.45,
+      "prefer_possession": 0.28,
+      "nationality": "Portuguese",
+      "tactical_philosophy": "Direct",
+      "face_pressure": 0.625,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          1,
+          0.496
+        ],
+        [
+          10,
+          1,
+          0.784
+        ],
+        [
+          11,
+          0,
+          0.0
+        ],
+        [
+          12,
+          1,
+          0.952
+        ],
+        [
+          13,
+          1,
+          0.754
+        ],
+        [
+          14,
+          0,
+          0.29200000000000004
+        ],
+        [
+          15,
+          1,
+          0.904
+        ],
+        [
+          16,
+          3,
+          0.958
+        ]
+      ]
+    },
+    "Tryox City": {
+      "name": "Wehl McKinn",
+      "club": "Tryox City",
+      "risk_tolerance": 0.58,
+      "substitution_patience": 0.396,
+      "style_bias": 0.797,
+      "rotation_tendency": 0.48,
+      "man_management": 0.52,
+      "prefer_possession": 0.32,
+      "nationality": "Spanish",
+      "tactical_philosophy": "Counter",
+      "face_pressure": 0.61,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          0,
+          0.76
+        ],
+        [
+          10,
+          3,
+          0.14800000000000002
+        ],
+        [
+          11,
+          1,
+          0.928
+        ],
+        [
+          12,
+          3,
+          0.892
+        ],
+        [
+          13,
+          1,
+          1.246
+        ],
+        [
+          14,
+          3,
+          1.3479999999999999
+        ],
+        [
+          15,
+          1,
+          0.44199999999999995
+        ],
+        [
+          16,
+          3,
+          1.708
+        ]
+      ]
+    },
+    "Uditon": {
+      "name": "Jovey Leinard",
+      "club": "Uditon",
+      "risk_tolerance": 0.45,
+      "substitution_patience": 0.482,
+      "style_bias": 0.65,
+      "rotation_tendency": 0.45,
+      "man_management": 0.55,
+      "prefer_possession": 0.8,
+      "nationality": "English",
+      "tactical_philosophy": "Possession",
+      "face_pressure": 0.54,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          3,
+          1.162
+        ],
+        [
+          10,
+          0,
+          2.332
+        ],
+        [
+          11,
+          1,
+          3.3400000000000003
+        ],
+        [
+          12,
+          0,
+          1.1079999999999999
+        ],
+        [
+          13,
+          1,
+          1.522
+        ],
+        [
+          14,
+          3,
+          1.708
+        ],
+        [
+          15,
+          0,
+          0.556
+        ],
+        [
+          16,
+          3,
+          1.4979999999999998
+        ]
+      ]
+    },
+    "Rock FC": {
+      "name": "Tomas Okafor",
+      "club": "Rock FC",
+      "risk_tolerance": 0.769,
+      "substitution_patience": 0.131,
+      "style_bias": 0.867,
+      "rotation_tendency": 0.464,
+      "man_management": 0.742,
+      "prefer_possession": 0.55,
+      "nationality": "Dutch",
+      "tactical_philosophy": "Attacking",
+      "face_pressure": 0.51,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          1,
+          3,
+          1.8399999999999999
+        ],
+        [
+          2,
+          3,
+          0.772
+        ]
+      ]
+    },
+    "Iron FC": {
+      "name": "Petr Novak",
+      "club": "Iron FC",
+      "risk_tolerance": 0.661,
+      "substitution_patience": 0.324,
+      "style_bias": 0.532,
+      "rotation_tendency": 0.444,
+      "man_management": 0.579,
+      "prefer_possession": 0.32,
+      "nationality": "Italian",
+      "tactical_philosophy": "Counter",
+      "face_pressure": 0.61,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          1,
+          0,
+          0.16000000000000003
+        ],
+        [
+          2,
+          0,
+          1.228
+        ]
+      ]
+    },
+    "Natrican": {
+      "name": "Alrvo Nuese",
+      "club": "Natrican",
+      "risk_tolerance": 0.55,
+      "substitution_patience": 0.303,
+      "style_bias": 0.668,
+      "rotation_tendency": 0.4,
+      "man_management": 0.45,
+      "prefer_possession": 0.28,
+      "nationality": "Spanish",
+      "tactical_philosophy": "Direct",
+      "face_pressure": 0.625,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          3,
+          0.508
+        ],
+        [
+          10,
+          1,
+          0.976
+        ],
+        [
+          11,
+          1,
+          0.0
+        ],
+        [
+          12,
+          3,
+          0.0
+        ],
+        [
+          13,
+          0,
+          0.0
+        ],
+        [
+          14,
+          0,
+          0.478
+        ],
+        [
+          15,
+          0,
+          0.42399999999999993
+        ],
+        [
+          16,
+          0,
+          0.55
+        ]
+      ]
+    },
+    "Triumpher": {
+      "name": "Garley Smiddos",
+      "club": "Triumpher",
+      "risk_tolerance": 0.85,
+      "substitution_patience": 0.464,
+      "style_bias": 0.748,
+      "rotation_tendency": 0.52,
+      "man_management": 0.48,
+      "prefer_possession": 0.55,
+      "nationality": "German",
+      "tactical_philosophy": "Attacking",
+      "face_pressure": 0.51,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          0,
+          1.492
+        ],
+        [
+          10,
+          0,
+          0.6759999999999999
+        ],
+        [
+          11,
+          3,
+          0.41800000000000004
+        ],
+        [
+          12,
+          3,
+          0.514
+        ],
+        [
+          13,
+          1,
+          0.14800000000000002
+        ],
+        [
+          14,
+          1,
+          1.474
+        ],
+        [
+          15,
+          3,
+          1.018
+        ],
+        [
+          16,
+          0,
+          0.574
+        ]
+      ]
+    },
+    "Play City": {
+      "name": "Respi Tepiro",
+      "club": "Play City",
+      "risk_tolerance": 0.45,
+      "substitution_patience": 0.249,
+      "style_bias": 0.807,
+      "rotation_tendency": 0.45,
+      "man_management": 0.55,
+      "prefer_possession": 0.8,
+      "nationality": "Spanish",
+      "tactical_philosophy": "Possession",
+      "face_pressure": 0.54,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          3,
+          1.6840000000000002
+        ],
+        [
+          10,
+          0,
+          1.8519999999999999
+        ],
+        [
+          11,
+          3,
+          2.2359999999999998
+        ],
+        [
+          12,
+          3,
+          1.906
+        ],
+        [
+          13,
+          1,
+          1.69
+        ],
+        [
+          14,
+          0,
+          1.1139999999999999
+        ],
+        [
+          15,
+          0,
+          2.122
+        ],
+        [
+          16,
+          3,
+          1.4260000000000002
+        ]
+      ]
+    },
+    "Red Wolves": {
+      "name": "Zack Loriente",
+      "club": "Red Wolves",
+      "risk_tolerance": 0.85,
+      "substitution_patience": 0.571,
+      "style_bias": 0.683,
+      "rotation_tendency": 0.52,
+      "man_management": 0.48,
+      "prefer_possession": 0.55,
+      "nationality": "French",
+      "tactical_philosophy": "Attacking",
+      "face_pressure": 0.51,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          3,
+          1.3780000000000001
+        ],
+        [
+          10,
+          3,
+          0.6819999999999999
+        ],
+        [
+          11,
+          3,
+          0.4600000000000001
+        ],
+        [
+          12,
+          0,
+          1.486
+        ],
+        [
+          13,
+          1,
+          1.6840000000000002
+        ],
+        [
+          14,
+          3,
+          1.522
+        ],
+        [
+          15,
+          3,
+          1.0
+        ],
+        [
+          16,
+          0,
+          0.0
+        ]
+      ]
+    },
+    "Avada Zenith": {
+      "name": "Aldous Mbeki",
+      "club": "Avada Zenith",
+      "risk_tolerance": 0.691,
+      "substitution_patience": 0.494,
+      "style_bias": 0.839,
+      "rotation_tendency": 0.484,
+      "man_management": 0.654,
+      "prefer_possession": 0.55,
+      "nationality": "Danish",
+      "tactical_philosophy": "Attacking",
+      "face_pressure": 0.51,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          0,
+          0.31599999999999995
+        ],
+        [
+          10,
+          3,
+          0.0
+        ],
+        [
+          11,
+          1,
+          1.072
+        ],
+        [
+          12,
+          1,
+          1.048
+        ],
+        [
+          13,
+          0,
+          1.276
+        ],
+        [
+          14,
+          3,
+          1.45
+        ],
+        [
+          15,
+          0,
+          0.808
+        ],
+        [
+          16,
+          0,
+          0.994
+        ]
+      ]
+    },
+    "Ganester": {
+      "name": "Yanis Ferhat",
+      "club": "Ganester",
+      "risk_tolerance": 0.674,
+      "substitution_patience": 0.523,
+      "style_bias": 0.567,
+      "rotation_tendency": 0.459,
+      "man_management": 0.804,
+      "prefer_possession": 0.28,
+      "nationality": "English",
+      "tactical_philosophy": "Direct",
+      "face_pressure": 0.625,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          0,
+          0.622
+        ],
+        [
+          10,
+          0,
+          0.0
+        ],
+        [
+          11,
+          3,
+          0.07600000000000007
+        ],
+        [
+          12,
+          0,
+          0.544
+        ],
+        [
+          13,
+          1,
+          0.30999999999999994
+        ],
+        [
+          14,
+          0,
+          0.55
+        ],
+        [
+          15,
+          1,
+          1.558
+        ],
+        [
+          16,
+          0,
+          1.042
+        ]
+      ]
+    },
+    "Rodice": {
+      "name": "Kasper Lind",
+      "club": "Rodice",
+      "risk_tolerance": 0.78,
+      "substitution_patience": 0.109,
+      "style_bias": 0.556,
+      "rotation_tendency": 0.55,
+      "man_management": 0.4,
+      "prefer_possession": 0.45,
+      "nationality": "Danish",
+      "tactical_philosophy": "Gegenpress",
+      "face_pressure": 0.57,
+      "matches_under_contract_at": 0,
+      "result_history": [
+        [
+          9,
+          3,
+          1.2759999999999998
+        ],
+        [
+          10,
+          3,
+          1.318
+        ],
+        [
+          11,
+          0,
+          1.5819999999999999
+        ],
+        [
+          12,
+          3,
+          0.0
+        ],
+        [
+          13,
+          3,
+          2.908
+        ],
+        [
+          14,
+          3,
+          1.0179999999999998
+        ],
+        [
+          15,
+          3,
+          1.444
+        ],
+        [
+          16,
+          3,
+          2.5780000000000003
+        ]
+      ]
+    }
+  }
+}

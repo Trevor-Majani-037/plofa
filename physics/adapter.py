@@ -374,7 +374,13 @@ class EngineAdapter:
         if pos is None:
             return None
         vx, vy = self.velocity_of(name)
-        return KinematicState(pos[0], pos[1], vx, vy)
+        st = getattr(getattr(self.engine, "position_engine", None), "states", {}).get(name)
+        z = float(getattr(st, "z", 0.0) or 0.0) if st is not None else 0.0
+        vz = float(getattr(st, "vz", 0.0) or 0.0) if st is not None else 0.0
+        grounded = bool(getattr(st, "grounded", True)) if st is not None else True
+        mode = str(getattr(st, "vertical_mode", "grounded") or "grounded") if st is not None else "grounded"
+        last_support_t = float(getattr(st, "last_support_t", 0.0) or 0.0) if st is not None else 0.0
+        return KinematicState(pos[0], pos[1], vx, vy, z, vz, grounded, mode, last_support_t)
 
     def team_of(self, name: str) -> str:
         for team_name, players in (getattr(self.engine, "active_players", {})

@@ -1,6 +1,6 @@
 {
  "schema_version": 1,
- "generated": "2026-12-07T09:17:33+00:00",
+ "generated": "2026-12-27T07:43:55+00:00",
  "managers": {
   "mgr-0001": {
    "name": "Aldous Mbeki",
@@ -161,6 +161,14 @@
    "spells": [
     "spl-0021"
    ]
+  },
+  "mgr-0021": {
+   "name": "Micha Sunod",
+   "tactical_philosophy": "Possession",
+   "reputation": 74.0,
+   "spells": [
+    "spl-0022"
+   ]
   }
  },
  "clubs": {
@@ -302,11 +310,12 @@
    ]
   },
   "Triumpher": {
-   "current_manager_id": "mgr-0018",
-   "current_manager_name": "Garley Smiddos",
-   "current_spell_id": "spl-0019",
+   "current_manager_id": "mgr-0021",
+   "current_manager_name": "Micha Sunod",
+   "current_spell_id": "spl-0022",
    "history": [
-    "spl-0019"
+    "spl-0019",
+    "spl-0022"
    ]
   },
   "Tryox City": {

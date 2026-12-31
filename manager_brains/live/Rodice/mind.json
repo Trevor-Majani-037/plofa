@@ -11,8 +11,8 @@
   "composure_current": 1.0,
   "stress_accumulator": 0.0,
   "history_posture_counts": {
-    "DEFEND": 1302,
-    "BALANCED": 2611,
+    "DEFEND": 1485,
+    "BALANCED": 2834,
     "ATTACK": 0
   }
 }

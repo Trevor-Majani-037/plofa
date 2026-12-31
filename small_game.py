@@ -215,7 +215,7 @@ def play(sc: Scenario, seed: int = 7) -> Dict[str, object]:
                 if isinstance(v, (int, float)):
                     pace = float(v)
                     break
-        eng._top_speed_cache[pname] = 5.0 + pace * 0.042
+        eng._top_speed_cache[pname] = 5.0 + pace * 0.052
 
     eng.enable_virtual_gps(0.1)
     eng._striker_run_cache.clear()

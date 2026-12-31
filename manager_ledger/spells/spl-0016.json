@@ -126,6 +126,48 @@
    "xp": 0.3340000000000001,
    "posture": null,
    "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 14,
+   "opp": "Telbey",
+   "venue": "H",
+   "gf": 0,
+   "ga": 1,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 0.5800000000000001,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 15,
+   "opp": "Play City",
+   "venue": "A",
+   "gf": 2,
+   "ga": 0,
+   "xg": null,
+   "xga": null,
+   "pts": 3,
+   "xp": 0.0,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 16,
+   "opp": "Avada Zenith",
+   "venue": "A",
+   "gf": 3,
+   "ga": 1,
+   "xg": null,
+   "xga": null,
+   "pts": 3,
+   "xp": 1.006,
+   "posture": null,
+   "source": "seeded"
   }
  ],
  "end": null

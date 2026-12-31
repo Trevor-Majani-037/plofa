@@ -126,6 +126,48 @@
    "xp": 0.30999999999999994,
    "posture": null,
    "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 14,
+   "opp": "Avada Zenith",
+   "venue": "A",
+   "gf": 1,
+   "ga": 2,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 0.55,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 15,
+   "opp": "Tryox City",
+   "venue": "H",
+   "gf": 0,
+   "ga": 0,
+   "xg": null,
+   "xga": null,
+   "pts": 1,
+   "xp": 1.558,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 16,
+   "opp": "Trendboys",
+   "venue": "A",
+   "gf": 0,
+   "ga": 1,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 1.042,
+   "posture": null,
+   "source": "seeded"
   }
  ],
  "end": null

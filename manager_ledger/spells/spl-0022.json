@@ -1,0 +1,19 @@
+{
+ "schema_version": 1,
+ "spell_id": "spl-0022",
+ "manager_id": "mgr-0021",
+ "manager_name": "Micha Sunod",
+ "club": "Triumpher",
+ "season_from": "26/27",
+ "matchday_from": 17,
+ "season_to": null,
+ "matchday_to": null,
+ "origin": "appointed",
+ "contract": {
+  "start": null,
+  "end": null,
+  "weekly_wage": null
+ },
+ "matches": [],
+ "end": null
+}

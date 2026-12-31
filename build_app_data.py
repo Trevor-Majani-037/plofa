@@ -365,6 +365,8 @@ def build_league_table(all_matches):
 
     for m in all_matches:
         home, away = m["home_team"], m["away_team"]
+        if not (home or "").strip() or not (away or "").strip():
+            continue
         if home in TEST_CLUBS or away in TEST_CLUBS:
             continue
         add_team(home)
@@ -413,15 +415,17 @@ def build_league_table(all_matches):
             table[away]["form"].append("L")
 
     # Sort: pts â†’ gd â†’ gf â†’ name
+    for row in table.values():
+        row["gd"] = row["gf"] - row["ga"]
+
     sorted_table = sorted(
         table.values(),
-        key=lambda t: (-t["gd"], -t["gf"], -t["points"],  t["team"])
+        key=lambda t: (-t["points"], -t["gd"], -t["gf"], t["team"])
     )
 
     # Add position + computed fields
     for i, row in enumerate(sorted_table):
         row["pos"] = i + 1
-        row["gd"] = row["gf"] - row["ga"]
         row["xgf"] = round(row["xgf"], 2)
         row["xga"] = round(row["xga"], 2)
         row["xgd"] = round(row["xgf"] - row["xga"], 2)

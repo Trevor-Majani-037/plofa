@@ -15,11 +15,6 @@
       "matches_under_contract_at": 0,
       "result_history": [
         [
-          8,
-          3,
-          2.122
-        ],
-        [
           9,
           3,
           1.6840000000000002
@@ -53,6 +48,11 @@
           15,
           0,
           1.0
+        ],
+        [
+          16,
+          3,
+          0.05800000000000016
         ]
       ]
     },
@@ -70,11 +70,6 @@
       "face_pressure": 0.61,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          0,
-          1.3359999999999999
-        ],
         [
           9,
           1,
@@ -109,6 +104,11 @@
           15,
           0,
           0.6519999999999999
+        ],
+        [
+          16,
+          3,
+          1.45
         ]
       ]
     },
@@ -126,11 +126,6 @@
       "face_pressure": 0.675,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          0,
-          0.0
-        ],
         [
           9,
           0,
@@ -165,6 +160,11 @@
           15,
           3,
           1.192
+        ],
+        [
+          16,
+          0,
+          0.29200000000000004
         ]
       ]
     },
@@ -182,11 +182,6 @@
       "face_pressure": 0.54,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          3,
-          2.902
-        ],
         [
           9,
           3,
@@ -221,6 +216,11 @@
           15,
           3,
           1.576
+        ],
+        [
+          16,
+          0,
+          1.9419999999999997
         ]
       ]
     },
@@ -238,11 +238,6 @@
       "face_pressure": 0.61,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          0,
-          0.628
-        ],
         [
           9,
           0,
@@ -277,6 +272,11 @@
           15,
           1,
           1.096
+        ],
+        [
+          16,
+          0,
+          0.5020000000000001
         ]
       ]
     },
@@ -294,11 +294,6 @@
       "face_pressure": 0.51,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          3,
-          0.9760000000000001
-        ],
         [
           9,
           0,
@@ -333,6 +328,11 @@
           15,
           3,
           1.348
+        ],
+        [
+          16,
+          3,
+          1.318
         ]
       ]
     },
@@ -350,11 +350,6 @@
       "face_pressure": 0.575,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          1,
-          0.8200000000000001
-        ],
         [
           9,
           0,
@@ -389,6 +384,11 @@
           15,
           3,
           0.0
+        ],
+        [
+          16,
+          3,
+          1.006
         ]
       ]
     },
@@ -406,11 +406,6 @@
       "face_pressure": 0.675,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          0,
-          0.19599999999999995
-        ],
         [
           9,
           3,
@@ -445,6 +440,11 @@
           15,
           0,
           0.982
+        ],
+        [
+          16,
+          0,
+          0.6819999999999999
         ]
       ]
     },
@@ -462,11 +462,6 @@
       "face_pressure": 0.625,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          0,
-          0.0
-        ],
         [
           9,
           1,
@@ -501,6 +496,11 @@
           15,
           1,
           0.904
+        ],
+        [
+          16,
+          3,
+          0.958
         ]
       ]
     },
@@ -518,11 +518,6 @@
       "face_pressure": 0.61,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          3,
-          0.664
-        ],
         [
           9,
           0,
@@ -557,6 +552,11 @@
           15,
           1,
           0.44199999999999995
+        ],
+        [
+          16,
+          3,
+          1.708
         ]
       ]
     },
@@ -574,11 +574,6 @@
       "face_pressure": 0.54,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          0,
-          0.898
-        ],
         [
           9,
           3,
@@ -613,6 +608,11 @@
           15,
           0,
           0.556
+        ],
+        [
+          16,
+          3,
+          1.4979999999999998
         ]
       ]
     },
@@ -683,11 +683,6 @@
       "matches_under_contract_at": 0,
       "result_history": [
         [
-          8,
-          1,
-          1.18
-        ],
-        [
           9,
           3,
           0.508
@@ -721,64 +716,28 @@
           15,
           0,
           0.42399999999999993
+        ],
+        [
+          16,
+          0,
+          0.55
         ]
       ]
     },
     "Triumpher": {
-      "name": "Garley Smiddos",
+      "name": "Micha Sunod",
       "club": "Triumpher",
-      "risk_tolerance": 0.85,
-      "substitution_patience": 0.464,
-      "style_bias": 0.748,
-      "rotation_tendency": 0.52,
-      "man_management": 0.48,
-      "prefer_possession": 0.55,
-      "nationality": "German",
-      "tactical_philosophy": "Attacking",
-      "face_pressure": 0.51,
+      "risk_tolerance": 0.45,
+      "substitution_patience": 0.5,
+      "style_bias": 0.78,
+      "rotation_tendency": 0.45,
+      "man_management": 0.55,
+      "prefer_possession": 0.8,
+      "nationality": "English",
+      "tactical_philosophy": "Possession",
+      "face_pressure": 0.54,
       "matches_under_contract_at": 0,
-      "result_history": [
-        [
-          8,
-          0,
-          1.0239999999999998
-        ],
-        [
-          9,
-          0,
-          1.492
-        ],
-        [
-          10,
-          0,
-          0.6759999999999999
-        ],
-        [
-          11,
-          3,
-          0.41800000000000004
-        ],
-        [
-          12,
-          3,
-          0.514
-        ],
-        [
-          13,
-          1,
-          0.14800000000000002
-        ],
-        [
-          14,
-          1,
-          1.474
-        ],
-        [
-          15,
-          3,
-          1.018
-        ]
-      ]
+      "result_history": []
     },
     "Play City": {
       "name": "Respi Tepiro",
@@ -794,11 +753,6 @@
       "face_pressure": 0.54,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          3,
-          1.1019999999999999
-        ],
         [
           9,
           3,
@@ -833,6 +787,11 @@
           15,
           0,
           2.122
+        ],
+        [
+          16,
+          3,
+          1.4260000000000002
         ]
       ]
     },
@@ -850,11 +809,6 @@
       "face_pressure": 0.51,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          3,
-          1.3719999999999999
-        ],
         [
           9,
           3,
@@ -889,6 +843,11 @@
           15,
           3,
           1.0
+        ],
+        [
+          16,
+          0,
+          0.0
         ]
       ]
     },
@@ -906,11 +865,6 @@
       "face_pressure": 0.51,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          3,
-          1.804
-        ],
         [
           9,
           0,
@@ -945,6 +899,11 @@
           15,
           0,
           0.808
+        ],
+        [
+          16,
+          0,
+          0.994
         ]
       ]
     },
@@ -962,11 +921,6 @@
       "face_pressure": 0.625,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          0,
-          0.0
-        ],
         [
           9,
           0,
@@ -1001,6 +955,11 @@
           15,
           1,
           1.558
+        ],
+        [
+          16,
+          0,
+          1.042
         ]
       ]
     },
@@ -1018,11 +977,6 @@
       "face_pressure": 0.57,
       "matches_under_contract_at": 0,
       "result_history": [
-        [
-          8,
-          3,
-          2.098
-        ],
         [
           9,
           3,
@@ -1057,6 +1011,11 @@
           15,
           3,
           1.444
+        ],
+        [
+          16,
+          3,
+          2.5780000000000003
         ]
       ]
     }

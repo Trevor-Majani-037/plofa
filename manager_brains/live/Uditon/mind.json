@@ -8,11 +8,11 @@
   "youth_trust": 0.5,
   "rotation_discipline": 0.5,
   "pressure_baseline": 0.5,
-  "composure_current": 0.9450000000000001,
-  "stress_accumulator": 0.9000000000000001,
+  "composure_current": 1.0,
+  "stress_accumulator": 0.4000000000000002,
   "history_posture_counts": {
-    "DEFEND": 1934,
-    "BALANCED": 1715,
+    "DEFEND": 2085,
+    "BALANCED": 1979,
     "ATTACK": 0
   }
 }

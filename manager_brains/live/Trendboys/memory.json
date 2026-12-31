@@ -4,19 +4,19 @@
   "decay": 0.97,
   "table": {
     "('level', '75-90', 'DEFEND')": {
-      "wins": 0,
+      "wins": 1,
       "draws": 5,
       "losses": 5,
-      "xg_for": 4.63,
-      "xg_against": 14.73,
+      "xg_for": 4.72,
+      "xg_against": 14.89,
       "count": 0
     },
     "('level', '75-90', 'BALANCED')": {
-      "wins": 0,
+      "wins": 1,
       "draws": 5,
       "losses": 5,
-      "xg_for": 4.63,
-      "xg_against": 14.73,
+      "xg_for": 4.72,
+      "xg_against": 14.89,
       "count": 1
     }
   }

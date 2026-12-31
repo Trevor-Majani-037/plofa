@@ -1,0 +1,50 @@
+{
+ "schema_version": 1,
+ "manager_id": "mgr-0021",
+ "name": "Micha Sunod",
+ "nationality": "English",
+ "tactical_philosophy": "Possession",
+ "philosophy_digest": "f6abff347a497b302b1326db308a827f5256c8f4",
+ "traits": {
+  "risk_tolerance": 0.46,
+  "substitution_patience": 0.52,
+  "style_bias": 0.78,
+  "rotation_tendency": 0.42,
+  "man_management": 0.62,
+  "prefer_possession": 0.82,
+  "face_pressure": 0.58
+ },
+ "mind": {
+  "pedagogy": 0.58,
+  "eq": 0.56,
+  "empathy": 0.55,
+  "dogma": 0.52,
+  "youth_trust": 0.48,
+  "rotation_discipline": 0.62,
+  "pressure_baseline": 0.46
+ },
+ "reputation": 74.0,
+ "honours": [
+  {
+   "type": "TITLE",
+   "competition": "Plofa League",
+   "season": "19/20",
+   "club": "Uditon"
+  },
+  {
+   "type": "TITLE",
+   "competition": "Plofa League",
+   "season": "20/21",
+   "club": "Uditon"
+  }
+ ],
+ "spells": [
+  "spl-0022"
+ ],
+ "created": {
+  "season": "26/27",
+  "matchday": 17,
+  "source": "user"
+ },
+ "notes": "Former Uditon head coach. Won back-to-back Plofa League titles in 19/20 and 20/21. Later returned to coach Uditon in 24/25 and part of 25/26 before being sacked before the 26/27 season. Appointed Triumpher head coach after MD16 (2026-12-27)."
+}

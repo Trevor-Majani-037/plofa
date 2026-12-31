@@ -39,35 +39,6 @@ SPEEDS: Dict[str, float] = {
 }
 ACTIVITY_BUCKETS: List[str] = ["standing", "walking", "jogging", "running", "sprinting"]
 
-# Baseline per-minute activity split (fractions of 60s) per position.
-# A GK mostly stands; a wide player carries the most jogging/running.
-BASE_MINUTE_ACTIVITY: Dict[str, Tuple[float, float, float, float, float]] = {
-    # GK was (0.80, 0.18, 0.02, 0.00, 0.00) = 29.2 m/min = 2.80 km a match,
-    # which is roughly HALF what a real keeper covers. Two independent GPS
-    # studies, both of which this project already cites elsewhere (Di Salvo's
-    # 19.8 / 25.2 km/h speed bands):
-    #   Di Salvo et al. 2008, elite goalkeepers, GPS: 5,611 +/- 613 m
-    #   Kubayi et al. 2020, Olympic GKs:            4,819 m (4,036-6,640)
-    # A keeper is not stationary -- he is a sweeper who repositions behind a
-    # back four that never stops shifting, and he crosses his box on every
-    # switch of play. The new split gives 54.2 m/min at effort 1.0 (5.20 km),
-    # spanning 47.9-60.4 m/min (4.61-5.80 km) across the work_rate range, which
-    # sits inside both studies. Effort scaling is applied to the moving bands
-    # only, so the standing share is what keeps a keeper's average plausible.
-    "GK":  (0.66, 0.17, 0.15, 0.02, 0.00),
-    "CB":  (0.30, 0.42, 0.26, 0.02, 0.00),
-    "LB":  (0.20, 0.36, 0.36, 0.07, 0.01),
-    "RB":  (0.20, 0.36, 0.36, 0.07, 0.01),
-    "CDM": (0.24, 0.40, 0.32, 0.04, 0.00),
-    "CM":  (0.18, 0.36, 0.37, 0.08, 0.01),
-    "CAM": (0.22, 0.38, 0.33, 0.07, 0.00),
-    "LW":  (0.16, 0.32, 0.40, 0.11, 0.01),
-    "RW":  (0.16, 0.32, 0.40, 0.11, 0.01),
-    "ST":  (0.24, 0.38, 0.31, 0.06, 0.01),
-    "CF":  (0.24, 0.38, 0.31, 0.06, 0.01),
-}
-DEFAULT_ACTIVITY: Tuple[float, float, float, float, float] = (0.22, 0.38, 0.32, 0.07, 0.01)
-
 DEF_LINE_POSITIONS: Set[str] = {"CB", "LB", "RB"}
 MID_LINE_POSITIONS: Set[str] = {"CDM", "CM", "CAM"}
 
@@ -514,45 +485,22 @@ class OptaAnalytics:
 
     # ── Activity & movement ─────────────────────────────────────
 
-    def _activity_profile(self, name: str) -> Tuple[float, float, float, float, float]:
-        pos = self.player_meta.get(name, {}).get("position", "CM")
-        base = BASE_MINUTE_ACTIVITY.get(pos, DEFAULT_ACTIVITY)
-        work_rate = 0.5
-        obj = self.player_objs.get(name)
-        if obj is not None and getattr(obj, "dna", None) is not None:
-            wr = getattr(getattr(obj, "dna", None), "mental", None)
-            if wr is not None:
-                work_rate = getattr(wr, "work_rate", 50.0) / 100.0
-        effort = 0.80 + 0.40 * work_rate
-        stand, walk, jog, run, sprint = base
-        jog = max(0.0, jog * effort)
-        run = min(0.35, run * effort)
-        sprint = min(0.10, sprint * effort)
-        return stand, walk, jog, run, sprint
 
     def _compute_activity(self):
-        """Activity seconds and distance: MEASURED first, template only for
-        the seconds no instrument watched.
+        """Activity seconds and distance from measured physics only.
 
         Per minute and per player:
           - the 10 Hz shape integrator bands every off-ball tick into the five
             Di Salvo bands (`position_engine.ACTIVITY_BAND_EDGES`), including
             ticks where the player stands still (`moved == 0` is standing, not
-            absence — see `MatchEngine._record_offball_distance`);
+            absence - see `MatchEngine._record_offball_distance`);
           - the possession episode trace contributes its own measured bands;
           - the two OVERLAP in time, so their sum is scaled back into the
-            minute and the correction is published as `activity_overlap_s`;
-          - `BASE_MINUTE_ACTIVITY` (a per-position table scaled by DNA
-            `work_rate`) supplies ONLY the shape of the seconds nobody watched
-            (`uncovered_s`) — a player on the ball all minute is not stepped.
-            Telemetry (`touches`, `peak_touch_jump`) may shape that residue
-            only; a measured second is a fact and is never overwritten.
+            minute and the correction is published as `activity_overlap_s`.
 
-        `distance_covered` is the measured metres plus a template budget for
-        the unwatched seconds — never a full-match template with a correction
-        bolted on. It used to be exactly that, and the table had to invent its
-        16–83% per-position standing share because standing time was not
-        measurable at all.
+        No template/profile heuristic is used. Unmeasured seconds (if any)
+        are counted as standing (no fabricated movement). `distance_covered`
+        is measured physics distance only.
         """
         activity: Dict[str, Dict] = {}
         distances: Dict[str, float] = {}
@@ -561,9 +509,6 @@ class OptaAnalytics:
         measured_s_total = self._measured_s_total
         available_s_total = self._available_s_total
         overlap_total_s = self._overlap_s_total
-
-        SPRINT_JUMP_THRESHOLD = 20.0
-        RUN_JUMP_THRESHOLD = 12.0
 
         for frame in self.result.position_log:
             m = frame["minute"]
@@ -616,88 +561,14 @@ class OptaAnalytics:
 
                     uncovered_s = max(0.0, 60.0 - measured_total_s)
 
-                    stand, walk, jog, run, sprint = self._activity_profile(name)
-                    prof = {
-                        "standing": stand, "walking": walk, "jogging": jog,
-                        "running": run, "sprinting": sprint,
-                    }
-
-                    # ── MEASURED FIRST, TEMPLATE ONLY FOR THE GAP ───────────
-                    # What this method used to publish, in full:
-                    #   - five `*_seconds` = a per-position TABLE, perturbed,
-                    #     renormalised to 60 s
-                    #   - `distance_covered` = the table's distance PLUS a
-                    #     fraction of the physics trace
-                    # Both were authored. The table had to INVENT its standing
-                    # share (16-83% by position) because standing time was not
-                    # measurable at all: `_record_offball_distance` opened with
-                    # `if moved <= 0: return`, so a player settled at his shape
-                    # target was discarded before any measurement. Measured on a
-                    # real match that dropped 306,504 of 666,476 stepped ticks
-                    # -- 46%, ~1,533 s per player, 26.6% of a match
-                    # (`_diag_standing_gap.py`).
-                    #
-                    # Now the tick stream is banded into all five activity
-                    # bands with Di Salvo's published GPS thresholds
-                    # (`position_engine.ACTIVITY_BAND_EDGES`), and for every
-                    # second we actually measured we publish what we measured.
-                    # The table is demoted to the residue: it supplies the shape
-                    # of the `uncovered_s` seconds the integrator did not watch
-                    # (a player who is on the ball all minute is not stepped).
-                    #
-                    # The two are kept strictly separate, which is why the
-                    # distance below is the MEASURED metres plus a template
-                    # budget for the unwatched seconds -- not a template minute
-                    # with a correction bolted on. That also retires the
-                    # flat/excess `physics_dist_additive` entirely: the trace is
-                    # no longer an *addition* to a full-match template, it is
-                    # the full-match template's replacement on the seconds it
-                    # covers.
-                    tpl_s = {b: prof[b] * uncovered_s for b in ACTIVITY_BUCKETS}
-
-                    # Telemetry may still shape the UNWATCHED part only. A
-                    # measured second is a fact and is never overwritten.
+                    # Measured-only: use physics-banded movement as truth.
+                    # Any unmeasured remainder is not fabricated as movement.
+                    # It is counted as standing (no measured displacement) so
+                    # minute totals remain explicit and non-heuristic.
+                    secs = dict(measured_s)
                     if uncovered_s > 0.0:
-                        if physics_top_speed > 0:
-                            sprint_secs = min(8.0, physics_sprints * 6.0)
-                            tpl_s["sprinting"] = min(tpl_s["sprinting"],
-                                                     sprint_secs * uncovered_s / 60.0)
-                            high_sprint_secs = min(6.0, physics_high_sprints * 6.0)
-                            # `min(x, x + positive)` is a NO-OP: it is
-                            # `x`. These two lines read as telemetry shaping
-                            # and could never have fired; they now add, and
-                            # the redistribution below keeps the residue at
-                            # exactly `uncovered_s`.
-                            tpl_s["running"] += high_sprint_secs * uncovered_s / 60.0
-                            tpl_s["running"] = max(tpl_s["running"],
-                                                   tpl_s["sprinting"] * 0.5)
-                        if touches > 0:
-                            tpl_s["jogging"] += touches * 0.3 * uncovered_s / 60.0
-                            tpl_s["running"] += touches * 0.5 * uncovered_s / 60.0
-                        if peak_jump >= SPRINT_JUMP_THRESHOLD:
-                            tpl_s["sprinting"] += (2.0 + (peak_jump - SPRINT_JUMP_THRESHOLD) * 0.15) * uncovered_s / 60.0
-                        elif peak_jump >= RUN_JUMP_THRESHOLD:
-                            tpl_s["running"] += (2.0 + (peak_jump - RUN_JUMP_THRESHOLD) * 0.1) * uncovered_s / 60.0
-
-                    # The residue is a SHAPE for exactly `uncovered_s` seconds.
-                    # The telemetry above can ADD to individual bands (and
-                    # `running = max(running, sprinting*0.5)` can too), which
-                    # lets the split sum past the gap it is supposed to fill:
-                    # measured, that pushed whole-match totals ~20-70 s above
-                    # the match clock even after the overlap cap. Redistribute
-                    # instead of adding, so the residue can never create time.
-                    _tpl_sum = sum(tpl_s.values())
-                    if uncovered_s > 0.0 and _tpl_sum > 0.0:
-                        _k = uncovered_s / _tpl_sum
-                        if abs(_k - 1.0) > 1e-12:
-                            for _b in ACTIVITY_BUCKETS:
-                                tpl_s[_b] *= _k
-
-                    secs = {b: measured_s[b] + tpl_s[b] for b in ACTIVITY_BUCKETS}
-                    template_dist = sum(tpl_s[b] * SPEEDS[b] for b in ACTIVITY_BUCKETS)
-                    # MEASURED metres + a template budget for the unwatched
-                    # seconds. Not `template + fraction_of_trace`.
-                    baseline_dist = physics_dist + template_dist
+                        secs["standing"] += uncovered_s
+                    baseline_dist = physics_dist
 
                     measured_s_total[name] = measured_s_total.get(name, 0.0) + measured_total_s
                     available_s_total[name] = available_s_total.get(name, 0.0) + 60.0

@@ -81,6 +81,14 @@ FB_OOP_TOUCHLINE_M = 10.0     # nobody defends tighter than this to the line
 RECOVERY_ARRIVE_M = 2.5
 RUN_MODES_THAT_OWN_WINGER = ("cut", "box", "byline", "far_post", "cut_inside")
 
+# Attacking-shape (own-eyes) defaults. Soft lane references, not hard scripts.
+ST_LANE_MIN_SEP_M = 6.0
+ST_DEPTH_MARGIN_M = 2.5
+ST_SUPPORT_DROP_M = 8.0
+CAM_POCKET_AHEAD_M = 10.0
+CM_SUPPORT_OFFSET_M = 7.0
+ATTACK_LANE_BLEND = 0.45
+
 # Diagnostic counters (no behaviour change; only touched when the flag is ON).
 _SHAPE_PROBE = {
     "reads": 0,
@@ -91,6 +99,10 @@ _SHAPE_PROBE = {
     "cover_fired": 0,
     "recover_arrived": 0,
     "recover_reset": 0,
+    "atk_st_lane": 0,
+    "atk_cam_pocket": 0,
+    "atk_cm_support": 0,
+    "atk_wg_far_lane": 0,
 }
 
 

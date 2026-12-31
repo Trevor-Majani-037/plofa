@@ -126,6 +126,48 @@
    "xp": 1.8519999999999999,
    "posture": null,
    "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 14,
+   "opp": "Pearls",
+   "venue": "A",
+   "gf": 1,
+   "ga": 2,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 1.54,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 15,
+   "opp": "Natrican",
+   "venue": "A",
+   "gf": 6,
+   "ga": 2,
+   "xg": null,
+   "xga": null,
+   "pts": 3,
+   "xp": 1.576,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 16,
+   "opp": "Claw",
+   "venue": "H",
+   "gf": 2,
+   "ga": 5,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 1.9419999999999997,
+   "posture": null,
+   "source": "seeded"
   }
  ],
  "end": null

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "max_entries": 100,
+  "decay": 0.97,
+  "table": {
+    "('level', '75-90', 'DEFEND')": {
+      "wins": 4,
+      "draws": 2,
+      "losses": 5,
+      "xg_for": 12.209999999999999,
+      "xg_against": 12.75,
+      "count": 0
+    },
+    "('level', '75-90', 'BALANCED')": {
+      "wins": 4,
+      "draws": 2,
+      "losses": 5,
+      "xg_for": 12.209999999999999,
+      "xg_against": 12.75,
+      "count": 1
+    }
+  }
+}

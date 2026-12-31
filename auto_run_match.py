@@ -86,18 +86,18 @@ class _BuiltSquad(TypedDict):
 # ══════════════════════════════════════════════════════════════════════
 
 # ── Match basics ───────────────────────────────────────────────────────
-MATCH_DATE   = date(2026, 12, 20) # Year, Month, Day
-MATCHDAY     = 15 # League matchday number (1–34)
+MATCH_DATE   = date(2026, 12, 26) # Year, Month, Day
+MATCHDAY     = 16 # League matchday number (1–34)
 SEASON       = "26/27"
 COMPETITION  = "PLOFA"
 
 # ── Teams — use exact names from the Excel (see TEAM_CATALOG below) ───
-HOME_TEAM  = "Play City"
-AWAY_TEAM  = "Seafcea"
+HOME_TEAM  = "Red Wolves"
+AWAY_TEAM  = "Rodice"
 
 # ── Venue — leave "" to auto-fill "<HomeTeam> Stadium" ────────────────
-VENUE     = "Play Football Arena"
-CAPACITY  =80_000
+VENUE     = "Unity Stadium"
+CAPACITY  =70_000
 
 # ── Referee (auto-assigned by default) ──────────────────────────────
 # Set FORCE_REF to a referee name to override rotation (e.g. for a derby).

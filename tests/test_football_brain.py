@@ -679,11 +679,8 @@ def test_defensive_action_sensors_shape():
 
 
 def test_def_action_choice_heuristic_fallback():
-    """With no brain, the hook reproduces the legacy weights + feasibility."""
+    """With no controller, the acting defender's own DNA/read picks the act."""
     import match_engine as me
-    for danger in (0, 15, 30, 45, 60, 75, 85, 100):
-        assert me._danger_scaled_action_weights_static(danger) == \
-            me._danger_scaled_action_weights_static(danger)
     eng = FakeDefEngine()
     me._DEF_ACTION_BRAIN = None
     me._DEF_ACTION_LOADED = True
@@ -692,10 +689,12 @@ def test_def_action_choice_heuristic_fallback():
         a = me._def_action_choice(
             eng, "Def", "Att", 80, 30, 34, False, 4.0, True, 30, 34)
         assert a in ("tackle", "interception", "clearance", "block")
-        # infeasible far-from-goal clearance gets clamped to tackle/interception
-        a2 = me._def_action_choice(
-            eng, "Def", "Att", 80, 90, 40, False, 4.0, True, 90, 40)
-        assert a2 in ("tackle", "interception")
+        # infeasible far-from-goal clearance is refused (attacks_right=True
+        # means our own goal is x=105, so x=10 is far from it)
+        for _ in range(20):
+            a2 = me._def_action_choice(
+                eng, "Def", "Att", 80, 10, 40, False, 4.0, True, 10, 40)
+            assert a2 in ("tackle", "interception")
     finally:
         me._DEF_ACTION_AUTO = True
         me._DEF_ACTION_LOADED = False

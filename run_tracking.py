@@ -225,7 +225,7 @@ class RunTracker:
     # letting a cooldown absorb it — leaves a segment whose geometry is
     # meaningless.
     #
-    # Speeds come from the engine (`5.0 + pace*0.042` m/s) and are injected, not
+    # Speeds come from the engine (`5.0 + pace*0.052` m/s) and are injected, not
     # recomputed here: the units of `top_speed_mpm` are a per-minute STEP
     # distance, not a speed, and guessing that produced two completely wrong
     # contamination figures before this was wired properly.

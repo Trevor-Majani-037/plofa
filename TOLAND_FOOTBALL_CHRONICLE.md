@@ -568,12 +568,13 @@ Their trophies and atmosphere has driven them nuts this whole 2026/27 season. Th
 
 ## 6.5 Triumpher — the richest club in history with zero trophies to match
 
-- **€1.317bn squad value (#1), €11M/week payroll (€572M/year)** — bigger than Pearls and Claw combined
+- **€1.317bn squad value (#1), €10.998M/week payroll (€571.9M/year)** — bigger than Pearls and Claw combined
 - **They've won only 1 league title all-time (24/25)** — the curse you carry with budgets like this
-- **They rebuilt their entire spine**: Van Lee €85M, Ayle Moosh €85M, Orley Valence €65M, Mardalov free, Mirov free
-- **They lost eight players over the summer** — Garle, Philsend, Andre, Darmote, Vousev, Xoban, Kersě, Stoph — and paid 45M for Arick who left to Seafcea
-- **Currently 7th, 16 pts,** 20 GF / 12 GA; **xG diff +11.22 (4th best in the league)** — the underlying play is fine; the conversion is horrific (they're 10 goals under expected)
-- **Manager Garley Smiddos (Attacking)** with James Dhon (UTMD defender) line-ups — young
+- **They rebuilt their entire spine**: Van Lee €85M (Play City), Ayle Moosh €85M (Club Chovers), Orley Valence €65M (Telbey), Rob Mardalov free (Oxton), Dan Mirov free (Tryox City), Willem Stoph free (Red Wolves)
+- **They lost eight players over the summer** — Garle, Philsend, Andre, Darmote, Vousev, Xoban, Kersě, Stoph — and sold Liam Arick to Seafcea for €45M
+- **Net 26/27 spend: €190M** (€235M in, €45M out) on top of a wage bill already at €572M/year
+- **After MD16: 6th, 27 pts (8W 3D 5L), 34 GF / 21 GA (+13), 5 clean sheets** — xG 27.53 / xGA 20.99, so the underlying process was not broken; the season was defined by bad timing and dropped points in the wrong games
+- **Manager Garley Smiddos (Attacking, German)** paid for that timing with his job (see 6.9)
 - **Their 100k stadium seating capacity — record in the country — is breaking attendance records in finance failures** — but the investment doesn't really translate into success
 - **It's the trope in the book**: spending the most money and winning the least output. The fans call it **"Triumpher: the oligarchs"**
 
@@ -617,6 +618,46 @@ Triumpher ~65 pts
 | Red Wolves | €395M | €1.8M |
 | Justice | €390M | €1.6M |
 | **Rodice** | **€220M** | **€1.0M** |
+
+## 6.9 MD16 — Triumpher sack Garley Smiddos, appoint Micha Sunod
+
+**The result:** Play City 3–1 Triumpher (MD16, 2026-12-26, Play Football Arena). xG: Play City 1.53, Triumpher 0.82.
+
+For a club built to bully the league, this was the wrong kind of defeat: away, blunt, and against a Play City side sitting in the lower half. It left Triumpher 6th on 27 points after 16 matches — behind Rodice (43), Claw (34), Lige-8 (32), Red Wolves (31) and Pearls (28), and only level with Telbey. The richest squad in the country had become ordinary at exactly the moment the title race was hardening.
+
+**Garley Smiddos (German, Attacking) was sacked after the match.** His Triumpher 26/27 record, saved to the manager ledger, reads:
+
+| Manager | Matches | W | D | L | GF | GA | GD | Pts | Clean sheets | xG | xGA |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Garley Smiddos | 16 | 8 | 3 | 5 | 34 | 21 | +13 | 27 | 5 | 27.53 | 20.99 |
+
+The numbers are not a collapse. They are worse: a good team drifting. Triumpher scored in bunches (5–0 Trendboys, 4–0 Ganester, 4–1 Red Wolves, 3–0 Rodice) but dropped points in the games that define a title bid — 2–3 Uditon, 0–3 Pearls, 1–3 Natrican, 0–1 Claw, 2–2 Lige-8, 2–2 Club Chovers, 1–3 Play City. The board's verdict was simple: €1.317bn cannot finish sixth because the manager keeps losing the room in the small moments.
+
+**The replacement is Micha Sunod (English, Possession).** Sunod is not a romantic appointment. He is a memory: the coach who took Uditon to back-to-back Plofa League titles in **19/20** and **20/21**, then returned to coach Uditon again in 24/25 and part of 25/26 before being sacked before the 26/27 season. Jovey Leinard inherited that Uditon job; Sunod inherits a richer, noisier one.
+
+**Triumpher 26/27 spend (PLOFA-2026-2027.xlsx, transfers):** €235M spent, €45M received, **€190M net spend**. Incoming: Van Lee (CB, Play City, €85M), Ayle Moosh (LB, Club Chovers, €85M), Orley Valence (CDM, Telbey, €65M), Rob Mardalov (CB, Oxton, free), Dan Mirov (RB, Tryox City, free), Willem Stoph (CDM, Red Wolves, free). Outgoing: Liam Arick (LW, Seafcea, €45M), Andrew Garle (GK, Buelton, free), Vincent Philsend (LB, Buelton, free).
+
+**Player performance (season_stats.json / 26/27 workbook, MD16):**
+
+| Player | Pos | Age | Apps | Min | G | A | xG | xA | Rating | Note |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| Hill Prosper | ST | 27 | 15 | 1236 | 11 | 2 | 14.57 | 0.98 | 7.51 | Elite output, still under xG |
+| Dan Mirov | RB | 24 | 15 | 1414 | 3 | 4 | 2.56 | 1.71 | 7.27 | Best value signing on the pitch |
+| Zachery Worth | LW | 23 | 14 | 1165 | 6 | 2 | 3.93 | 1.86 | 7.00 | Star production, not star dominance |
+| Fred Jollä | GK | 21 | 16 | 1549 | 0 | 0 | 0.00 | 0.00 | 6.88 | 5 clean sheets, steady |
+| Rob Mardalov | CB | 28 | 16 | 1423 | 2 | 0 | 2.73 | 0.33 | 6.85 | Ever-present, useful at both ends |
+| Ayle Moosh | LB | 19 | 14 | 1265 | 1 | 1 | 1.32 | 1.11 | 6.73 | €85M teenager holding his place |
+| Jovan Jochёr | RW | 26 | 11 | 914 | 1 | 2 | 2.65 | 1.06 | 6.63 | Chance creation without end product |
+| Van Lee | CB | 29 | 14 | 1178 | 0 | 0 | 1.40 | 0.08 | 6.61 | Solid, not €85M loud |
+| Orley Valence | CDM | 27 | 15 | 980 | 0 | 0 | 2.04 | 0.89 | 6.45 | Ball progression, little incision |
+| Moses Garner | CM | 19 | 16 | 1274 | 0 | 1 | 2.12 | 1.27 | 6.40 | Huge minutes, low output |
+| Doarley | CAM | 18 | 10 | 732 | 1 | 2 | 1.94 | 1.04 | 6.44 | Flashes, not control |
+| Creg Nlova | LW | 28 | 7 | 366 | 2 | 2 | 1.36 | 0.39 | 6.43 | Efficient bench weapon |
+| Tony Coupey | CAM | 23 | 12 | 559 | 0 | 2 | 0.56 | 0.77 | 6.12 | Peripheral |
+
+**The read:** the squad is not bad. Hill Prosper has 11 goals from 14.57 xG; Zachery Worth has 6 from 3.93; Dan Mirov has been the cleanest signing. But the expensive structure has not translated into control: Van Lee and Ayle Moosh cost €170M together and have been competent rather than transformative, while the midfield behind them has produced too little threat for a team with this wage bill.
+
+**Fan mood:** neutral, not euphoric. Sunod's name carries real weight — two Uditon titles buy him respect — but Triumpher fans have seen expensive resets before. The hope is not that a new manager fixes everything overnight; it is that a coach who has actually won this league can give the richest squad in the country a shape that matches its price.
 
 ---
 

@@ -6,17 +6,17 @@
     "('level', '75-90', 'DEFEND')": {
       "wins": 1,
       "draws": 1,
-      "losses": 7,
-      "xg_for": 2.0500000000000003,
-      "xg_against": 11.33,
+      "losses": 8,
+      "xg_for": 2.3800000000000003,
+      "xg_against": 12.49,
       "count": 0
     },
     "('level', '75-90', 'BALANCED')": {
       "wins": 1,
       "draws": 1,
-      "losses": 7,
-      "xg_for": 2.0500000000000003,
-      "xg_against": 11.33,
+      "losses": 8,
+      "xg_for": 2.3800000000000003,
+      "xg_against": 12.49,
       "count": 1
     }
   }

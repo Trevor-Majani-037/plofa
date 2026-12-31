@@ -126,6 +126,48 @@
    "xp": 2.908,
    "posture": null,
    "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 14,
+   "opp": "Claw",
+   "venue": "H",
+   "gf": 3,
+   "ga": 1,
+   "xg": null,
+   "xga": null,
+   "pts": 3,
+   "xp": 1.0179999999999998,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 15,
+   "opp": "Uditon",
+   "venue": "A",
+   "gf": 4,
+   "ga": 1,
+   "xg": null,
+   "xga": null,
+   "pts": 3,
+   "xp": 1.444,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 16,
+   "opp": "Red Wolves",
+   "venue": "A",
+   "gf": 4,
+   "ga": 1,
+   "xg": null,
+   "xga": null,
+   "pts": 3,
+   "xp": 2.5780000000000003,
+   "posture": null,
+   "source": "seeded"
   }
  ],
  "end": null

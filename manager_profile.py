@@ -186,7 +186,7 @@ MANAGER_OVERRIDES: Dict[str, tuple] = {
     "Natrican":     ("direct",  "Alrvo Nuese"), #11
     "Play City":    ("possession", "Respi Tepiro"), #12
     "Red Wolves":   ("attacking", "Zack Loriente"), #13
-    "Triumpher":    ("attacking", "Garley Smiddos"), #14
+    "Triumpher":    ("possession", "Micha Sunod"), #14  (Garley Smiddos sacked after MD16 26/27)
 
     # ── Coaches whose "LIKELY HOOD" == NO → replaced next season ──
     # Natrican (Fabisch Diaz), Play City (Michael Borin),

@@ -126,6 +126,48 @@
    "xp": 0.0,
    "posture": null,
    "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 14,
+   "opp": "Red Wolves",
+   "venue": "A",
+   "gf": 2,
+   "ga": 3,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 0.478,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 15,
+   "opp": "Lige-8",
+   "venue": "H",
+   "gf": 2,
+   "ga": 6,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 0.42399999999999993,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 16,
+   "opp": "Club Chovers",
+   "venue": "A",
+   "gf": 2,
+   "ga": 3,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 0.55,
+   "posture": null,
+   "source": "seeded"
   }
  ],
  "end": null

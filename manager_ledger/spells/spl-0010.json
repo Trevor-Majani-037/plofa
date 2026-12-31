@@ -126,6 +126,48 @@
    "xp": 0.31599999999999995,
    "posture": null,
    "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 14,
+   "opp": "Lige-8",
+   "venue": "H",
+   "gf": 2,
+   "ga": 1,
+   "xg": null,
+   "xga": null,
+   "pts": 3,
+   "xp": 0.4600000000000001,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 15,
+   "opp": "Club Chovers",
+   "venue": "H",
+   "gf": 3,
+   "ga": 1,
+   "xg": null,
+   "xga": null,
+   "pts": 3,
+   "xp": 1.348,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 16,
+   "opp": "Telbey",
+   "venue": "A",
+   "gf": 3,
+   "ga": 1,
+   "xg": null,
+   "xga": null,
+   "pts": 3,
+   "xp": 1.318,
+   "posture": null,
+   "source": "seeded"
   }
  ],
  "end": null

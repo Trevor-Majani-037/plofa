@@ -41,7 +41,7 @@ Philosophy:
 Calibration basis (real football ranges, 2026):
     | Quantity                          | Unit      | Real range           | Mapping used here        |
     |-----------------------------------|-----------|----------------------|--------------------------|
-    | Sprint speed                      | m/s       | 36-38 km/h elite top | 5.0 + pace*0.042 (<=9.2) |
+    | Sprint speed                      | m/s       | 36-38 km/h elite top | 5.0 + pace*0.052 (<=9.2) |
     | Sprint speed                      | km/h      | 18-31 in-match       | 5.0..9.2 m/s             |
     | Acceleration                      | m/s^2     | 3.1-5.1 (0-5m start) | 3.0 + accel*0.030        |
     | Reaction time                     | s         | 0.35 solo, 0.15 elite| 0.42 - ante*0.002       |
@@ -67,6 +67,7 @@ Checkpoint 28 — Full Possession Physics Redesign:
 from __future__ import annotations
 
 import math
+import os
 import random
 from dataclasses import dataclass, field
 from typing import Iterable, List, Optional, Tuple, Dict, Any
@@ -94,7 +95,7 @@ TICK_S = 0.1  # possession episodes step at 10 Hz
 
 def sprint_speed(pace: float) -> float:
     """Pace 0..100 -> 5.0..9.2 m/s (18..33 km/h)."""
-    return 5.0 + max(0.0, min(100.0, pace)) * 0.042
+    return 5.0 + max(0.0, min(100.0, pace)) * 0.052
 
 
 def acceleration(accel: float) -> float:
@@ -250,6 +251,18 @@ def calculate_pressure_level(
 # PER-TICK PLAYER STATE
 # ─────────────────────────────────────────────
 
+def _player_z_enabled() -> bool:
+    raw = os.environ.get("PLOFA_PLAYER_Z")
+    if raw is None:
+        return True
+    v = raw.strip().lower()
+    if v in {"0", "false", "no", "off", ""}:
+        return False
+    if v in {"1", "true", "yes", "on"}:
+        return True
+    return True
+
+
 @dataclass
 class PhysPlayer:
     """Mutable per-tick state wrapping the immutable MovingPlayer identity."""
@@ -262,6 +275,11 @@ class PhysPlayer:
     vx: float = 0.0
     vy: float = 0.0
     is_gk: bool = False
+    z: float = 0.0
+    vz: float = 0.0
+    grounded: bool = True
+    vertical_mode: str = "grounded"
+    last_support_t: float = 0.0
 
 
 @dataclass
@@ -277,6 +295,10 @@ class MotionSnapshot:
     ball_y: float
     ball_z: float = 0.0
     note: str = ""
+    player_z: float = 0.0
+    player_vz: float = 0.0
+    player_grounded: bool = True
+    player_vertical_mode: str = "grounded"
 
 
 @dataclass
@@ -308,6 +330,9 @@ def aim_shot_flight(
     rng: Optional[random.Random] = None,
     under_pressure: bool = False,
     pressure_level: float = 0.0,
+    target_y_override: Optional[float] = None,
+    target_z_override: Optional[float] = None,
+    aim_error_mult: float = 1.0,
 ) -> BallFlight:
     """Choose a goal-plane target and return a ballistic flight for it.
 
@@ -349,22 +374,32 @@ def aim_shot_flight(
     # Wide angles: the visible goal is a narrow aperture, so absolute-Y
     # accuracy collapses — crosses-body shots fly well wide of the frame.
     width_w = 1.0 + max(0.0, (abs(y - GOAL_CENTER) - 10.0) / 14.0)
-    sigma_y = (2.4 + dist / 8.0) * (1.6 - placement_skill * 0.35) * pressure_w * width_w
-    target_y = GOAL_CENTER + corner_draw + _rng.gauss(0.0, sigma_y)
+    sigma_y = (2.4 + dist / 8.0) * (1.6 - placement_skill * 0.35) * pressure_w * width_w * float(aim_error_mult)
+    if target_y_override is None:
+        target_y = GOAL_CENTER + corner_draw + _rng.gauss(0.0, sigma_y)
+    else:
+        target_y = float(target_y_override) + _rng.gauss(0.0, sigma_y)
 
     if body_part == "head":
-        target_z = 0.9 + placement_skill * 0.7 + _rng.gauss(0.0, 0.35)
+        if target_z_override is None:
+            target_z = 0.9 + placement_skill * 0.7 + _rng.gauss(0.0, 0.35)
+        else:
+            target_z = float(target_z_override) + _rng.gauss(0.0, 0.35 * float(aim_error_mult))
         apex_z = max(2.2, target_z * 1.6 + 0.5)
     else:
         low_share = 0.55 + placement_skill * 0.30
         low = _rng.random() < low_share
         base_z = _rng.uniform(0.08, 0.45) if low else _rng.uniform(0.7, 1.5)
-        # Rushed shots balloon — vertical error grows sharply up close.
+        # Rushed shots balloon ? vertical error grows sharply up close.
         sigma_z = 0.45 + (0.15 if low else 0.65) + (1.4 - placement_skill) * 0.6
         sigma_z += 1.1 * (1.0 - leisure)
         # Pressure adds vertical error
         sigma_z *= pressure_accuracy_mult
-        target_z = base_z + _rng.gauss(0.0, sigma_z)
+        sigma_z *= float(aim_error_mult)
+        if target_z_override is None:
+            target_z = base_z + _rng.gauss(0.0, sigma_z)
+        else:
+            target_z = float(target_z_override) + _rng.gauss(0.0, sigma_z)
         apex_z = max(1.4, target_z * 1.9 + dist * 0.035)
 
     speed = shot_speed(power * 0.4 + finishing * 0.6) * (0.62 + 0.38 * leisure)
@@ -391,6 +426,81 @@ def aim_shot_flight(
         spin=spin,
     )
     return flight
+
+
+def aim_freekick_placement(shooter_dna, x: float, y: float, attacks_right: bool,
+                           rng: Optional[random.Random] = None) -> dict:
+    """Choose intended direct-free-kick target on the goal plane.
+
+    Like a penalty, the taker chooses where to hit (side + height). Execution
+    error is applied later by aim_shot_flight around this intended target.
+    This models decision/intent only; wall/keeper/physics still decide outcome.
+    """
+    _rng = rng or random
+    goal_x_plane = 105.0 if attacks_right else 0.0
+    dist = math.hypot(goal_x_plane - x, GOAL_CENTER - y)
+
+    fk_skill = float(getattr(getattr(shooter_dna, "set_pieces", None), "free_kicks", None)
+                     or getattr(getattr(shooter_dna, "technical", None), "long_shots", 50.0) or 50.0)
+    finishing = float(getattr(getattr(shooter_dna, "technical", None), "finishing", 50.0))
+    composure = float(getattr(getattr(shooter_dna, "mental", None), "composure", 60.0))
+    curve = float(getattr(getattr(shooter_dna, "technical", None), "curve", 50.0))
+    power = float(getattr(getattr(shooter_dna, "physical", None), "strength", 60.0))
+    foot = str(getattr(shooter_dna, "preferred_foot", "right") or "right").lower()
+
+    skill = max(0.0, min(1.0, ((fk_skill * 0.55) + (finishing * 0.15) + (composure * 0.15) + (curve * 0.15)) / 100.0))
+    half_width = (GOAL_RIGHT - GOAL_CENTER)
+
+    # Side choice: taker picks a side. Preferred foot gives a mild bias, not a lock.
+    if foot == "right":
+        preferred_side = -1.0 if y >= GOAL_CENTER else 1.0
+    elif foot == "left":
+        preferred_side = 1.0 if y >= GOAL_CENTER else -1.0
+    else:
+        preferred_side = -1.0 if _rng.random() < 0.5 else 1.0
+    if _rng.random() < (0.55 + 0.20 * (1.0 - skill)):
+        side = preferred_side
+    else:
+        side = -preferred_side
+
+    margin = 0.25 + (1.0 - skill) * 0.85 + abs(_rng.gauss(0.0, 0.12 + 0.18 * (1.0 - skill)))
+    if _rng.random() < (0.10 + 0.08 * (1.0 - skill)):
+        target_y = GOAL_CENTER + side * _rng.uniform(0.2, 1.2)
+        side_label = "central"
+    else:
+        target_y = GOAL_CENTER + side * max(0.25, half_width - margin)
+        side_label = "left" if side < 0 else "right"
+    target_y = max(GOAL_LEFT + 0.14, min(GOAL_RIGHT - 0.14, target_y))
+
+    close = max(0.0, min(1.0, (30.0 - dist) / 16.0))
+    top_corner_w = 0.18 + 0.28 * skill + 0.10 * close
+    mid_w = 0.28 + 0.10 * skill
+    low_w = 0.34 - 0.10 * skill + 0.06 * (1.0 - close)
+    if power > 75 and _rng.random() < 0.15:
+        low_w += 0.10
+    total = top_corner_w + mid_w + low_w
+    r = _rng.random() * total
+    if r < top_corner_w:
+        target_z = _rng.uniform(1.75, 2.18)
+        height_label = "top_corner"
+    elif r < top_corner_w + mid_w:
+        target_z = _rng.uniform(0.85, 1.55)
+        height_label = "mid"
+    else:
+        target_z = _rng.uniform(0.10, 0.70)
+        height_label = "low"
+    if _rng.random() < 0.04:
+        target_z = _rng.uniform(0.05, 0.25)
+        height_label = "low"
+    target_z = max(0.06, min(GOAL_HEIGHT - 0.08, target_z))
+    return {
+        "target_y": round(target_y, 3),
+        "target_z": round(target_z, 3),
+        "side": side_label,
+        "height": height_label,
+        "skill": round(skill, 3),
+        "distance_m": round(dist, 2),
+    }
 
 
 def aim_penalty_placement(shooter_dna, attacks_right: bool,
@@ -540,7 +650,7 @@ class PossessionEpisode:
             name = getattr(mp.player, "name", str(mp.player))
             if name in self.players:
                 continue
-            self.players[name] = PhysPlayer(
+            pp = PhysPlayer(
                 ref=mp.player,
                 name=name,
                 motion=mp,
@@ -548,6 +658,12 @@ class PossessionEpisode:
                 y=mp.position.y,
                 is_gk=mp.is_goalkeeper,
             )
+            if _player_z_enabled():
+                pp.z = float(getattr(mp, "z", getattr(getattr(mp, "player", None), "z", 0.0)) or 0.0)
+                pp.vz = float(getattr(mp, "vz", getattr(getattr(mp, "player", None), "vz", 0.0)) or 0.0)
+                pp.grounded = bool(getattr(mp, "grounded", getattr(getattr(mp, "player", None), "grounded", True)))
+                pp.vertical_mode = str(getattr(mp, "vertical_mode", getattr(getattr(mp, "player", None), "vertical_mode", "grounded")) or "grounded")
+            self.players[name] = pp
 
     # ── #3 velocity memory ─────────────────────────────────────────────
     def _track_motion(self, name: str, x: float, y: float, ts: float) -> None:
@@ -782,11 +898,22 @@ class PossessionEpisode:
         self.notes.append((self.elapsed, label, detail))
 
     def _snap(self, name: str, x: float, y: float, speed: float, note: str = "", z: float = 0.0) -> None:
+        pz = pvz = 0.0
+        pg = True
+        pmode = "grounded"
+        pp = self.players.get(name)
+        if pp is not None and _player_z_enabled():
+            pz = float(getattr(pp, "z", 0.0) or 0.0)
+            pvz = float(getattr(pp, "vz", 0.0) or 0.0)
+            pg = bool(getattr(pp, "grounded", True))
+            pmode = str(getattr(pp, "vertical_mode", "grounded") or "grounded")
         self.trace.append(MotionSnapshot(
             tick=round(self.elapsed, 3), player=name, x=round(x, 2),
             y=round(y, 2), speed_mps=round(speed, 2),
             ball_x=round(self.ball_x, 2), ball_y=round(self.ball_y, 2),
             ball_z=round(self.ball_z if z == 0.0 else z, 2), note=note,
+            player_z=round(pz, 3), player_vz=round(pvz, 3),
+            player_grounded=pg, player_vertical_mode=pmode,
         ))
 
     def _record_pressure(self, pressure: float, defenders: Iterable[MovingPlayer]) -> None:
@@ -1393,12 +1520,33 @@ class PossessionEpisode:
 
         return resolution
 
-    def update_player_position(self, player_name: str, x: float, y: float) -> None:
+    def update_player_position(self, player_name: str, x: float, y: float,
+                               z: Optional[float] = None, vz: Optional[float] = None,
+                               grounded: Optional[bool] = None,
+                               vertical_mode: Optional[str] = None,
+                               last_support_t: Optional[float] = None) -> None:
         """Sync the episode's tracked PhysPlayer to the post-contact position."""
         pp = self.players.get(player_name)
         if pp is not None:
             pp.x = float(x)
             pp.y = float(y)
+            if z is not None:
+                pp.z = max(0.0, float(z))
+            if vz is not None:
+                pp.vz = float(vz)
+            if grounded is not None:
+                pp.grounded = bool(grounded)
+            if vertical_mode is not None:
+                pp.vertical_mode = str(vertical_mode)
+            if last_support_t is not None:
+                pp.last_support_t = float(last_support_t)
+            if _player_z_enabled():
+                if pp.grounded or pp.z <= 1e-9:
+                    pp.z = 0.0
+                    pp.vz = 0.0
+                    pp.grounded = True
+                    if pp.vertical_mode not in ("grounded",):
+                        pp.vertical_mode = "grounded"
 
     def calculate_distance_stats(self) -> Dict[str, Dict[str, float]]:
         """
@@ -1586,14 +1734,20 @@ class PossessionEpisode:
     def condensed_trace(self, limit: int = 60) -> List[dict]:
         """Compact per-tick trace for event metadata / analytics consumers."""
         rows = self.trace[-limit:] if self.dt >= 0 else self.trace
-        return [
-            {
+        out = []
+        z_on = _player_z_enabled()
+        for r in rows:
+            row = {
                 "t": r.tick, "p": r.player, "x": r.x, "y": r.y,
                 "v": r.speed_mps, "bx": r.ball_x, "by": r.ball_y,
                 "bz": r.ball_z, "n": r.note,
             }
-            for r in rows
-        ]
+            if z_on:
+                row["pz"] = r.player_z
+                row["pvz"] = r.player_vz
+                row["pg"] = bool(r.player_grounded)
+            out.append(row)
+        return out
 
     def physics_meta(self, action: str = "ground") -> dict:
         return {

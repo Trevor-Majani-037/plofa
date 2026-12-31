@@ -5,10 +5,10 @@
  "manager_name": "Garley Smiddos",
  "club": "Triumpher",
  "season_from": "26/27",
- "matchday_from": 5,
- "season_to": null,
- "matchday_to": null,
- "origin": "seeded",
+ "matchday_from": 1,
+ "season_to": "26/27",
+ "matchday_to": 16,
+ "origin": "appointed",
  "contract": {
   "start": null,
   "end": null,
@@ -17,17 +17,87 @@
  "matches": [
   {
    "season": "26/27",
+   "md": 1,
+   "opp": "Tryox City",
+   "venue": "A",
+   "gf": 1,
+   "ga": 1,
+   "xg": 1.91,
+   "xga": 1.05,
+   "pts": 1,
+   "xp": 1.516,
+   "posture": null,
+   "source": "reconstructed"
+  },
+  {
+   "season": "26/27",
+   "md": 2,
+   "opp": "Trendboys",
+   "venue": "H",
+   "gf": 5,
+   "ga": 0,
+   "xg": 8.12,
+   "xga": 0.09,
+   "pts": 3,
+   "xp": 5.818,
+   "posture": null,
+   "source": "reconstructed"
+  },
+  {
+   "season": "26/27",
+   "md": 3,
+   "opp": "Oxton",
+   "venue": "A",
+   "gf": 3,
+   "ga": 1,
+   "xg": 1.38,
+   "xga": 2.47,
+   "pts": 3,
+   "xp": 0.346,
+   "posture": null,
+   "source": "reconstructed"
+  },
+  {
+   "season": "26/27",
+   "md": 4,
+   "opp": "Ganester",
+   "venue": "H",
+   "gf": 4,
+   "ga": 0,
+   "xg": 2.31,
+   "xga": 1.52,
+   "pts": 3,
+   "xp": 1.474,
+   "posture": null,
+   "source": "reconstructed"
+  },
+  {
+   "season": "26/27",
    "md": 5,
    "opp": "Justice",
    "venue": "A",
    "gf": 2,
    "ga": 0,
-   "xg": null,
-   "xga": null,
+   "xg": 2.24,
+   "xga": 0.23,
    "pts": 3,
-   "xp": 2.2060000000000004,
+   "xp": 2.206,
    "posture": null,
-   "source": "seeded"
+   "source": "reconstructed"
+  },
+  {
+   "season": "26/27",
+   "md": 6,
+   "opp": "Seafcea",
+   "venue": "H",
+   "gf": 2,
+   "ga": 0,
+   "xg": 1.19,
+   "xga": 1.11,
+   "pts": 3,
+   "xp": 1.048,
+   "posture": null,
+   "source": "reconstructed"
   },
   {
    "season": "26/27",
@@ -36,12 +106,12 @@
    "venue": "H",
    "gf": 2,
    "ga": 3,
-   "xg": null,
-   "xga": null,
+   "xg": 0.62,
+   "xga": 0.4,
    "pts": 0,
    "xp": 1.132,
    "posture": null,
-   "source": "seeded"
+   "source": "reconstructed"
   },
   {
    "season": "26/27",
@@ -50,12 +120,12 @@
    "venue": "A",
    "gf": 0,
    "ga": 3,
-   "xg": null,
-   "xga": null,
+   "xg": 1.38,
+   "xga": 1.34,
    "pts": 0,
-   "xp": 1.0239999999999998,
+   "xp": 1.024,
    "posture": null,
-   "source": "seeded"
+   "source": "reconstructed"
   },
   {
    "season": "26/27",
@@ -64,12 +134,12 @@
    "venue": "H",
    "gf": 1,
    "ga": 3,
-   "xg": null,
-   "xga": null,
+   "xg": 1.41,
+   "xga": 0.59,
    "pts": 0,
    "xp": 1.492,
    "posture": null,
-   "source": "seeded"
+   "source": "reconstructed"
   },
   {
    "season": "26/27",
@@ -78,12 +148,12 @@
    "venue": "A",
    "gf": 0,
    "ga": 1,
-   "xg": null,
-   "xga": null,
+   "xg": 0.44,
+   "xga": 0.98,
    "pts": 0,
-   "xp": 0.6759999999999999,
+   "xp": 0.676,
    "posture": null,
-   "source": "seeded"
+   "source": "reconstructed"
   },
   {
    "season": "26/27",
@@ -92,12 +162,12 @@
    "venue": "H",
    "gf": 3,
    "ga": 0,
-   "xg": null,
-   "xga": null,
+   "xg": 1.39,
+   "xga": 2.36,
    "pts": 3,
-   "xp": 0.41800000000000004,
+   "xp": 0.418,
    "posture": null,
-   "source": "seeded"
+   "source": "reconstructed"
   },
   {
    "season": "26/27",
@@ -106,12 +176,12 @@
    "venue": "H",
    "gf": 4,
    "ga": 1,
-   "xg": null,
-   "xga": null,
+   "xg": 1.16,
+   "xga": 1.97,
    "pts": 3,
    "xp": 0.514,
    "posture": null,
-   "source": "seeded"
+   "source": "reconstructed"
   },
   {
    "season": "26/27",
@@ -120,13 +190,62 @@
    "venue": "A",
    "gf": 2,
    "ga": 2,
-   "xg": null,
-   "xga": null,
+   "xg": 1.04,
+   "xga": 2.46,
    "pts": 1,
-   "xp": 0.14800000000000002,
+   "xp": 0.148,
    "posture": null,
-   "source": "seeded"
+   "source": "reconstructed"
+  },
+  {
+   "season": "26/27",
+   "md": 14,
+   "opp": "Club Chovers",
+   "venue": "H",
+   "gf": 2,
+   "ga": 2,
+   "xg": 1.29,
+   "xga": 0.5,
+   "pts": 1,
+   "xp": 1.474,
+   "posture": null,
+   "source": "reconstructed"
+  },
+  {
+   "season": "26/27",
+   "md": 15,
+   "opp": "Telbey",
+   "venue": "A",
+   "gf": 2,
+   "ga": 1,
+   "xg": 0.42,
+   "xga": 0.39,
+   "pts": 3,
+   "xp": 1.018,
+   "posture": null,
+   "source": "reconstructed"
+  },
+  {
+   "season": "26/27",
+   "md": 16,
+   "opp": "Play City",
+   "venue": "A",
+   "gf": 1,
+   "ga": 3,
+   "xg": 0.82,
+   "xga": 1.53,
+   "pts": 0,
+   "xp": 0.574,
+   "posture": null,
+   "source": "reconstructed"
   }
  ],
- "end": null
+ "end": {
+  "type": "SACKED",
+  "season": "26/27",
+  "matchday": 16,
+  "reason": "RESULTS",
+  "board_confidence": 0.9673,
+  "replaced_by": null
+ }
 }

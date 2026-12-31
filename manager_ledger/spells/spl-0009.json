@@ -126,6 +126,48 @@
    "xp": 0.724,
    "posture": null,
    "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 14,
+   "opp": "Tryox City",
+   "venue": "A",
+   "gf": 0,
+   "ga": 1,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 0.652,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 15,
+   "opp": "Trendboys",
+   "venue": "H",
+   "gf": 1,
+   "ga": 1,
+   "xg": null,
+   "xga": null,
+   "pts": 1,
+   "xp": 1.096,
+   "posture": null,
+   "source": "seeded"
+  },
+  {
+   "season": "26/27",
+   "md": 16,
+   "opp": "Uditon",
+   "venue": "H",
+   "gf": 0,
+   "ga": 3,
+   "xg": null,
+   "xga": null,
+   "pts": 0,
+   "xp": 0.5020000000000001,
+   "posture": null,
+   "source": "seeded"
   }
  ],
  "end": null

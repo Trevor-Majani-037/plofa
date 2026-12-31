@@ -151,7 +151,7 @@ HOME_STYLE = TeamProfile(
 
 AWAY_STYLE = TeamProfile(
     name=AWAY_TEAM,
-    style=TeamStyle.ULTRA_DEFENSIVE,
+    style=TeamStyle.PARK_THE_BUS,
     playing_style=PlayingStyle.LOW_BLOCK,
     intensity=Intensity.VERY_HIGH,
 )
