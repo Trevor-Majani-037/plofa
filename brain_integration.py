@@ -904,6 +904,18 @@ def _find_target(
     return None
 
 
+def _pe_pos(position_engine, name):
+    if position_engine is None or not name:
+        return None
+    try:
+        pos = position_engine.get_position(name)
+    except Exception:
+        return None
+    if not pos or len(pos) < 2:
+        return None
+    return float(pos[0]), float(pos[1])
+
+
 def _nearest_teammate(x, y, teammates, position_engine,
                       favored_flank: Optional[str] = None,
                       attacks_right: bool = True):
@@ -918,7 +930,10 @@ def _nearest_teammate(x, y, teammates, position_engine,
         is_gk = getattr(t, "position", "") == "GK"
         if is_gk and not own_third:
             continue
-        tx, ty = position_engine.get_position(t.name) if position_engine else (x, y)
+        p = _pe_pos(position_engine, getattr(t, "name", ""))
+        if p is None:
+            continue
+        tx, ty = p
         d = math.hypot(tx - x, ty - y)
         d -= _flank_bonus(ty, favored_flank, attacks_right) * 20.0
         # GK back-passes routinely travel 20-30m; keep his window at the
@@ -933,7 +948,10 @@ def _nearest_teammate(x, y, teammates, position_engine,
 def _deepest_teammate(x, y, teammates, position_engine, attacks_right):
     best, best_depth = None, -999.0
     for t in teammates or []:
-        tx, ty = position_engine.get_position(t.name) if position_engine else (x, y)
+        p = _pe_pos(position_engine, getattr(t, "name", ""))
+        if p is None:
+            continue
+        tx, ty = p
         depth = (tx - x) if attacks_right else (x - tx)
         if depth > best_depth:
             best_depth = depth
@@ -947,16 +965,22 @@ def _best_forward(x, y, teammates, defenders, position_engine, attacks_right,
     for t in teammates or []:
         if getattr(t, "position", "") == "GK":
             continue
-        tx, ty = position_engine.get_position(t.name) if position_engine else (x, y)
+        tp = _pe_pos(position_engine, getattr(t, "name", ""))
+        if tp is None:
+            continue
+        tx, ty = tp
         progress = (tx - x) if attacks_right else (x - tx)
         if progress < 4.0:
             continue
-        # rough openness
+        # rough openness (only from defenders we can actually locate)
         open_val = 0.5
         for d in defenders or []:
             if getattr(d, "position", "") == "GK":
                 continue
-            dx, dy = position_engine.get_position(d.name) if position_engine else (tx + 10, ty)
+            dp = _pe_pos(position_engine, getattr(d, "name", ""))
+            if dp is None:
+                continue
+            dx, dy = dp
             dist = math.hypot(dx - tx, dy - ty)
             open_val = min(open_val, _clamp((dist - 1.5) / 8.5))
         val = _clamp(progress / 35.0) * 0.55 + open_val * 0.45
@@ -972,7 +996,10 @@ def _wide_teammate(x, y, teammates, defenders, position_engine):
     for t in teammates or []:
         if getattr(t, "position", "") == "GK":
             continue
-        tx, ty = position_engine.get_position(t.name) if position_engine else (x, y)
+        tp = _pe_pos(position_engine, getattr(t, "name", ""))
+        if tp is None:
+            continue
+        tx, ty = tp
         width_gap = abs(ty - y)
         if width_gap < 22.0:
             continue
@@ -980,7 +1007,10 @@ def _wide_teammate(x, y, teammates, defenders, position_engine):
         for d in defenders or []:
             if getattr(d, "position", "") == "GK":
                 continue
-            dx, dy = position_engine.get_position(d.name) if position_engine else (tx + 10, ty)
+            dp = _pe_pos(position_engine, getattr(d, "name", ""))
+            if dp is None:
+                continue
+            dx, dy = dp
             dist = math.hypot(dx - tx, dy - ty)
             open_val = min(open_val, _clamp((dist - 1.5) / 8.5))
         val = _clamp(width_gap / 55.0) * 0.5 + open_val * 0.5

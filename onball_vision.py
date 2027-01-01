@@ -624,24 +624,6 @@ def view_for_scene(
                     # Realism: a man behind/beside you is a fuzzy near-field
                     # sense, not a crisp fix.
                     clarity = 0.72 if realism else 0.85
-                prev = head.memory.get(tm_name)
-                vx = vy = 0.0
-                vconf = 0.0
-                if prev is not None:
-                    dt = now_s - prev.seen_at_s
-                    if 0.0 <= dt < MIN_VEL_DT_S:
-                        # Same-tick / repeated read: keep the last real cue.
-                        vx = float(getattr(prev, "vx", 0.0))
-                        vy = float(getattr(prev, "vy", 0.0))
-                        vconf = _clamp(getattr(prev, "clarity", clarity))
-                    elif MIN_VEL_DT_S <= dt <= MAX_VEL_DT_S:
-                        vx, vy, vconf = _perceived_motion(
-                            pname, tm_name, now_s, cfg,
-                            tx - prev.x, ty - prev.y, dt,
-                            clarity, acc, dist, radius, realism)
-                head.memory[tm_name] = _MemoryEntry(
-                    tx, ty, now_s, clarity, via, vx=vx, vy=vy)
-                motions[tm_name] = (vx, vy, vconf if prev is not None and vconf > 0.0 else (clarity if (prev is not None and 0.0 <= (now_s - prev.seen_at_s) < MIN_VEL_DT_S) else 0.0))
                 # Subtle deterministic positional reading noise for distant
                 # teammates when accuracy < 1.0 (0.0 m for elite readers).
                 sigma = max(0.0, 1.0 - _clamp(acc)) * (
@@ -655,9 +637,34 @@ def view_for_scene(
                         0.30 + 0.35 * dist / max(near_m, 1.0)
                         + 0.25 * (1.0 - _clamp(acc)),
                     )
+                off = (0.0, 0.0)
                 if sigma > 0.05:
-                    offsets[tm_name] = _reading_noise(
-                        pname, tm_name, now_s, cfg, sigma)
+                    off = _reading_noise(pname, tm_name, now_s, cfg, sigma)
+                    offsets[tm_name] = off
+                # The player remembers what he perceived, not engine truth.
+                seen_x, seen_y = ((tx + off[0], ty + off[1]) if realism
+                                  else (tx, ty))
+                prev = head.memory.get(tm_name)
+                vx = vy = 0.0
+                vconf = 0.0
+                if prev is not None:
+                    dt = now_s - prev.seen_at_s
+                    if 0.0 <= dt < MIN_VEL_DT_S:
+                        # Same-tick / repeated read: keep the last real cue.
+                        vx = float(getattr(prev, "vx", 0.0))
+                        vy = float(getattr(prev, "vy", 0.0))
+                        vconf = _clamp(getattr(prev, "clarity", clarity))
+                    elif MIN_VEL_DT_S <= dt <= MAX_VEL_DT_S:
+                        # Movement perceived from displacement over time.
+                        base_x = float(prev.x)
+                        base_y = float(prev.y)
+                        vx, vy, vconf = _perceived_motion(
+                            pname, tm_name, now_s, cfg,
+                            seen_x - base_x, seen_y - base_y, dt,
+                            clarity, acc, dist, radius, realism)
+                head.memory[tm_name] = _MemoryEntry(
+                    seen_x, seen_y, now_s, clarity, via, vx=vx, vy=vy)
+                motions[tm_name] = (vx, vy, vconf if prev is not None and vconf > 0.0 else (clarity if (prev is not None and 0.0 <= (now_s - prev.seen_at_s) < MIN_VEL_DT_S) else 0.0))
                 clarities[tm_name] = clarity
                 seen.append(tm)
                 continue
@@ -722,27 +729,8 @@ def view_for_scene(
                                       float(check_facing), check_half))
             o_in_near = o_dist <= near_m
             if o_dist <= radius and (o_in_cone or o_in_near):
-                _prev = head.memory.get(op_name)
-                _vx = _vy = 0.0
-                _vconf = 0.0
-                if _prev is not None:
-                    _dt = now_s - _prev.seen_at_s
-                    if 0.0 <= _dt < MIN_VEL_DT_S:
-                        # Same-tick / repeated read: keep the last real cue.
-                        _vx = float(getattr(_prev, "vx", 0.0))
-                        _vy = float(getattr(_prev, "vy", 0.0))
-                        _vconf = _clamp(getattr(_prev, "clarity", 1.0))
-                    elif MIN_VEL_DT_S <= _dt <= MAX_VEL_DT_S:
-                        _vx, _vy, _vconf = _perceived_motion(
-                            pname, op_name, now_s, cfg,
-                            ox - _prev.x, oy - _prev.y, _dt,
-                            1.0 if o_in_cone else (0.62 if realism else 0.85),
-                            acc, o_dist, radius, realism)
                 _oc = 1.0 if o_in_cone else (0.62 if realism else 0.85)
-                head.memory[op_name] = _MemoryEntry(
-                    ox, oy, now_s, _oc,
-                    "clear" if o_in_cone else "near", vx=_vx, vy=_vy)
-                motions[op_name] = (_vx, _vy, _vconf if _prev is not None and _vconf > 0.0 else (_oc if (_prev is not None and 0.0 <= (now_s - _prev.seen_at_s) < MIN_VEL_DT_S) else 0.0))
+                _o_off = (0.0, 0.0)
                 if realism:
                     # Opponents are read, not copied: the same attribute and
                     # distance noise as teammates, and a wider margin when
@@ -756,9 +744,31 @@ def view_for_scene(
                             + 0.30 * (1.0 - _clamp(acc)),
                         )
                     if o_sigma > 0.05:
-                        offsets[op_name] = _reading_noise(
+                        _o_off = _reading_noise(
                             pname, op_name, now_s, cfg, o_sigma)
+                        offsets[op_name] = _o_off
                     clarities[op_name] = _oc
+                seen_ox, seen_oy = ((ox + _o_off[0], oy + _o_off[1]) if realism
+                                    else (ox, oy))
+                _prev = head.memory.get(op_name)
+                _vx = _vy = 0.0
+                _vconf = 0.0
+                if _prev is not None:
+                    _dt = now_s - _prev.seen_at_s
+                    if 0.0 <= _dt < MIN_VEL_DT_S:
+                        # Same-tick / repeated read: keep the last real cue.
+                        _vx = float(getattr(_prev, "vx", 0.0))
+                        _vy = float(getattr(_prev, "vy", 0.0))
+                        _vconf = _clamp(getattr(_prev, "clarity", 1.0))
+                    elif MIN_VEL_DT_S <= _dt <= MAX_VEL_DT_S:
+                        _vx, _vy, _vconf = _perceived_motion(
+                            pname, op_name, now_s, cfg,
+                            seen_ox - float(_prev.x), seen_oy - float(_prev.y), _dt,
+                            _oc, acc, o_dist, radius, realism)
+                head.memory[op_name] = _MemoryEntry(
+                    seen_ox, seen_oy, now_s, _oc,
+                    "clear" if o_in_cone else "near", vx=_vx, vy=_vy)
+                motions[op_name] = (_vx, _vy, _vconf if _prev is not None and _vconf > 0.0 else (_oc if (_prev is not None and 0.0 <= (now_s - _prev.seen_at_s) < MIN_VEL_DT_S) else 0.0))
                 opp_seen += 1
                 known_opps.append(op)
                 continue
