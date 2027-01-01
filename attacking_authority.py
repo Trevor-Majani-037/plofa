@@ -197,6 +197,21 @@ def _clarity_of(position_pe: Any, name: str) -> float:
         return 1.0
 
 
+def _pe_pos(pe: Any, name: str):
+    if pe is None or not name:
+        return None
+    try:
+        if hasattr(pe, "knows"):
+            pos = pe.get_position(name, allow_unknown=False)
+        else:
+            pos = pe.get_position(name)
+    except Exception:
+        return None
+    if not pos or len(pos) < 2:
+        return None
+    return float(pos[0]), float(pos[1])
+
+
 def perceived_opponents(vision_meta: Optional[Dict[str, Any]],
                         def_players: Optional[Sequence[Any]],
                         position_pe: Any) -> List[Tuple[str, float, float, str]]:
@@ -219,10 +234,10 @@ def perceived_opponents(vision_meta: Optional[Dict[str, Any]],
         name = getattr(op, "name", "")
         if not name:
             continue
-        try:
-            ox, oy = position_pe.get_position(name)
-        except Exception:
+        pos = _pe_pos(position_pe, name)
+        if pos is None:
             continue
+        ox, oy = pos
         out.append((name, float(ox), float(oy), str(getattr(op, "position", ""))))
     return out
 
@@ -297,10 +312,10 @@ def build_attack_read(player: Any, x: float, y: float,
             tname = getattr(tm, "name", "")
             if not tname or tname == pname:
                 continue
-            try:
-                tx, ty = position_pe.get_position(tname)
-            except Exception:
+            tpos = _pe_pos(position_pe, tname)
+            if tpos is None:
                 continue
+            tx, ty = tpos
             tx, ty = float(tx), float(ty)
             dist = math.hypot(tx - x, ty - y)
             if dist < 0.5:

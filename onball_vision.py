@@ -285,9 +285,15 @@ class _OnballPerceivedPitch:
         self._clarities = clarities
         self._motions = motions or {}
 
-    def get_position(self, name: str) -> Tuple[float, float]:
+    def knows(self, name: str) -> bool:
+        return (name in self._overrides or name in self._offsets
+                or name in self._clarities)
+
+    def get_position(self, name: str, *, allow_unknown: bool = True):
         if name in self._overrides:
             return self._overrides[name]
+        if (not allow_unknown) and (not self.knows(name)):
+            return None
         px, py = self._engine.get_position(name)
         off = self._offsets.get(name)
         if off is not None:
@@ -747,7 +753,7 @@ def view_for_scene(
                         _o_off = _reading_noise(
                             pname, op_name, now_s, cfg, o_sigma)
                         offsets[op_name] = _o_off
-                    clarities[op_name] = _oc
+                clarities[op_name] = _oc
                 seen_ox, seen_oy = ((ox + _o_off[0], oy + _o_off[1]) if realism
                                     else (ox, oy))
                 _prev = head.memory.get(op_name)

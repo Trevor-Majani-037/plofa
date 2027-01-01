@@ -908,7 +908,11 @@ def _pe_pos(position_engine, name):
     if position_engine is None or not name:
         return None
     try:
-        pos = position_engine.get_position(name)
+        # Perceived engines: do not fall back to unknown true positions.
+        if hasattr(position_engine, "knows"):
+            pos = position_engine.get_position(name, allow_unknown=False)
+        else:
+            pos = position_engine.get_position(name)
     except Exception:
         return None
     if not pos or len(pos) < 2:
