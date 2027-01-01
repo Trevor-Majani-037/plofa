@@ -123,7 +123,10 @@ def test_opponent_position_is_a_belief_not_truth(monkeypatch):
         position_engine=pe, opponents=opp)
     assert meta2["opp_memory"] == 1
     bx, by = vpe2.get_position("Marker")
-    assert abs(bx - 60.0) < 1e-6 and abs(by - 34.0) < 1e-6, (
+    # Core invariant: the carrier reads memory, not the true current (10, 34).
+    # With PLOFA_VISION_REALISM ON (default) the remembered spot is also
+    # velocity-predicted + noised, so it is not exactly the frozen 60.0.
+    assert abs(bx - 10.0) > 10.0 and abs(by - 34.0) < 6.0, (
         "the carrier must read his memory, not the true (10, 34)")
 
 
@@ -285,6 +288,7 @@ def test_working_memory_recalls_recent_teammate_at_last_seen_spot(monkeypatch):
     """A teammate seen on a prior scan survives briefly in working memory at
     his LAST-SEEN coordinates when the carrier is pressed on the next touch."""
     monkeypatch.setattr(ov, "ONBALL_VISION", True)
+    monkeypatch.setenv("PLOFA_VISION_REALISM", "0")  # legacy frozen-recall contract
     ov.clear_state()
     pe, carrier, squad = _setup([
         ("Ahead", 20, 0, "ST"),

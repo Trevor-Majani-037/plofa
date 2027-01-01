@@ -274,6 +274,40 @@ def _apply_player_learning(player: Any, logits: Any, state_vec: Any):
         return logits
 
 
+def _adopt_pre_scene(
+    player: Any, x: float, y: float,
+    pre_scene: Any, under_pressure: bool, attacks_right: bool,
+    game_state: Any, minute: float, score_diff: float,
+):
+    """Adopt the caller's already-built carrier scene (unified perception).
+
+    Returns ``(base_vec, seen_teammates, seen_defenders, seen_engine)`` or
+    ``None`` when the hint is missing/invalid so the caller can fall back to
+    the legacy ``perceive`` gate.  No second cone, no second noise draw, no
+    second actor-memory pass: the brain reads the exact world the carrier's
+    onball eyes already built for this touch.
+    """
+    if not isinstance(pre_scene, dict):
+        return None
+    pe = pre_scene.get("position_engine")
+    if pe is None:
+        return None
+    try:
+        from brain_sensors import extract_sensors
+        mates = list(pre_scene.get("teammates") or [])
+        opps = list(pre_scene.get("defenders") or [])
+        vec = extract_sensors(
+            player, x, y, mates, opps, pe,
+            under_pressure, attacks_right, game_state, minute,
+            team_possession=True, score_diff=score_diff,
+        )
+        if vec is None:
+            return None
+        return vec, mates, opps, pe
+    except Exception:
+        return None
+
+
 class SituationalDecisionBrain:
     """The four-capability decision path."""
 
@@ -294,6 +328,7 @@ class SituationalDecisionBrain:
         record_trace: bool = False,
         coach_instructions: Any = None,
         match_clock_s: Optional[float] = None,
+        pre_scene: Any = None,
     ):
         from brain_integration import (
             _apply_consequence, _apply_coach_bias, _build_decision,
@@ -351,35 +386,54 @@ class SituationalDecisionBrain:
         # moment of receiving is the check he made two seconds earlier.
         # No held heading (never scanned, GK, fresh sub) -> None -> the old
         # cone, byte-identical.  `legacy` keeps the old feed untouched.
-        carrier_facing = None
-        carrier_mode = _carrier_facing_mode()
-        if (not legacy) and carrier_mode != "off":
-            from ball_vision import facing_for
-            try:
-                carrier_facing = facing_for(
-                    position_engine, getattr(player, "name", ""))
-            except Exception:
-                carrier_facing = None
+        # UNIFIED PERCEPTION (PLOFA_UNIFIED_PERCEPTION, default OFF): one
+        # carrier world shared by the brain and the player authority.  The
+        # caller (PossessionChain) already built this touch's onball scene;
+        # feed it straight to the sensors/tokens/blocks instead of running a
+        # second, independent `perceive` gate with its own cone, noise and
+        # memory.  Falls back to `perceive` if the hint is missing/invalid.
+        _scene_used = False
+        if (not legacy) and pre_scene is not None:
+            _adopted = _adopt_pre_scene(
+                player, x, y, pre_scene, under_pressure, attacks_right,
+                game_state, minute, score_diff)
+            if _adopted is not None:
+                base_vec = _adopted[0]
+                seen_teammates, seen_defenders, seen_engine = (
+                    _adopted[1], _adopted[2], _adopted[3])
+                feed_t, feed_d, feed_e = (
+                    seen_teammates, seen_defenders, seen_engine)
+                _scene_used = True
+        if not _scene_used:
+            carrier_facing = None
+            carrier_mode = _carrier_facing_mode()
+            if (not legacy) and carrier_mode != "off":
+                from ball_vision import facing_for
+                try:
+                    carrier_facing = facing_for(
+                        position_engine, getattr(player, "name", ""))
+                except Exception:
+                    carrier_facing = None
 
-        base_vec, scene = perceive(
-            player, x, y, vis_teammates, vis_defenders, position_engine,
-            under_pressure, attacks_right, game_state, minute,
-            team_possession=True, score_diff=score_diff,
-            return_scene=True, facing=carrier_facing,
-            clamp_facing=(carrier_mode == "clamp"),
-            now_s=match_clock_s,
-        )
-        seen_teammates = scene.get("teammates", vis_teammates)
-        seen_defenders = scene.get("defenders", vis_defenders)
-        seen_engine = scene.get("position_engine", position_engine)
+            base_vec, scene = perceive(
+                player, x, y, vis_teammates, vis_defenders, position_engine,
+                under_pressure, attacks_right, game_state, minute,
+                team_possession=True, score_diff=score_diff,
+                return_scene=True, facing=carrier_facing,
+                clamp_facing=(carrier_mode == "clamp"),
+                now_s=match_clock_s,
+            )
+            seen_teammates = scene.get("teammates", vis_teammates)
+            seen_defenders = scene.get("defenders", vis_defenders)
+            seen_engine = scene.get("position_engine", position_engine)
 
-        # Legacy keeps its old feed (gated lists + the TRUE engine); the
-        # shipped path uses the perceived scene, noisy positions included,
-        # because that is the world the corpus recorded.
-        if legacy:
-            feed_t, feed_d, feed_e = vis_teammates, vis_defenders, position_engine
-        else:
-            feed_t, feed_d, feed_e = seen_teammates, seen_defenders, seen_engine
+            # Legacy keeps its old feed (gated lists + the TRUE engine); the
+            # shipped path uses the perceived scene, noisy positions included,
+            # because that is the world the corpus recorded.
+            if legacy:
+                feed_t, feed_d, feed_e = vis_teammates, vis_defenders, position_engine
+            else:
+                feed_t, feed_d, feed_e = seen_teammates, seen_defenders, seen_engine
 
         # ── 2) TOKENS — the men he can see, and only them ─────────
         tokens, token_mask = entity_tokens(

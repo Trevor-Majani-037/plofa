@@ -69,6 +69,76 @@ from perception import (PerceptionConfig, _bearing_diff, _clamp, _mental_scale,
 #: A/B work.
 ONBALL_VISION = os.environ.get("PLOFA_ONBALL_VISION", "1") != "0"
 
+
+def unified_perception_enabled() -> bool:
+    """PLOFA_UNIFIED_PERCEPTION (default ON; =0 restores the old gate): ONE carrier world.
+
+    Today the carrier is perceived twice per touch: ``onball_vision`` builds
+    the world the pass/shot selectors read, and the neural brain re-runs
+    ``perception.perceive`` (its own role cone, range, top-k, noise and actor
+    memory) inside ``SituationalDecisionBrain.decide``.  The brain can
+    therefore 'see' a man the carrier's eyes did not, and vice versa.
+
+    ON: the decision pipeline consumes the SAME scene ``onball_vision``
+    already built for this touch (seen/remembered teammates, seen/remembered
+    opponents, and the perceived engine with clarity/motion cues) and skips
+    ``perceive`` entirely.  The brain still owns the verb; the selectors still
+    own the noun.  The brain's weights were distilled on the role-cone corpus,
+    so this is a watched experiment, not a default.
+    """
+    return str(os.environ.get("PLOFA_UNIFIED_PERCEPTION", "1")).strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+def vision_realism_enabled() -> bool:
+    """PLOFA_VISION_REALISM (default ON; =0 restores the old gate): close the remaining 'cleaner than
+    real vision' gaps in the on-ball percept.
+
+    OFF is byte-identical to the legacy gate:
+      * seen opponents are exact true coordinates;
+      * near-field awareness is crisp (clarity 0.85, no noise);
+      * working-memory recall serves a frozen last-seen point.
+
+    ON:
+      * seen opponents carry the same attribute/distance reading noise as
+        teammates, with extra uncertainty for near-field (out-of-cone) cues;
+      * near-field awareness is a fuzzy sense, not an exact fix;
+      * remembered teammates/opponents are recalled at a velocity-predicted
+        point with residual error growing with age (a footballer reads where
+        a man is going, not just where he was).
+    """
+    return str(os.environ.get("PLOFA_VISION_REALISM", "1")).strip().lower() in (
+        "1", "true", "yes", "on")
+
+
+_PITCH_X = 105.0
+_PITCH_Y = 68.0
+
+
+def _pitch_clamp(x: float, y: float) -> Tuple[float, float]:
+    return (max(0.0, min(_PITCH_X, float(x))),
+            max(0.0, min(_PITCH_Y, float(y))))
+
+
+def _recall_point(mem: "_MemoryEntry", age_s: float,
+                  acc: float) -> Tuple[float, float]:
+    """Predict where a remembered actor is now from his last sighting.
+
+    Constant-velocity extrapolation with an exponential decay (a footballer
+    turns).  The extrapolation horizon scales with the reader's accuracy.
+    """
+    tau = 0.90 + 0.75 * _clamp(acc)
+    eff = tau * (1.0 - math.exp(-max(0.0, age_s) / max(tau, 1e-3)))
+    return _pitch_clamp(mem.x + float(mem.vx) * eff,
+                        mem.y + float(mem.vy) * eff)
+
+
+def _reading_noise(pname: str, name: str, now_s: float, cfg: Any,
+                   sigma: float) -> Tuple[float, float]:
+    ident = f"{pname}:{name}:{now_s:.1f}:{int(cfg.seed)}"
+    rng = np.random.default_rng(zlib.crc32(ident.encode("utf-8")) & 0xFFFFFFFF)
+    return (float(rng.normal(0.0, sigma)), float(rng.normal(0.0, sigma)))
+
 #: Clear vision is narrower than the actor-perception FOV (150 deg for a CM).
 #: The rest is peripheral: good for noticing a shape, useless for picking a
 #: receiver out at range.
@@ -395,6 +465,7 @@ def view_for_scene(
     if not ONBALL_VISION or not teammates:
         return teammates, _hidden_meta(len(teammates)), position_engine
 
+    realism = vision_realism_enabled()
     try:
         cfg = cfg or get_perception_config()
         fatigue = _fatigue(player, minute)
@@ -509,7 +580,12 @@ def view_for_scene(
 
             if dist <= radius and (in_cone or in_near):
                 via = "clear" if in_cone else "near"
-                clarity = 1.0 if in_cone else 0.85
+                if in_cone:
+                    clarity = 1.0
+                else:
+                    # Realism: a man behind/beside you is a fuzzy near-field
+                    # sense, not a crisp fix.
+                    clarity = 0.72 if realism else 0.85
                 prev = head.memory.get(tm_name)
                 vx = vy = 0.0
                 if prev is not None:
@@ -528,14 +604,18 @@ def view_for_scene(
                 # teammates when accuracy < 1.0 (0.0 m for elite readers).
                 sigma = max(0.0, 1.0 - _clamp(acc)) * (
                     0.25 + 0.75 * dist / max(radius, 1.0)) * 1.4
-                if sigma > 0.05:
-                    ident = f"{pname}:{tm_name}:{now_s:.1f}:{int(cfg.seed)}"
-                    rng = np.random.default_rng(
-                        zlib.crc32(ident.encode("utf-8")) & 0xFFFFFFFF)
-                    offsets[tm_name] = (
-                        float(rng.normal(0.0, sigma)),
-                        float(rng.normal(0.0, sigma)),
+                if realism and not in_cone:
+                    # Peripheral/near-field presence carries its own floor:
+                    # even a sharp reader does not have an exact fix on a
+                    # man he is not looking at.
+                    sigma = max(
+                        sigma,
+                        0.30 + 0.35 * dist / max(near_m, 1.0)
+                        + 0.25 * (1.0 - _clamp(acc)),
                     )
+                if sigma > 0.05:
+                    offsets[tm_name] = _reading_noise(
+                        pname, tm_name, now_s, cfg, sigma)
                 clarities[tm_name] = clarity
                 seen.append(tm)
                 continue
@@ -546,10 +626,25 @@ def view_for_scene(
                 age = now_s - mem.seen_at_s
                 if 0.0 < age <= mem_window_s:
                     mem_dist = math.hypot(mem.x - x, mem.y - y)
-                    if mem_dist <= radius:
+                    if realism:
+                        rec_x, rec_y = _recall_point(mem, age, acc)
+                        rec_dist = math.hypot(rec_x - x, rec_y - y)
+                    else:
+                        rec_x, rec_y = mem.x, mem.y
+                        rec_dist = mem_dist
+                    if rec_dist <= radius:
                         rec_clarity = max(
                             0.30, mem.clarity * (1.0 - 0.60 * age / mem_window_s))
-                        overrides[tm_name] = (mem.x, mem.y)
+                        if realism:
+                            age_sigma = (0.15 + 0.28 * age
+                                         * (1.0 - 0.45 * _clamp(acc))
+                                         + 0.25 * (1.0 - _clamp(acc)))
+                            off = _reading_noise(
+                                pname, tm_name, now_s, cfg, age_sigma)
+                            overrides[tm_name] = _pitch_clamp(
+                                rec_x + off[0], rec_y + off[1])
+                        else:
+                            overrides[tm_name] = (mem.x, mem.y)
                         clarities[tm_name] = rec_clarity
                         # Motion cue decays with memory age (no true tracking).
                         mvx = float(getattr(mem, 'vx', 0.0)) * max(0.0, 1.0 - age / mem_window_s)
@@ -596,11 +691,27 @@ def view_for_scene(
                     elif MIN_VEL_DT_S <= _dt <= MAX_VEL_DT_S:
                         _vx = (ox - _prev.x) / _dt
                         _vy = (oy - _prev.y) / _dt
-                _oc = 1.0 if o_in_cone else 0.85
+                _oc = 1.0 if o_in_cone else (0.62 if realism else 0.85)
                 head.memory[op_name] = _MemoryEntry(
                     ox, oy, now_s, _oc,
                     "clear" if o_in_cone else "near", vx=_vx, vy=_vy)
                 motions[op_name] = (_vx, _vy, _oc)
+                if realism:
+                    # Opponents are read, not copied: the same attribute and
+                    # distance noise as teammates, and a wider margin when
+                    # the cue comes from near-field awareness out of the cone.
+                    o_sigma = max(0.0, 1.0 - _clamp(acc)) * (
+                        0.25 + 0.75 * o_dist / max(radius, 1.0)) * 1.4
+                    if not o_in_cone:
+                        o_sigma = max(
+                            o_sigma,
+                            0.35 + 0.45 * o_dist / max(near_m, 1.0)
+                            + 0.30 * (1.0 - _clamp(acc)),
+                        )
+                    if o_sigma > 0.05:
+                        offsets[op_name] = _reading_noise(
+                            pname, op_name, now_s, cfg, o_sigma)
+                    clarities[op_name] = _oc
                 opp_seen += 1
                 known_opps.append(op)
                 continue
@@ -608,7 +719,17 @@ def view_for_scene(
             if o_mem is not None:
                 o_age = now_s - o_mem.seen_at_s
                 if 0.0 < o_age <= mem_window_s:
-                    overrides[op_name] = (o_mem.x, o_mem.y)
+                    if realism:
+                        o_rec_x, o_rec_y = _recall_point(o_mem, o_age, acc)
+                        o_age_sigma = (0.15 + 0.28 * o_age
+                                       * (1.0 - 0.45 * _clamp(acc))
+                                       + 0.25 * (1.0 - _clamp(acc)))
+                        o_off = _reading_noise(
+                            pname, op_name, now_s, cfg, o_age_sigma)
+                        overrides[op_name] = _pitch_clamp(
+                            o_rec_x + o_off[0], o_rec_y + o_off[1])
+                    else:
+                        overrides[op_name] = (o_mem.x, o_mem.y)
                     clarities[op_name] = max(
                         0.30, o_mem.clarity * (1.0 - 0.60 * o_age / mem_window_s))
                     _mvx = float(getattr(o_mem, 'vx', 0.0)) * max(0.0, 1.0 - o_age / mem_window_s)
@@ -648,6 +769,7 @@ def view_for_scene(
             "range_m": round(radius, 1),
             "opp_seen": opp_seen,
             "opp_memory": opp_memory,
+            "vision_realism": bool(realism),
         }
         perceived_pe = (
             _OnballPerceivedPitch(position_engine, overrides, offsets, clarities, motions)

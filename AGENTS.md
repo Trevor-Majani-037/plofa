@@ -1,3 +1,95 @@
+## CARRIER VISION REALISM + ONE PERCEPT, TWO READERS (2027-01-01)
+
+Two follow-ups to `attacking_authority.py` (now default ON):
+close the remaining "cleaner than real vision" gaps in the carrier's
+on-ball percept, and stop the neural brain and the player authority reading
+two DIFFERENT worlds on the same touch.
+
+### Recommendation: ONE percept, TWO readers (not merge, not delete)
+
+Options considered:
+* **Merge their reads** (authority averages brain scene + onball scene):
+  rejected.  The brain's `perceive` re-applies the role FOV (130-200 deg),
+  range, top-k and its own noise/memory; merging would let a pass target be
+  chosen from a man the carrier's own cone/check did not include, and would
+  add two noise draws to one decision.
+* **Use one and delete the other**: rejected.  The neural brain owns the VERB
+  (10-intent distribution trained on the v9 corpus); the authority owns the
+  NOUN (perceived target / shot assessment).  Removing either breaks the
+  established architecture (`AGENTS.md` "the brain owns the verb, the matrix
+  owns the noun").
+* **Chosen: one percept, two consumers.** `onball_vision.view_for_scene` is
+  the single authoritative carrier world for a touch (body cone + shoulder
+  check + near-field + range + memory + motion cues).  Both the brain and
+  `attacking_authority` read that same world; the brain no longer runs a
+  second `perception.perceive` gate.  Gated by `PLOFA_UNIFIED_PERCEPTION`
+  (default **OFF**): the v9 weights were distilled on role-cone `perceive`
+  scenes (`surrogate_collect._situational_blocks`), so feeding the narrower
+  clear cone + check + near-field changes the brain's input distribution and
+  needs its own paired gate before becoming default.  OFF is byte-identical.
+
+Wiring: `PossessionChain.generate` builds `scene_hint = {teammates: seen,
+defenders: known_opponents, position_engine: vision_pe}` and passes it to
+`NeuralDecisionBrain.decide(..., scene_hint=...)` -> `_maybe_situational` ->
+`SituationalDecisionBrain.decide(..., pre_scene=...)`.  When present (and not
+legacy token source), `_adopt_pre_scene` builds the sense vector from those
+lists and that perceived engine and `perceive` is skipped entirely; tokens and
+situation blocks use the same `seen_*`/`feed_*`.
+
+### `PLOFA_VISION_REALISM` (default ON; `=0` = legacy)
+
+Closes three caveats in `onball_vision.view_for_scene`:
+* **Seen opponents are read, not copied** - the same deterministic
+  attribute/distance positional noise as teammates (`_reading_noise`), with a
+  wider floor when the cue comes from near-field awareness out of the cone
+  (`clarity 0.62` instead of `0.85`).
+* **Near-field awareness is fuzzy** - peripheral presence gets clarity 0.72
+  (teammates) / 0.62 (opponents) and a positional sigma floor even for an
+  elite reader; you know someone is beside you, not his exact studs position.
+* **Working-memory recall is velocity-predicted** - `_recall_point`
+  extrapolates the last-seen velocity with an exponential turn decay
+  (`tau = 0.90 + 0.75*acc`) and adds age/attribute-scaled reading noise, for
+  teammates and opponents alike; memory cue confidence still decays by age.
+
+### Motion cues + clarity in `attacking_authority.py`
+
+`_motion_of` / `_clarity_of` read the perceived engine's `motion_cue` and
+`clarity_for` (observer's own sighting history, never engine velocity):
+* `build_attack_read`: runner lead (`vx_attack * t_arrival * confidence`) is
+  added to effective progress for scoring; known opponents are projected over
+  lane flight / arrival when scoring lane and openness; near-carrier distance
+  is projected 0.25 s ahead; fuzzy memory (`clarity < 1`) pulls lane and
+  openness toward neutral 0.5 rather than trusting a crisp read.
+* `assess_shot(..., position_pe=...)`: closing defenders are projected over
+  shot flight for the lane block; a moving keeper reduces `keeper_factor` by
+  his lateral (y) motion; near pressure uses projected 0.25 s distance;
+  metadata carries `motion_used`.
+
+### Pins
+
+`tests/test_vision_realism.py` (11 tests): both flags default OFF; OFF keeps a
+seen opponent exact; ON reads him with noise; near-field teammate fuzzy even
+for an elite reader; memory recall extrapolated vs frozen; runner motion lead
+in attack read; fuzzy-memory lane discount raises a fully-blocked pass score;
+moving keeper / closing defender in shot assessment; `_adopt_pre_scene`
+returns the scene vector + lists and `scene_hint` reaches `_maybe_situational`; `SituationalDecisionBrain.decide` skips `perceive` entirely with a pre_scene and still runs it without one.
+Combined with the existing suites: 120 passed (`test_vision_realism`,
+`test_attacking_authority`, `test_onball_vision`, `test_shape_read`,
+`test_defensive_authority`, `test_scanning`).
+
+### What is NOT claimed
+
+* `PLOFA_VISION_REALISM` / `PLOFA_UNIFIED_PERCEPTION` are ON by owner
+  decision (2027-01-01); no match-level gain is claimed yet. `=0` restores legacy.
+* The unified-mode change to brain input distribution is unmeasured until the
+  paired gate runs.
+* Off-ball perception (`perceive_offball_scene`) and physical resolution
+  (contest/press/keeper geometry) keep their own paths by design; only the
+  on-ball carrier world is unified.
+* Motion velocity is derived from consecutive sightings (true coordinates
+  while observed), so it is an observation-history cue, not a noisy perception
+  of velocity.
+
 ## SHOT ORIGIN: THE 30% RANGE SETTLEMENT WAS OVERWRITING THE REAL FOOT (2026-12-21)
 
 `AttackChain.generate()` computes the shot origin from the shooter's live

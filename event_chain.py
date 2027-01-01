@@ -64,6 +64,7 @@ from attacking_matrix import (
 )
 import ball_vision
 import onball_vision
+import attacking_authority
 from typing_extensions import TypedDict
 from winger_behavior import (
     WingerBehaviorEngine,
@@ -536,6 +537,36 @@ def _shot_origin_v2_on() -> bool:
     Default OFF.
     """
     return os.environ.get("PLOFA_SHOT_ORIGIN_V2", "0") in ("1", "true", "True")
+
+
+def _shot_selection_v2_on() -> bool:
+    """PLOFA_SHOT_SELECTION_V2: the shooter assesses the chance himself.
+
+    Default OFF.  The take decision is the player's own assessment of the
+    chance he perceived (known opponents only) and his finishing / long-shots
+    / composure / decisions, built by ``attacking_authority.assess_shot``.
+    """
+    return attacking_authority.shot_selection_v2_enabled()
+
+
+def _attack_authority_on() -> bool:
+    """PLOFA_ATTACK_AUTHORITY: the carrier reads and decides for himself."""
+    return attacking_authority.attack_authority_enabled()
+
+
+def _player_shot_assessment(player, x, y, attacks_right, vision_meta,
+                            def_players, vision_pe, under_pressure):
+    """The shooter's own read of the chance (None if it cannot be built)."""
+    try:
+        opps = attacking_authority.perceived_opponents(
+            vision_meta, def_players, vision_pe)
+        return attacking_authority.assess_shot(
+            player, x, y, attacks_right, opps,
+            under_pressure=bool(under_pressure),
+            position_pe=vision_pe)
+    except Exception:
+        attacking_authority.note_error()
+        return None
 
 
 def _control_v2_on() -> bool:
@@ -2738,6 +2769,9 @@ class PossessionChain(BaseChain):
             regression_mode = None    # None | "drop_to_gk" | "recycle" | "wing_switch" | "circulation"
             wide_combo_mode = False   # Checkpoint 24: wide combination pass
             phase_decision = None
+            _attack_auth = _attack_authority_on()
+            attack_read_meta = None
+            player_shot_meta = None
 
             # ── ON-BALL VISION (2026-12-11) ─────────────────────────
             # The player's eyes & working memory gate what options exist —
@@ -2875,7 +2909,7 @@ class PossessionChain(BaseChain):
             # stays in telemetry through phase_decision, but cannot overwrite
             # the carrier's selected action or target below.
             phase_recommendation = regression_mode
-            if cls.POLICY_INTENT_AUTHORITY:
+            if cls.POLICY_INTENT_AUTHORITY or _attack_auth:
                 regression_mode = None
 
             if (not cls.POLICY_INTENT_AUTHORITY
@@ -2909,7 +2943,19 @@ class PossessionChain(BaseChain):
                         # CALIBRATION (2026-09-17): floor returned to 0.70
                         # (was 0.60) after the per-minute funnel was found to
                         # be inert — the gates are the real volume control.
-                        take_prob = max(0.0, min(1.0, (shot_decision.shot_score - 0.63) / 0.30))
+                        _phase_shot_meta = None
+                        if _shot_selection_v2_on():
+                            _psa = _player_shot_assessment(
+                                last_player, x, y, attacks_right,
+                                vision_meta, def_players, vision_pe,
+                                under_pressure)
+                            if _psa is not None:
+                                take_prob = float(_psa.take_prob)
+                                _phase_shot_meta = _psa.meta
+                            else:
+                                take_prob = max(0.0, min(1.0, (shot_decision.shot_score - 0.63) / 0.30))
+                        else:
+                            take_prob = max(0.0, min(1.0, (shot_decision.shot_score - 0.63) / 0.30))
                         if random.random() < take_prob:
                             result.add(cls.make_event(
                                 minute, EventType.CARRY, attacking_team, last_player.name,
@@ -2924,10 +2970,15 @@ class PossessionChain(BaseChain):
                                         "scenario": shot_decision.scenario,
                                         "shot_score": round(shot_decision.shot_score, 3),
                                         "shot_taken": round(take_prob, 2),
+                                        "shot_selection_v2": bool(_shot_selection_v2_on()),
                                     },
+                                    **({"player_shot_read": _phase_shot_meta}
+                                       if _phase_shot_meta else {}),
                                     "shot_intent": True,
                                 }
                             ))
+                            if _shot_selection_v2_on():
+                                attacking_authority.note_shot_taken()
                             result.shoot_decision = True
                             result.shoot_player = last_player.name
                             result.shoot_assister = last_passer
@@ -2964,7 +3015,7 @@ class PossessionChain(BaseChain):
                         "phase_reason": phase_decision.reason,
                         "recycle": regression_mode,
                     }
-            if position_engine is not None:
+            if position_engine is not None and not _attack_auth:
                 matrix_decision = AttackingMatrix.decide(
                     last_player,
                     [p for p in vision_targets if p.name != last_player.name],
@@ -3002,7 +3053,18 @@ class PossessionChain(BaseChain):
                         # the pass network instead of inflating shot volume.
                         #
                         # CALIBRATION (2026-09-17): floor returned to 0.70 — see note above.
-                        take_prob = max(0.0, min(1.0, (matrix_decision.shot_score - 0.63) / 0.30))
+                        if _shot_selection_v2_on():
+                            _sa = _player_shot_assessment(
+                                last_player, x, y, attacks_right,
+                                vision_meta, def_players, vision_pe,
+                                under_pressure)
+                            if _sa is not None:
+                                take_prob = float(_sa.take_prob)
+                                player_shot_meta = _sa.meta
+                            else:
+                                take_prob = max(0.0, min(1.0, (matrix_decision.shot_score - 0.63) / 0.30))
+                        else:
+                            take_prob = max(0.0, min(1.0, (matrix_decision.shot_score - 0.63) / 0.30))
                         if random.random() >= take_prob:
                             matrix_decision = None  # recycle: run existing logic
                         else:
@@ -3019,7 +3081,10 @@ class PossessionChain(BaseChain):
                                         "scenario": matrix_decision.scenario,
                                         "shot_score": round(matrix_decision.shot_score, 3),
                                         "shot_taken": round(take_prob, 2),
+                                        "shot_selection_v2": bool(_shot_selection_v2_on()),
                                     },
+                                    **({"player_shot_read": player_shot_meta}
+                                       if player_shot_meta else {}),
                                     "shot_intent": True,
                                 }
                             ))
@@ -3030,6 +3095,8 @@ class PossessionChain(BaseChain):
                             result.shoot_y = y
                             result.shoot_under_pressure = under_pressure
                             result.shot_taken = True
+                            if _shot_selection_v2_on():
+                                attacking_authority.note_shot_taken()
                             break
                     if (not cls.POLICY_INTENT_AUTHORITY and matrix_decision is not None
                             and matrix_decision.is_pass and matrix_decision.target is not None):
@@ -3052,6 +3119,8 @@ class PossessionChain(BaseChain):
                                     x + _dx / _fd * 20.0,
                                     y + _dy / _fd * 20.0,
                                 )
+            elif _attack_auth:
+                matrix_meta = {"attack_authority": {"enabled": True}}
 
             # ── CHECKPOINT 24: WIDE COMBINATION OVERRIDE ────────────
             # The matrix's option values are progress/depth-biased, so for a
@@ -3060,7 +3129,8 @@ class PossessionChain(BaseChain):
             # A real winger's default with the ball on the flank is the
             # short game. Intercept here (shoot decisions have already
             # broken out above; through balls fire later and still can).
-            if (not cls.POLICY_INTENT_AUTHORITY and (forced_receiver is None or
+            if (not cls.POLICY_INTENT_AUTHORITY and not _attack_auth
+                    and (forced_receiver is None or
                     (matrix_decision is not None and matrix_decision.is_pass) or
                     (phase_decision is not None
                      and getattr(phase_decision.directive, "value", "") == "progress"))):
@@ -3126,6 +3196,23 @@ class PossessionChain(BaseChain):
             else:
                 _brain_mates = [p for p in vision_targets
                                 if p.name != last_player.name]
+            # UNIFIED PERCEPTION (PLOFA_UNIFIED_PERCEPTION, default OFF):
+            # hand the brain the SAME carrier world onball_vision already
+            # built for this touch (seen/remembered mates, seen/remembered
+            # opponents, perceived engine), instead of letting the brain
+            # re-perceive through its own gate.
+            _scene_hint = None
+            if (onball_vision.unified_perception_enabled()
+                    and vision_meta is not None and vision_meta.get("enabled")):
+                _unified_mates = [p for p in players
+                                  if p.name in vision_seen_names
+                                  and p.name != last_player.name]
+                _unified_opps = list(vision_meta.get("known_opponents") or [])
+                _scene_hint = {
+                    "teammates": _unified_mates,
+                    "defenders": _unified_opps,
+                    "position_engine": vision_pe,
+                }
             active_decision = NeuralDecisionBrain.decide(
                 last_player, x, y,
                 _brain_mates,
@@ -3133,6 +3220,7 @@ class PossessionChain(BaseChain):
                 attacks_right, game_state, minute=minute,
                 coach_instructions=coach_instructions,
                 match_clock_s=float(getattr(state, "match_clock_s", 0.0)),
+                scene_hint=_scene_hint,
             )
 
             # ── POLICY TARGET DEFERENCE (2026-10-19) — see the flag's note ──
@@ -3162,10 +3250,25 @@ class PossessionChain(BaseChain):
             # behalf.  AttackChain remains the outcome authority for xG,
             # keeper interaction, blocks, rebounds and restarts.
             policy_shot_score = float(getattr(matrix_decision, "shot_score", 0.0) or 0.0)
+            _self_shot = bool(_attack_auth or _shot_selection_v2_on())
+            if _self_shot:
+                _psa = _player_shot_assessment(
+                    last_player, x, y, attacks_right,
+                    vision_meta, def_players, vision_pe, under_pressure)
+                if _psa is not None:
+                    _p_take = float(_psa.take_prob)
+                    player_shot_meta = _psa.meta
+                else:
+                    _p_take = (max(0.0, min(1.0, (policy_shot_score - 0.63) / 0.30))
+                               if policy_shot_score > 0.0 else 0.0)
+                _p_take_ok = (random.random() < _p_take)
+            else:
+                _p_take = None
+                _p_take_ok = (policy_shot_score >= 0.20)
             policy_shot_feasible = (
                 active_decision.intent is PlayerIntent.SHOOT
                 and last_player.position != "GK"
-                and policy_shot_score >= 0.20
+                and _p_take_ok
             )
             # ── WHY THE SHOT WAS REFUSED (2026-11-08) ────────────────
             # A SHOOT intent that fails this gate is silently converted into a
@@ -3179,10 +3282,16 @@ class PossessionChain(BaseChain):
             if active_decision.intent is PlayerIntent.SHOOT:
                 shot_gate_meta = {
                     "score": round(policy_shot_score, 3),
-                    "threshold": 0.20,
+                    "threshold": None if _self_shot else 0.20,
+                    "player_take_prob": (round(float(_p_take), 3)
+                                         if _p_take is not None else None),
+                    "selection_v2": bool(_self_shot),
+                    "attack_authority": bool(_attack_auth),
                     "passed": bool(policy_shot_feasible),
                     "veto": None if policy_shot_feasible else (
                         "goalkeeper" if last_player.position == "GK" else "geometry"),
+                    **({"player_shot_read": player_shot_meta}
+                       if player_shot_meta else {}),
                 }
             if policy_shot_feasible:
                 result.add(cls.make_event(
@@ -3193,10 +3302,17 @@ class PossessionChain(BaseChain):
                     metadata={
                         "shot_intent": True,
                         "shot_gate": shot_gate_meta,
-                        "decision_authority": "player_policy",
+                        "decision_authority": ("player_self_read" if _attack_auth
+                                              else "player_policy"),
                         "execution_feasibility": {
                             "shot_score": round(policy_shot_score, 3),
-                            "minimum_shot_score": 0.20,
+                            "minimum_shot_score": (None if _self_shot else 0.20),
+                            "player_take_prob": (round(float(_p_take), 3)
+                                                 if _p_take is not None else None),
+                            "selection_v2": bool(_self_shot),
+                            "attack_authority": bool(_attack_auth),
+                            **({"player_shot_read": player_shot_meta}
+                               if player_shot_meta else {}),
                         },
                         "active_brain": {
                             "action": active_decision.action,
@@ -3215,6 +3331,8 @@ class PossessionChain(BaseChain):
                 result.shoot_y = y
                 result.shoot_under_pressure = under_pressure
                 result.shot_taken = True
+                if _self_shot:
+                    attacking_authority.note_shot_taken()
                 # Hand the decision to AttackChain, which writes the SHOT_*
                 # event and cannot see the brain from where it sits.
                 result.decision_meta = {
@@ -3444,6 +3562,19 @@ class PossessionChain(BaseChain):
             else:
                 receiver = forced_receiver
                 receiver_authority = forced_source or "heuristic"
+                if _attack_auth and receiver is None and position_engine is not None:
+                    _ar_receiver, _ar_meta = cls._choose_player_pass_target(
+                        last_player, vision_targets, x, y, def_players,
+                        vision_pe, vision_meta, attacks_right,
+                        under_pressure, active_decision, minute=minute,
+                    )
+                    if _ar_receiver is not None:
+                        receiver = _ar_receiver
+                        receiver_authority = "player_read"
+                        attack_read_meta = _ar_meta
+                        _prx, _pry = vision_pe.get_position(receiver.name)
+                        forced_end = cls._pass_destination_to_target(
+                            _prx, _pry, attacks_right)
                 if receiver is None:
                     # ── CHECKPOINT 24: WIDE COMBINATION PASS ─────────
                     # A wide carrier in the final third who isn't crossing,
@@ -3454,7 +3585,7 @@ class PossessionChain(BaseChain):
                     # it the engine's only wide outcomes were crosses and
                     # long diagonals. Byline drivers combine less (they'd
                     # rather carry/cross); combinators combine more.
-                    if (position_engine is not None
+                    if (position_engine is not None and not _attack_auth
                             and last_player.position in ("LW", "RW", "LB", "RB")
                             and regression_mode is None and not gk_distribution):
                         _combo_target = cls._pick_wide_combo_target(
@@ -3539,6 +3670,7 @@ class PossessionChain(BaseChain):
                 # the Checkpoint 23 circulation web is exactly how the real
                 # Modrics of the world play).
                 if (receiver is not None and position_engine is not None
+                        and not _attack_auth
                         and regression_mode is None and not wide_combo_mode
                         and active_decision.target is None):
                     _soul = _get_soul_applicator().get_soul(last_player)
@@ -3607,6 +3739,17 @@ class PossessionChain(BaseChain):
                     is_switch = False
                     is_prog = False
                     long_intent = False
+                elif _attack_auth and receiver is not None and position_engine is not None:
+                    # Geometry is the authority: no second random delivery
+                    # heuristic on top of the player's own choice of receiver.
+                    _prx, _pry = vision_pe.get_position(receiver.name)
+                    _pdist = math.hypot(_prx - x, _pry - y)
+                    _pprog = (_prx - x) if attacks_right else (x - _prx)
+                    is_switch = bool(_pdist >= 22.0 and abs(_pry - y) >= 15.0)
+                    long_intent = bool(
+                        _pdist >= 25.0 or is_switch
+                        or active_decision.intent is PlayerIntent.THROUGH_BALL)
+                    is_prog = bool(_pprog >= 4.0)
                 else:
                     long_intent = cls._should_be_long_pass(last_player, x, team_profile)
                     prog_zone = (35 < x < 80) if attacks_right else (25 < x < 70)
@@ -3641,7 +3784,7 @@ class PossessionChain(BaseChain):
                 # ordinary short ball. Wide-combo and forced regressions keep
                 # their deliberately short character.
                 if (regression_mode is None and not wide_combo_mode
-                        and forced_source in ("matrix", "phase")
+                        and receiver_authority in ("matrix", "phase", "player_read")
                         and receiver is not None
                         and position_engine is not None):
                     _grx, _gry = vision_pe.get_position(receiver.name)
@@ -4295,6 +4438,8 @@ class PossessionChain(BaseChain):
                         "geometry": geometry_meta,
                         **(phase_pass_meta or {}),
                         **(matrix_meta or {}),
+                        **({"attack_read": attack_read_meta}
+                           if attack_read_meta else {}),
                         **({"onball_vision": {
                             **vision_meta,
                             # End-to-end proof of the gate: was the man
@@ -6096,6 +6241,50 @@ class PossessionChain(BaseChain):
         )
 
     @classmethod
+    def _choose_player_pass_target(
+        cls,
+        last_player,
+        vision_targets,
+        x: float,
+        y: float,
+        def_players,
+        vision_pe,
+        vision_meta,
+        attacks_right: bool,
+        under_pressure: bool,
+        active_decision,
+        minute: float = 0.0,
+    ):
+        """PLOFA_ATTACK_AUTHORITY: the carrier chooses from HIS own read.
+
+        Only seen/remembered team-mates and seen/remembered opponents are
+        used (``attacking_authority.perceived_opponents``), and the option is
+        scored/sampled with his passing, vision, decisions, composure and
+        tendencies.  Returns ``(receiver_profile_or_None, meta)``.
+        """
+        try:
+            opps = attacking_authority.perceived_opponents(
+                vision_meta, def_players, vision_pe)
+            read = attacking_authority.build_attack_read(
+                last_player, x, y, vision_targets, opps, vision_pe,
+                attacks_right=bool(attacks_right),
+                under_pressure=bool(under_pressure),
+                minute=float(minute or 0.0),
+            )
+            intent = getattr(active_decision, "intent", None)
+            chosen, meta = attacking_authority.choose_pass_target(
+                read, last_player, intent=intent, minute=float(minute or 0.0))
+            if chosen is None:
+                return None, meta
+            for p in vision_targets:
+                if getattr(p, "name", "") == chosen.name:
+                    return p, meta
+            return None, meta
+        except Exception:
+            attacking_authority.note_error()
+            return None, None
+
+    @classmethod
     def _pick_receiver(
         cls,
         players: List[PlayerProfile],
@@ -7657,6 +7846,11 @@ class AttackChain(BaseChain):
         result = ChainResult()
         phase  = state.phase
         gs     = state.game_state
+        # PLOFA_ATTACK_AUTHORITY: the shooter owns the shot.  It starts from
+        # where he stands (no 30% synthetic range settlement overwriting his
+        # origin) and the geometry selector does not veto a shot he chose
+        # after his own self-assessment; physics / keeper still decide outcome.
+        _attack_owned_shot = attacking_authority.attack_authority_enabled()
 
         # Cause -> label. Restart types (penalty/corner/free kick) are real
         # causes from the game state. In-play shots are NOT prenamed: a fast
@@ -7788,7 +7982,7 @@ class AttackChain(BaseChain):
         # consumed on the skipped path (an ON arm is a different match by
         # design); the OFF path is exactly the code below.
         settle_from_range = False
-        if (not (_shot_origin_v2_on() and _tracked_shooter_origin)
+        if (not ((_shot_origin_v2_on() or _attack_owned_shot) and _tracked_shooter_origin)
                 and situation in (SituationType.OPEN_PLAY, SituationType.FAST_BREAK)
                 and random.random() < 0.30):
             settle_from_range = True
@@ -7804,10 +7998,13 @@ class AttackChain(BaseChain):
         # A cleared byline cross becomes a corner; otherwise possession turns
         # over with no shot.
         if situation != SituationType.PENALTY:
-            shot_action = ("shoot" if settle_from_range
-                           else cls._select_action_from_position(
-                x, y, shooter.position, attacks_right=attacks_right
-            ))
+            if _attack_owned_shot:
+                shot_action = "shoot"
+            else:
+                shot_action = ("shoot" if settle_from_range
+                               else cls._select_action_from_position(
+                    x, y, shooter.position, attacks_right=attacks_right
+                ))
             if shot_action != "shoot":
                 result.possession_lost = True
                 if (shot_action == "cross"
