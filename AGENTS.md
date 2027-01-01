@@ -86,9 +86,9 @@ Combined with the existing suites: 120 passed (`test_vision_realism`,
 * Off-ball perception (`perceive_offball_scene`) and physical resolution
   (contest/press/keeper geometry) keep their own paths by design; only the
   on-ball carrier world is unified.
-* Motion velocity is derived from consecutive sightings (true coordinates
-  while observed), so it is an observation-history cue, not a noisy perception
-  of velocity.
+* Motion is perceived from consecutive sightings (displacement over time), then
+  noised by observer accuracy/distance/dt into a direction+rate cue (not true m/s);
+  memory carries that perceived cue forward with decaying confidence.
 
 ## SHOT ORIGIN: THE 30% RANGE SETTLEMENT WAS OVERWRITING THE REAL FOOT (2026-12-21)
 

@@ -139,6 +139,44 @@ def _reading_noise(pname: str, name: str, now_s: float, cfg: Any,
     rng = np.random.default_rng(zlib.crc32(ident.encode("utf-8")) & 0xFFFFFFFF)
     return (float(rng.normal(0.0, sigma)), float(rng.normal(0.0, sigma)))
 
+
+def _perceived_motion(pname: str, name: str, now_s: float, cfg: Any,
+                      dx: float, dy: float, dt: float,
+                      clarity: float, acc: float,
+                      dist: float, radius: float,
+                      realism: bool) -> Tuple[float, float, float]:
+    """Perceived movement cue from two sightings (no engine velocity).
+
+    Players do not read true m/s; they read that someone is moving in a
+    direction, at some rate.  We derive displacement over time from the
+    observer's own sightings, then (realism ON) perturb direction/speed by
+    perception quality and sampling interval.  Confidence carries that
+    uncertainty.
+    """
+    dt = max(float(dt), 1e-6)
+    vx = float(dx) / dt
+    vy = float(dy) / dt
+    base_clarity = _clamp(float(clarity))
+    if not realism:
+        return (vx, vy, base_clarity)
+    speed = math.hypot(vx, vy)
+    if speed <= 1e-6:
+        return (0.0, 0.0, base_clarity * 0.5)
+    dt_q = _clamp((dt - MIN_VEL_DT_S) / 0.25)  # short window => noisier read
+    q = _clamp(0.25 + 0.55 * _clamp(acc) + 0.20 * base_clarity)
+    dist_f = _clamp(float(dist) / max(float(radius), 1.0))
+    ident = f"mv:{pname}:{name}:{now_s:.2f}:{int(cfg.seed)}"
+    rng = np.random.default_rng(zlib.crc32(ident.encode("utf-8")) & 0xFFFFFFFF)
+    angle_sigma = (1.0 - q) * (0.18 + 0.55 * dist_f) * (0.55 + 0.45 * (1.0 - dt_q))
+    speed_sigma = (1.0 - q) * (0.10 + 0.35 * dist_f) * (0.55 + 0.45 * (1.0 - dt_q))
+    direction = math.atan2(vy, vx) + float(rng.normal(0.0, angle_sigma))
+    # speed is a perceived rate (never exact m/s), bounded to plausible play.
+    perceived_speed = min(12.0, max(0.0, speed * (1.0 + float(rng.normal(0.0, speed_sigma)))))
+    conf = _clamp(base_clarity * q * (0.45 + 0.55 * dt_q))
+    return (math.cos(direction) * perceived_speed,
+            math.sin(direction) * perceived_speed,
+            conf)
+
 #: Clear vision is narrower than the actor-perception FOV (150 deg for a CM).
 #: The rest is peripheral: good for noticing a shape, useless for picking a
 #: receiver out at range.
@@ -588,18 +626,22 @@ def view_for_scene(
                     clarity = 0.72 if realism else 0.85
                 prev = head.memory.get(tm_name)
                 vx = vy = 0.0
+                vconf = 0.0
                 if prev is not None:
                     dt = now_s - prev.seen_at_s
                     if 0.0 <= dt < MIN_VEL_DT_S:
                         # Same-tick / repeated read: keep the last real cue.
                         vx = float(getattr(prev, "vx", 0.0))
                         vy = float(getattr(prev, "vy", 0.0))
+                        vconf = _clamp(getattr(prev, "clarity", clarity))
                     elif MIN_VEL_DT_S <= dt <= MAX_VEL_DT_S:
-                        vx = (tx - prev.x) / dt
-                        vy = (ty - prev.y) / dt
+                        vx, vy, vconf = _perceived_motion(
+                            pname, tm_name, now_s, cfg,
+                            tx - prev.x, ty - prev.y, dt,
+                            clarity, acc, dist, radius, realism)
                 head.memory[tm_name] = _MemoryEntry(
                     tx, ty, now_s, clarity, via, vx=vx, vy=vy)
-                motions[tm_name] = (vx, vy, clarity)
+                motions[tm_name] = (vx, vy, vconf if prev is not None and vconf > 0.0 else (clarity if (prev is not None and 0.0 <= (now_s - prev.seen_at_s) < MIN_VEL_DT_S) else 0.0))
                 # Subtle deterministic positional reading noise for distant
                 # teammates when accuracy < 1.0 (0.0 m for elite readers).
                 sigma = max(0.0, 1.0 - _clamp(acc)) * (
@@ -682,20 +724,25 @@ def view_for_scene(
             if o_dist <= radius and (o_in_cone or o_in_near):
                 _prev = head.memory.get(op_name)
                 _vx = _vy = 0.0
+                _vconf = 0.0
                 if _prev is not None:
                     _dt = now_s - _prev.seen_at_s
                     if 0.0 <= _dt < MIN_VEL_DT_S:
                         # Same-tick / repeated read: keep the last real cue.
                         _vx = float(getattr(_prev, "vx", 0.0))
                         _vy = float(getattr(_prev, "vy", 0.0))
+                        _vconf = _clamp(getattr(_prev, "clarity", 1.0))
                     elif MIN_VEL_DT_S <= _dt <= MAX_VEL_DT_S:
-                        _vx = (ox - _prev.x) / _dt
-                        _vy = (oy - _prev.y) / _dt
+                        _vx, _vy, _vconf = _perceived_motion(
+                            pname, op_name, now_s, cfg,
+                            ox - _prev.x, oy - _prev.y, _dt,
+                            1.0 if o_in_cone else (0.62 if realism else 0.85),
+                            acc, o_dist, radius, realism)
                 _oc = 1.0 if o_in_cone else (0.62 if realism else 0.85)
                 head.memory[op_name] = _MemoryEntry(
                     ox, oy, now_s, _oc,
                     "clear" if o_in_cone else "near", vx=_vx, vy=_vy)
-                motions[op_name] = (_vx, _vy, _oc)
+                motions[op_name] = (_vx, _vy, _vconf if _prev is not None and _vconf > 0.0 else (_oc if (_prev is not None and 0.0 <= (now_s - _prev.seen_at_s) < MIN_VEL_DT_S) else 0.0))
                 if realism:
                     # Opponents are read, not copied: the same attribute and
                     # distance noise as teammates, and a wider margin when
